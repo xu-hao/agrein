@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Declare Gardenia companion tools with the unified `tools` list and refresh
+  the managed contributor instructions (`#26`).
+
 - Add `agcoord.toml` repository defaults, migrate `gardenia.toml` to
   `[params.gardenia]`, and refresh the managed `AGENTS.md` blocks (`#24`).
 - Ship the concise trigger-only `AGENTS.md` instruction as a canonical root
