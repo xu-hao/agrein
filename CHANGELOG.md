@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `agcoord.toml` repository defaults, migrate `gardenia.toml` to
+  `[params.gardenia]`, and refresh the managed `AGENTS.md` blocks (`#24`).
 - Ship the concise trigger-only `AGENTS.md` instruction as a canonical root
   `AGENTS.snippet.md`; the quickstart includes it directly, tests keep it
   byte-identical to the `README.md` snippet, and the strict Antigravity payload
