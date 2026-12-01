@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-01)
 
 - Declare Gardenia companion tools with the unified `tools` list and refresh
   the managed contributor instructions (`#26`).
