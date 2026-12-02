@@ -35,7 +35,7 @@ working session and is never escalated.
 
 | Operation | Required before execution |
 | --- | --- |
-| Land an approved PR | Repository review and check gates pass |
+| Land an approved PR | Repository check gates pass, plus an independent review with no open blocking findings when [ticket-delivery](../../ticket-delivery/SKILL.md) requires one |
 | Deploy a specific build | Explicit owner approval for that deployment |
 | Create or move a tag/release | Explicit owner approval for that release |
 | Upload to a package index | Explicit owner approval for that upload |

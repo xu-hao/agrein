@@ -55,6 +55,10 @@ Provide every subticket worker with a self-contained brief covering:
   opening and landing its PR (`Closes #42`), and cleaning merged artifacts (or
   reporting read-only findings and candidate rulings only, when scoped to an
   upfront probe).
+- **Review:** whether the ticket requires an
+  [independent review](../../ticket-delivery/references/independent-review.md)
+  before landing, and that the worker then hands back its ready PR for the
+  coordinator to dispatch the reviewer.
 - **Bounds & authorization:** finite retry count and parking conditions for
   infrastructure outages, plus any live-operation approvals explicitly granted
   under [owner-escalation](../../owner-escalation/SKILL.md).

@@ -58,8 +58,10 @@ native installation is claimed. See the script for the read-only symlink handlin
 ## Land and clean up
 
 Review the diff, keep build output untracked, and open a PR containing `Closes #N`.
-Land approved PRs when repository gates pass; do not infer approval for a release,
-deployment, upload, host/service installation, or state reset from a merge approval.
+Land approved PRs when repository gates pass and any independent review that
+`ticket-delivery` requires has no open blocking findings; do not infer approval
+for a release, deployment, upload, host/service installation, or state reset from
+a merge approval.
 An explicit authorization already given for the specific operation remains valid.
 
 Where available, run one guarded landing with the same gate:

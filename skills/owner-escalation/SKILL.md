@@ -43,10 +43,12 @@ See [worked rulings, approval gates, and handoffs](references/worked-rulings-and
 
 ## Enforce per-operation live approval gates
 
-Land an approved PR once repository gates pass; do not ask for extra owner
-confirmation just to merge it. Deployments, tags/releases, package-index uploads,
-live host/service installations, and state resets require **explicit owner
-approval for each specific operation**:
+Land an approved PR once repository gates pass and any independent review that
+[ticket-delivery](../ticket-delivery/SKILL.md) requires has no open blocking
+findings; do not ask for extra owner confirmation just to merge it.
+Deployments, tags/releases, package-index uploads, live host/service
+installations, and state resets require **explicit owner approval for each
+specific operation**:
 
 - Merge approval does not imply release or deployment approval.
 - Approval for one named release does not authorize the next release.
