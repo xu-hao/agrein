@@ -122,7 +122,7 @@ def test_skill_and_reference_relative_links_resolve(document):
 SKILL_LINK_GRAPH = {
     "ticket-delivery": {
         "epic-queue", "bug-investigation", "owner-escalation",
-        "references/worktrees-and-cleanup.md",
+        "references/worktrees-and-cleanup.md", "references/independent-review.md",
     },
     "epic-queue": {
         "bug-investigation", "owner-escalation", "ticket-delivery",

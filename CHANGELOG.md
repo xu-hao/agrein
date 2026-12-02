@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Define the independent review `ticket-delivery` requires before landing: when
+  it is required (design, contract, data-format, or algorithm changes, large
+  production diffs, or an explicit request), who may give it (a fresh session that
+  neither wrote nor directed the change, on a different model where available),
+  what the reviewer receives and checks (each requirement maps to a test that
+  fails without the change), how the verdict is recorded on the PR, and what
+  "approved" means for landing. `epic-queue` worker briefs and `owner-escalation`'s
+  approval matrix now follow it; the matrix no longer cites an undefined review
+  gate (`#30`).
+
 ## 0.2.0 (2026-12-01)
 
 - Declare Gardenia companion tools with the unified `tools` list and refresh

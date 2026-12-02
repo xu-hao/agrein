@@ -49,17 +49,25 @@ removal.
 
 ## Land, clean up, and hand off
 
-1. Review the final diff, keep generated build artifacts untracked, and put
+1. Review your own final diff, keep generated build artifacts untracked, and put
    `Closes #N` in the PR body or accepted commit message.
-2. Land approved PRs once repository gates pass without asking for extra merge
-   confirmation. Deployments, tags/releases, package-index uploads, live
-   host/service installations, and state resets require separate per-operation
-   approval under [owner-escalation](../owner-escalation/SKILL.md).
-3. After landing, verify the commit on `origin/main` and issue closure, confirm
+2. Get an [independent review](references/independent-review.md) before landing
+   when the ticket changes a design, contract, data format, or algorithm, the
+   production diff is large, or the ticket, owner, or a routing tool asks for one.
+   The reviewer is a fresh session that neither wrote nor directed the change, on
+   a different model where available. It receives the ticket and diff, not the PR
+   summary, and names for each requirement a test that fails without the change.
+3. Land approved PRs without asking for extra merge confirmation. A PR is
+   approved when repository gates pass and any required independent review of
+   its current behavior has no open blocking findings. Deployments,
+   tags/releases, package-index uploads, live host/service installations, and
+   state resets require separate per-operation approval under
+   [owner-escalation](../owner-escalation/SKILL.md).
+4. After landing, verify the commit on `origin/main` and issue closure, confirm
    the worktree has no uncommitted changes, check patch equivalence with
    `git cherry origin/main` so squash-merged branches are handled accurately, and
    delete only that ticket's worktree, branch, environment, and scratch files.
-4. End any exchange that changed code, docs, tickets, infrastructure, or live
+5. End any exchange that changed code, docs, tickets, infrastructure, or live
    state with a concise handoff:
    - `### 1. What I did` — resulting behavior, `#N — summary`, PR/commit, and
      verified vs. unverified claims.

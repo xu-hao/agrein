@@ -6,11 +6,16 @@ operational detail into progressive references:
 
 - [ticket-delivery](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/SKILL.md)
   tracks single-ticket work before editing, isolates execution in a dedicated
-  `git worktree`, captures complete test logs without truncating pipes, lands
+  `git worktree`, captures complete test logs without truncating pipes, gets an
+  independent review before landing design, contract, or large changes, lands
   with `Closes #N`, cleans up safely with `git cherry`, and closes with a concise
   handoff.
 - [Worktrees and cleanup](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/references/worktrees-and-cleanup.md)
   covers ticket-scoped isolation paths, full-log capture, and squash-safe cleanup.
+- [Independent review before landing](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/references/independent-review.md)
+  defines when a review is required, who may give it, the reviewer's brief, the
+  requirement-to-failing-test check, the PR comment that records the verdict, and
+  when a PR counts as approved for landing.
 - [epic-queue](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/SKILL.md)
   wires native GitHub parent/sub-issue relationships, derives an explicit
   dependency DAG upfront to batch owner questions, clusters bug bursts by root

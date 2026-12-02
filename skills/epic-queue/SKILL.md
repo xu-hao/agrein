@@ -73,6 +73,9 @@ the merge queue.
    [ticket-delivery](../ticket-delivery/SKILL.md)—its own worktree, tests, GitHub
    updates, PR, repository gates, landing, and cleanup—without recursively
    delegating that ticket. Spawn separate workers for any child subtickets.
+   When the ticket requires an independent review, the worker hands back its
+   ready PR, the coordinator dispatches a separate reviewer, and the worker lands
+   after the verdict.
 3. The coordinator owns the DAG, ready frontier, and owner approvals; it does not
    collect worker diffs into one worktree or become a PR-merging bottleneck. Pause
    affected downstream nodes when a worker uncovers an unsettled product rule.
