@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-02)
 
 - Define the independent review `ticket-delivery` requires before landing: when
   it is required (design, contract, data-format, or algorithm changes, large
