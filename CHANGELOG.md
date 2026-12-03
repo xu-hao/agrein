@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- An independent review needs a fresh session that neither wrote nor directed the
+  change; a different model is now optional instead of expected where available
+  (`#34`).
+
 ## 0.2.1 (2026-12-02)
 
 - Define the independent review `ticket-delivery` requires before landing: when

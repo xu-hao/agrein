@@ -20,7 +20,9 @@ same rule.
 - A fresh agent session that neither wrote nor directed the change. The
   implementer does not count, and neither does a coordinator that briefed or
   steered it: both share the brief's assumptions. A self-check is not a review.
-- Use a different model from the implementer when the host offers one.
+- The fresh context is what makes the review independent. A different model from
+  the implementer is optional: use one when it is easy to route, and never hold a
+  review back waiting for one.
 - In coordinated work, the coordinator dispatches the reviewer when a worker hands
   back a ready PR, because some hosts do not let a worker start its own subagents.
   Without a coordinator, the implementing session dispatches it.
