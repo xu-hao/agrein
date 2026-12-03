@@ -54,8 +54,8 @@ removal.
 2. Get an [independent review](references/independent-review.md) before landing
    when the ticket changes a design, contract, data format, or algorithm, the
    production diff is large, or the ticket, owner, or a routing tool asks for one.
-   The reviewer is a fresh session that neither wrote nor directed the change, on
-   a different model where available. It receives the ticket and diff, not the PR
+   The reviewer is a fresh session that neither wrote nor directed the change; a
+   different model is optional. It receives the ticket and diff, not the PR
    summary, and names for each requirement a test that fails without the change.
 3. Land approved PRs without asking for extra merge confirmation. A PR is
    approved when repository gates pass and any required independent review of
