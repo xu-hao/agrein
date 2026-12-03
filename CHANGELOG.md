@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 (2026-12-03)
 
 - An independent review needs a fresh session that neither wrote nor directed the
   change; a different model is now optional instead of expected where available
