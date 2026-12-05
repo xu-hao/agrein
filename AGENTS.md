@@ -1,6 +1,6 @@
 # Contributing to xu-hao/agrein
 
-- This repository is a pure four-skill, three-host plugin. Preserve shared `skills/`
+- This repository is a pure five-skill, three-host plugin. Preserve shared `skills/`
   discovery across Codex, Claude Code, and Antigravity; do not add a Python runtime
   package or duplicate host-specific skill copies.
 - Keep all skill files, docs, examples, issues, and PRs self-contained to `xu-hao/agrein`

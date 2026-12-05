@@ -81,4 +81,5 @@ Restate each open problem so it stands alone without reading §1, list labelled
 options with explicit costs, and end with a one-sentence recommendation.
 
 Omit §§3–4 when no owner decision or live-operation approval is needed; finish
-read-only turns directly without handoff headers.
+read-only turns directly without handoff headers. Moving a session's unfinished
+work to another agent follows [handoff](../handoff/SKILL.md).

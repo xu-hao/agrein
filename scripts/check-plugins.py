@@ -8,7 +8,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL_COUNT = 4
+SKILL_COUNT = 5
 
 
 def run(*command):

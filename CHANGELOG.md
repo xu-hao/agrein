@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Add the `handoff` skill: when the owner asks to hand off, wrap up, or pass
+  unfinished work to another agent, inventory in-flight work, let it finish
+  under tracking or stop it as the owner chooses, write the full state on each
+  owning ticket, give a short successor prompt, and keep reporting results until
+  the session ends. agrein now ships five skills (`#38`).
+- An independent review checks instructions an agent reads (skill and reference
+  prose) against the passage that states each requirement instead of asking
+  for a test, since no test can show an agent follows them; packaging behavior
+  around them still needs a failing test (`#38`).
+
 ## 0.2.2 (2026-12-03)
 
 - An independent review needs a fresh session that neither wrote nor directed the

@@ -1,7 +1,7 @@
 {
   "name": "agrein",
   "version": "0.2.2",
-  "description": "Contributor workflows for isolated ticket delivery, native epic queues, bug investigation, and concrete owner escalations.",
+  "description": "Contributor workflows for isolated ticket delivery, native epic queues, bug investigation, concrete owner escalations, and handoffs of unfinished work.",
   "author": {
     "name": "agrein contributors"
   },
