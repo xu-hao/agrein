@@ -1,6 +1,6 @@
 # Skills and native packaging
 
-All four workflows use Agent Skills Markdown with YAML `name` and `description`
+All five workflows use Agent Skills Markdown with YAML `name` and `description`
 frontmatter, keeping each skill scoped to one activation trigger while pushing
 operational detail into progressive references:
 
@@ -39,6 +39,16 @@ operational detail into progressive references:
 - [Worked rulings, approval gates, and handoffs](https://github.com/xu-hao/agrein/blob/main/skills/owner-escalation/references/worked-rulings-and-gates.md)
   provides a complete worked question, the live-operation approval table, and
   handoff examples.
+- [handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/SKILL.md)
+  hands a session's unfinished work to another agent when the owner asks to hand
+  off or wrap up: it inventories in-flight work, lets it finish under tracking or
+  stops it as the owner chooses (recording how to resume each stopped item),
+  writes the full state on each owning ticket, gives a short successor prompt,
+  and reports results as tracked work finishes. A plain status question does not
+  start a handoff.
+- [Worked handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/references/worked-handoff.md)
+  shows an inventory, a ticket comment, a successor prompt, a later result
+  update, and a stop-mode record.
 
 ## One payload, three wrappers
 
@@ -49,7 +59,7 @@ operational detail into progressive references:
 | Antigravity | `.antigravity-plugin/plugin.json` | `skills/*/SKILL.md` |
 
 The marketplace source `./` resolves to the repository root. Default skill discovery
-loads the exact same four folders for every host; no per-host skill path override
+loads the exact same five folders for every host; no per-host skill path override
 is needed. `CLAUDE.md` is a contributor-instruction symlink to `AGENTS.md`, not another
 skill or plugin payload. Manifests share the plugin name and release version.
 

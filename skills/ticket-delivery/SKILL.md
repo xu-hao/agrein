@@ -76,4 +76,6 @@ removal.
    Add `### 3. Decisions needed` and `### 4. Options and recommendation` through
    [owner-escalation](../owner-escalation/SKILL.md) only when unsettled
    product/policy rulings or missing live-operation approvals remain. Finish
-   read-only exchanges directly without handoff headers.
+   read-only exchanges directly without handoff headers. When the owner asks to
+   hand off, wrap up, or pass unfinished work to another agent, follow
+   [handoff](../handoff/SKILL.md).

@@ -3,7 +3,7 @@
 Keep all contributions self-contained to `xu-hao/agrein`. This is a native skill
 plugin repository: contributor Python dependencies support checks and docs only.
 Read the repository's [contributor instructions](https://github.com/xu-hao/agrein/blob/main/AGENTS.md)
-and the four skills before changing tracked content.
+and the five skills before changing tracked content.
 
 ## Track and isolate work
 
@@ -50,7 +50,7 @@ reference links, and the validator's success/failure behavior. They do not claim
 that prose assertions prove an agent will obey a skill.
 
 Native validation checks Claude Code strictly, checks Antigravity's checkout for
-errors and exactly four skills, and checks an exact disposable Antigravity payload
+errors and exactly five skills, and checks an exact disposable Antigravity payload
 strictly. The full multi-host checkout can produce warnings for intentionally
 ignored files. Codex manifest consistency is checked structurally; no successful
 native installation is claimed. See the script for the read-only symlink handling.
