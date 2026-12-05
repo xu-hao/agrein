@@ -56,7 +56,9 @@ removal.
    production diff is large, or the ticket, owner, or a routing tool asks for one.
    The reviewer is a fresh session that neither wrote nor directed the change; a
    different model is optional. It receives the ticket and diff, not the PR
-   summary, and names for each requirement a test that fails without the change.
+   summary, and names for each requirement a test that fails without the change
+   (or, for a requirement met only by instructions an agent reads, the passage
+   that states it).
 3. Land approved PRs without asking for extra merge confirmation. A PR is
    approved when repository gates pass and any required independent review of
    its current behavior has no open blocking findings. Deployments,

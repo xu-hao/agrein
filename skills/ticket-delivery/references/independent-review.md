@@ -44,13 +44,15 @@ ticket, not against a description of the diff.
    for every requirement in the ticket. A requirement with no such test is a
    finding. So is a test that would pass without the behavior, for example one
    that checks state only after a later call that does the work itself, or one
-   that asserts on a neighboring feature. Instructions an agent reads (skill or
-   reference prose, agent rules) are the exception: no test can show that an
-   agent follows them, and a test that matches their wording proves nothing.
-   For each such requirement, name the passage that states it and check that it
-   is correct, complete, and consistent with the rest; a missing or wrong
-   passage is the finding. Packaging behavior around that prose (discovery,
-   links, counts) still needs its failing test.
+   that asserts on a neighboring feature. The one exception is a requirement
+   met only by instructions an agent reads (skill or reference prose, agent
+   rules), with no behavior a test can exercise at a public boundary: no test
+   can show that an agent follows them, and a test that matches their wording
+   proves nothing. For each such requirement, name the passage that states it
+   and check that it is correct, complete, and consistent with the rest; a
+   missing or wrong passage is the finding. Anything around that prose that a
+   test can exercise (discovery, links, counts, scripts) still needs its
+   failing test.
 2. **The PR description is true of the diff.** Every claim it makes matches the
    code.
 3. **The changed code is correct.** Look for bugs, unhandled failure paths, and
@@ -68,7 +70,7 @@ Independent review of <head commit> by <model and effort>
 Verdict: no blocking findings | blocking findings
 - [blocking] <requirement or file:line> — <finding>
 - [non-blocking] <file:line> — <finding>
-Checked: <requirements mapped to their tests>. Not checked: <limits>.
+Checked: <requirements mapped to their tests or passages>. Not checked: <limits>.
 ```
 
 ## Act on the verdict
