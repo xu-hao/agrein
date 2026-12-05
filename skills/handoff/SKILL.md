@@ -1,10 +1,11 @@
 ---
 name: handoff
 description: >-
-  Use when the owner asks to hand off, wrap up, or pass a session's work to
-  another agent: inventory in-flight work, let it finish under tracking or stop
-  it as the owner chooses, write the full state on each owning ticket, give a
-  short successor prompt, and keep reporting results until the session ends.
+  Use when the owner asks for a handoff: to hand off, wrap up, or pass a
+  session's unfinished work to another agent. Inventory in-flight work, let it
+  finish under tracking or stop it as the owner chooses, write the full state on
+  each owning ticket, give a short successor prompt, and keep reporting results
+  until the session ends. Not for a plain status question.
 ---
 
 # Handoff
