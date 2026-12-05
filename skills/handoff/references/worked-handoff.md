@@ -10,10 +10,9 @@ timeout`. The owner writes: "hand off, let the running work finish."
 | --- | --- | --- | --- | --- |
 | Landing request for PR #63 (gate, then merge) | #41 | job `land-7f3a`, head `4e1b2c9` | `/var/tmp/agrein-41-scratch/land.log` | about 10 min |
 | Timing run of the documentation build | #57 | job `check-90c1` | `/var/tmp/agrein-57-scratch/docs-timing.log` | queued, about 5 min |
-| Question to the documentation theme's maintainers | #57 | comment on their issue tracker, 14:05 UTC | that thread | unknown |
-
-The worktrees `/var/tmp/agrein-41-wt` and `/var/tmp/agrein-57-wt` stay; the
-successor needs both.
+| Question to the owner: may the docs drop the theme's remote resources? | #57 | comment on #57, 14:05 UTC | replies on #57 | unknown |
+| Worktree and environment | #41 | `/var/tmp/agrein-41-wt`, `/var/tmp/agrein-41-venv` | logs in `/var/tmp/agrein-41-scratch/` | kept for the successor |
+| Worktree and environment | #57 | `/var/tmp/agrein-57-wt`, `/var/tmp/agrein-57-venv` | logs in `/var/tmp/agrein-57-scratch/` | kept for the successor |
 
 ## 2. Ticket comments (finish mode)
 
@@ -38,12 +37,30 @@ On #41:
   `/var/tmp/agrein-41-scratch/land.log`.
 
 ### Next steps
-1. If `land-7f3a` merged: confirm the commit is on `origin/main` and #41 is
-   closed, then remove the #41 worktree, branch, environment, and scratch.
+1. If `land-7f3a` merged PR #63, verify, then clean up from the primary
+   checkout:
+
+   ```sh
+   git fetch origin
+   gh pr view 63 --json state,mergeCommit         # MERGED
+   gh issue view 41 --json state                  # CLOSED
+   git -C /var/tmp/agrein-41-wt status --porcelain  # must print nothing
+   git cherry origin/main issue-41-payload-links  # every line must start with -
+   ```
+
+   Stop if any check fails. Otherwise post the last lines of `land.log` on #41
+   as evidence, then remove only this ticket's resources:
+
+   ```sh
+   git worktree remove /var/tmp/agrein-41-wt
+   git branch -D issue-41-payload-links
+   rm -rf /var/tmp/agrein-41-venv /var/tmp/agrein-41-scratch
+   ```
 2. If its gate failed: read the log, reproduce on `4e1b2c9`, fix on the branch,
    and submit the landing again:
 
    ```sh
+   cd /var/tmp/agrein-41-wt
    PATH="/var/tmp/agrein-41-venv/bin:$PATH" agc land 63 --no-overflow \
      --label "agrein-41-land" --resource cpu=2 --resource memory=4294967296 \
      --resource tmpfs=2147483648 --resource tmpfs_inodes=131072 -- ./scripts/check
@@ -77,15 +94,17 @@ On #57:
   `/var/tmp/agrein-57-scratch/docs-timing.log`.
 
 ### Blocked
-- Whether the theme can build without remote resources: asked on the theme's
-  issue tracker at 14:05 UTC, no reply yet.
+- Whether the docs may drop the theme's remote resources: asked the owner in
+  the 14:05 UTC comment on this ticket, no reply yet. The fix depends on it.
 
 ### Next steps
 1. Read `docs-timing.log` and name the cause before changing anything.
-2. Write a check that fails with the timeout, then fix the cause on the branch.
+2. Once the owner answers, write a check that fails with the timeout, then fix
+   the cause on the branch in `/var/tmp/agrein-57-wt`.
 
 ### Context
-- No owner decisions or approvals affect #57.
+- The owner has not yet ruled on the question under Blocked; no approval
+  covers #57.
 ````
 
 ## 3. Successor prompt
@@ -94,7 +113,7 @@ On #57:
 Take over #41 (PR #63) and #57. Read the latest handoff comment on each first.
 #41: when landing request land-7f3a finishes, verify the merge and clean up, or
 fix and resubmit if its gate failed. #57: read the timing run (job check-90c1),
-name the cause, then fix it.
+name the cause, then fix it once the owner answers the question on #57.
 Follow AGENTS.md; land only through `agc land`; ask the owner before any release.
 ```
 
@@ -123,6 +142,7 @@ On #41:
   gate after 6 of about 10 minutes; nothing was merged. Resume:
 
   ```sh
+  cd /var/tmp/agrein-41-wt
   PATH="/var/tmp/agrein-41-venv/bin:$PATH" agc land 63 --no-overflow \
     --label "agrein-41-land" --resource cpu=2 --resource memory=4294967296 \
     --resource tmpfs=2147483648 --resource tmpfs_inodes=131072 -- ./scripts/check
@@ -134,9 +154,10 @@ On #57:
 ````markdown
 ### Stopped
 - Timing run `check-90c1`: cancelled while queued; it never started and left no
-  partial effects. Rerun from `/var/tmp/agrein-57-wt`:
+  partial effects. Rerun:
 
   ```sh
+  cd /var/tmp/agrein-57-wt
   PATH="/var/tmp/agrein-57-venv/bin:$PATH" agc run --no-overflow \
     --label "agrein-57-docs-timing" --resource cpu=2 --resource memory=4294967296 \
     --resource tmpfs=2147483648 --resource tmpfs_inodes=131072 \
