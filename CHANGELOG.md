@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-07)
 
 - Require top-level sessions on subagent-capable hosts to delegate non-trivial
   implementation, bug-fix, and independent-review tickets—including single
