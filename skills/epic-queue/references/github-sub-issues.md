@@ -43,10 +43,18 @@ promptly.
 
 ## Dedicated worker brief checklist
 
-Provide every subticket worker with a self-contained brief covering:
+Provide every subticket worker or epic sub-coordinator with a self-contained
+brief covering:
 
 - **Ticket & parent:** concrete citation (`#42 — isolate ticket scratch
   directories by issue number`) and verified owning epic.
+- **Role:** whether the subagent is an assigned **leaf-ticket worker**
+  (executes its single ticket end-to-end directly without recursive delegation),
+  an **upfront read-only probe** (reports findings and candidate rulings without
+  editing), or an **epic / interior sub-coordinator** (wires child sub-issues,
+  derives its dependency DAG, delegates ready frontier subtickets to dedicated
+  workers, and escalates unsettled product/policy rulings up to its parent
+  coordinator/owner).
 - **Settled contract:** observable before/after behavior, allowed scope, and
   resolved upstream dependencies.
 - **Isolation namespace:** exact worktree, branch, environment, log, and scratch

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Require top-level sessions on subagent-capable hosts to delegate non-trivial
+  implementation, bug-fix, and independent-review tickets—including single
+  tickets and cross-repo work, not only multi-ticket epics—to dedicated workers
+  while keeping read-only questions, ticket maintenance, owner escalations, and
+  explicit single-session/no-subagent fallback bounded (`#42`).
+- Distinguish assigned leaf-ticket workers (direct end-to-end execution without
+  recursive delegation, handing back ready PRs for required independent review)
+  from subagents assigned an epic or interior multi-ticket node (acting as
+  `epic-queue` sub-coordinators that wire sub-issues, derive the child DAG,
+  delegate ready frontier subtickets, and escalate unsettled rulings upward),
+  and enforce byte-for-byte alignment between `AGENTS.md`'s managed
+  `<!-- agrein:begin -->` block and `AGENTS.snippet.md` (`#42`).
+
 ## 0.3.0 (2026-12-05)
 
 - Add the `handoff` skill: when the owner asks to hand off, wrap up, or pass

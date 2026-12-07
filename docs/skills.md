@@ -5,11 +5,13 @@ frontmatter, keeping each skill scoped to one activation trigger while pushing
 operational detail into progressive references:
 
 - [ticket-delivery](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/SKILL.md)
-  tracks single-ticket work before editing, isolates execution in a dedicated
-  `git worktree`, captures complete test logs without truncating pipes, gets an
-  independent review before landing design, contract, or large changes, lands
-  with `Closes #N`, cleans up safely with `git cherry`, and closes with a concise
-  handoff.
+  tracks tickets before editing, requires top-level sessions on subagent-capable
+  hosts to delegate non-trivial implementation, bug-fix, and review tickets
+  (including single tickets and cross-repo work) to dedicated workers while
+  assigned leaf workers execute directly in an isolated `git worktree`, captures
+  complete test logs without truncating pipes, gets an independent review before
+  landing design, contract, or large changes, lands with `Closes #N`, cleans up
+  safely with `git cherry`, and closes with a concise handoff.
 - [Worktrees and cleanup](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/references/worktrees-and-cleanup.md)
   covers ticket-scoped isolation paths, full-log capture, and squash-safe cleanup.
 - [Independent review before landing](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/references/independent-review.md)
@@ -21,8 +23,8 @@ operational detail into progressive references:
   dependency DAG upfront to batch owner questions, clusters bug bursts by root
   cause before dispatch, runs read-only feasibility probes and contract
   derivations in parallel against `main` while serializing owner rulings, and
-  dispatches every ready DAG frontier node (interior or leaf)
-  to dedicated workers with delta-only handbacks.
+  dispatches every ready DAG frontier node to dedicated leaf workers or
+  epic/interior sub-coordinators with delta-only handbacks.
 - [Native GitHub sub-issues and worker briefs](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/references/github-sub-issues.md)
   shows numeric `.id` attachment, dependency DAG frontier buckets, `main`-advance
   ancestry checks, and worker brief fields.
@@ -76,11 +78,26 @@ These instructions do not enforce actions at the host's tool boundary, create a
 scheduler, add a GitHub integration, or grant new permissions.
 
 Native epic relationships need GitHub access. Dedicated workers need a host with
-subagent support. If a capability is missing, report it and settle an alternative
-execution plan. Do not claim native parenting or delegation happened without it.
-An assigned leaf worker executes its own ticket directly. Ready DAG frontier
-nodes and upfront read-only probes can run concurrently; unsettled owner rulings
-run sequentially in the foreground.
+subagent support. When the host supports subagent delegation, a top-level
+session delegates non-trivial implementation, bug-fix, and independent-review
+tickets—including single tickets and cross-repo tasks, not only multi-ticket
+epics—to dedicated workers instead of executing them inline. Inline top-level
+execution stays bounded to read-only questions, ticket filing and maintenance,
+foreground owner escalations and live-operation approvals, and explicit
+single-session requests or no-subagent fallback. If subagent delegation or
+native parenting is unavailable, report the gap and settle an inline or
+sequential plan; never claim delegation or native parenting happened without it.
+
+Delegated execution splits cleanly by node type: an assigned **leaf-ticket
+worker** executes its ticket end-to-end directly without recursively delegating
+it (handing back its ready PR when an independent review is required), whereas a
+subagent assigned an **epic or interior multi-ticket node** acts as a
+**sub-coordinator** under `epic-queue`—owning its sub-issue wiring, dependency
+DAG derivation, and delegation of ready frontier child subtickets to dedicated
+workers, while escalating unsettled product/policy rulings and live-operation
+approvals up to its parent coordinator/owner. Ready DAG frontier nodes and
+upfront read-only probes can run concurrently; unsettled owner rulings run
+sequentially in the foreground.
 
 Explicit owner instructions and canonical project contracts govern execution.
 Read-only work, ticket maintenance, and workstation setup need no change ticket.
