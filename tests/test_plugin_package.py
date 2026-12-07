@@ -193,6 +193,17 @@ def test_agents_snippet_is_concise_and_matches_readme_byte_for_byte():
     assert readme[0].content.encode("utf-8") == raw
 
 
+def test_agents_managed_block_matches_canonical_snippet():
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    blocks = re.findall(
+        r"(?m)^<!-- agrein:begin -->\n(.*?)^<!-- agrein:end -->$",
+        agents,
+        flags=re.DOTALL,
+    )
+    assert len(blocks) == 1
+    assert blocks[0].encode("utf-8") == SNIPPET.read_bytes()
+
+
 def test_quickstart_includes_canonical_agents_snippet():
     quickstart = ROOT / "docs" / "quickstart.md"
     assert fences(quickstart, "text") == []

@@ -34,8 +34,8 @@ See [Quickstart](docs/quickstart.md) for invocation and lifecycle commands.
 
 | Skill | Workflow |
 | --- | --- |
-| [ticket-delivery](skills/ticket-delivery/SKILL.md) | Issues before changes, isolated per-ticket worktrees, complete-log behavioral verification, independent review before landing design or large changes, guarded PR landing (`Closes #N`), squash-safe `git cherry` cleanup, and concise handoffs |
-| [epic-queue](skills/epic-queue/SKILL.md) | Native GitHub parent/sub-issue relationships, explicit dependency DAG derivation, pre-dispatch bug-burst root-cause clustering, parallel upfront read-only probes, foreground rulings, ready-frontier subagent dispatch, and delta-only updates |
+| [ticket-delivery](skills/ticket-delivery/SKILL.md) | Issues before changes, top-level worker delegation vs. direct leaf execution in isolated per-ticket worktrees, complete-log behavioral verification, independent review before landing design or large changes, guarded PR landing (`Closes #N`), squash-safe `git cherry` cleanup, and concise handoffs |
+| [epic-queue](skills/epic-queue/SKILL.md) | Native GitHub parent/sub-issue relationships, explicit dependency DAG derivation, pre-dispatch bug-burst root-cause clustering, parallel upfront read-only probes, foreground rulings, ready-frontier dispatch to leaf workers and epic sub-coordinators, and delta-only updates |
 | [bug-investigation](skills/bug-investigation/SKILL.md) | Bug-burst root-cause clustering before dispatch, evidence-first reproduction, general problem-class diagnosis, `origin/main` proof for pre-existing failures, producer fixes over consumer fallbacks, and failing behavioral tests first |
 | [owner-escalation](skills/owner-escalation/SKILL.md) | Product/policy vs. engineering boundary, standalone jargon-free before/after single-select rulings, explicit per-operation live approval gates, and four-section decision handoffs |
 | [handoff](skills/handoff/SKILL.md) | Hands a session's unfinished work to another agent: an inventory of in-flight work, an owner-chosen finish-or-stop mode, the full state on each owning ticket, a short successor prompt, and results reported as tracked work finishes |
@@ -49,13 +49,16 @@ After installing, add this trigger to your project's `AGENTS.md` (or the host's
 native project instructions):
 
 ```text
-Use the installed agrein skills: ticket-delivery before changing code, docs,
-config, infrastructure, or live state; epic-queue when decomposing multi-ticket
-work or coordinating subagent workers; bug-investigation before fixing defects or
-failing checks; owner-escalation for unsettled product/policy rulings, live
-operation approvals, and decision handoffs; and handoff when the owner asks to
-hand off, wrap up, or pass unfinished work to another agent. An assigned leaf
-worker implements its ticket directly without recursively delegating it.
+Use the installed agrein skills: ticket-delivery before changing code, docs, config,
+infrastructure, or live state; epic-queue for multi-ticket work or subagent
+coordination; bug-investigation before fixing defects or failing checks;
+owner-escalation for unsettled product/policy rulings, live approvals, and decision
+handoffs; and handoff to hand off or wrap up unfinished work. Where subagents exist,
+top-level sessions delegate non-trivial implementation, bug-fix, and review tickets
+(single, cross-repo, or epic) to dedicated workers, keeping read-only questions,
+ticket upkeep, owner escalations, and explicit single-session/no-subagent fallback
+inline. A leaf worker executes its ticket directly without recursive delegation; an
+epic/interior subagent sub-coordinates via epic-queue.
 ```
 
 The same text ships as [AGENTS.snippet.md](AGENTS.snippet.md) for copying or

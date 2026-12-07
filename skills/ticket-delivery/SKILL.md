@@ -2,9 +2,10 @@
 name: ticket-delivery
 description: >-
   Use before changing code, documentation, configuration, infrastructure, or live
-  state to track a single ticket in GitHub, develop in an isolated git worktree,
-  verify observable behavior with complete logs, land the pull request, clean up
-  merged or squash-merged artifacts safely, and deliver a concise handoff.
+  state to track a ticket in GitHub, delegate non-trivial tickets from top-level
+  sessions or execute directly as an assigned leaf worker in an isolated git
+  worktree, verify observable behavior with complete logs, land the pull request,
+  clean up merged or squash-merged artifacts safely, and deliver a concise handoff.
 ---
 
 # Ticket delivery
@@ -17,14 +18,42 @@ search open issues before filing duplicates.
 
 1. Create or claim a GitHub issue **before** changing code, documentation,
    configuration, infrastructure, or live state. Read-only analysis, ticket
-   maintenance, and local workstation repair need no ticket.
+   filing/maintenance, and local workstation repair need no change ticket.
 2. Cite every ticket as `#N — one sentence describing the actual work`, never by
    bare number or title alone.
-3. For multi-ticket work, subagent coordination, or repositories that require
+3. For multi-ticket work, cross-repo coordination, or repositories that require
    parent epics, attach and schedule with [epic-queue](../epic-queue/SKILL.md).
    For a defect, regression, or failing check, run
    [bug-investigation](../bug-investigation/SKILL.md) before changing production
    code.
+
+## Delegate or execute by session role
+
+1. **Top-level session:** when the host supports subagent delegation, delegate
+   non-trivial implementation, bug-fix, and independent-review tickets—including
+   single tickets and cross-repo tasks, not only multi-ticket epics—to a
+   dedicated subagent worker instead of executing them inline. Keep inline
+   execution in the top-level session strictly bounded to:
+   - read-only questions, repository inspection, and status checks;
+   - filing, triaging, parenting, or maintaining tickets;
+   - foreground product/policy rulings and live-operation approvals under
+     [owner-escalation](../owner-escalation/SKILL.md); and
+   - explicit single-session requests from the owner, or hosts without subagent
+     delegation (report the missing capability and settle an inline or sequential
+     plan instead of claiming delegation occurred).
+2. **Assigned leaf-ticket worker:** execute the assigned leaf ticket end-to-end
+   directly—worktree setup, behavioral verification, GitHub updates, PR,
+   repository gates, landing, and cleanup—without recursively delegating that
+   ticket. When the ticket requires an
+   [independent review](references/independent-review.md) under a coordinator,
+   hand back the ready PR (number, head commit SHA, and check log summary) so
+   the coordinator dispatches a separate reviewer before landing.
+3. **Assigned epic or interior multi-ticket subagent:** act as a
+   **sub-coordinator** under [epic-queue](../epic-queue/SKILL.md)—owning native
+   sub-issue wiring, dependency DAG derivation, and delegation of ready frontier
+   child subtickets to dedicated workers, while escalating unsettled
+   product/policy rulings and live-operation approvals up to its parent
+   coordinator (or the owner).
 
 ## Isolate in a ticket worktree
 

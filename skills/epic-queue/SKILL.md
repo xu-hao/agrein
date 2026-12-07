@@ -1,16 +1,20 @@
 ---
 name: epic-queue
 description: >-
-  Use when decomposing multi-ticket work, managing a GitHub epic queue, wiring
-  native GitHub parent and sub-issue relationships, deriving an explicit
-  dependency DAG, clustering bug bursts by root cause before dispatch, or
-  coordinating subagent workers across ready frontier tickets.
+  Use when decomposing multi-ticket or cross-repo work, managing a GitHub epic
+  queue, wiring native GitHub parent and sub-issue relationships, deriving an
+  explicit dependency DAG, clustering bug bursts by root cause before dispatch,
+  or coordinating leaf workers and epic sub-coordinators across ready frontier
+  tickets.
 ---
 
 # Epic queue
 
-Use when coordinating multi-ticket work or when a repository requires every
-non-epic ticket to belong to a parent epic.
+Use when coordinating multi-ticket or cross-repo work, when a repository requires
+every non-epic ticket to belong to a parent epic, or when a subagent is assigned
+an epic or interior multi-ticket node to run as a sub-coordinator. Single
+non-trivial tickets also delegate from top-level sessions to a dedicated leaf
+worker under [ticket-delivery](../ticket-delivery/SKILL.md).
 
 ## Wire native GitHub sub-issues
 
@@ -64,22 +68,32 @@ the merge queue.
    downstream nodes, and close and clean up any open ticket whose commits are
    already ancestors of `main` (`git merge-base --is-ancestor`).
 
-## Delegate end-to-end subticket ownership
+## Delegate leaf workers and epic sub-coordinators
 
-1. Spawn one dedicated subagent worker per ready frontier subticket or upfront
-   read-only probe. If the host lacks subagent delegation, report the capability
-   gap and agree on a sequential plan instead of claiming delegation occurred.
-2. Each worker executes its ticket directly via
-   [ticket-delivery](../ticket-delivery/SKILL.md)—its own worktree, tests, GitHub
-   updates, PR, repository gates, landing, and cleanup—without recursively
-   delegating that ticket. Spawn separate workers for any child subtickets.
-   When the ticket requires an independent review, the worker hands back its
-   ready PR, the coordinator dispatches a separate reviewer, and the worker lands
-   after the verdict.
-3. The coordinator owns the DAG, ready frontier, and owner approvals; it does not
-   collect worker diffs into one worktree or become a PR-merging bottleneck. Pause
-   affected downstream nodes when a worker uncovers an unsettled product rule.
-4. After the initial status summary, wakeups and handbacks report **material
-   deltas only**: landed work, newly unblocked frontier nodes, changed blockers,
-   new findings, or newly surfaced decisions. Never repeat unchanged full reports
-   or emit no-change heartbeats.
+1. Spawn one dedicated subagent per ready frontier node or upfront read-only
+   probe. If the host lacks subagent delegation (or the owner explicitly
+   requests single-session execution), report the capability boundary and settle
+   a sequential plan instead of claiming delegation occurred.
+2. **Assigned leaf-ticket worker:** executes its leaf ticket end-to-end directly
+   via [ticket-delivery](../ticket-delivery/SKILL.md)—its own worktree, tests,
+   GitHub updates, PR, repository gates, landing, and cleanup—without
+   recursively delegating that ticket. When the ticket requires an independent
+   review, the leaf worker hands back its ready PR, its coordinator dispatches a
+   separate reviewer, and the worker lands after a clean verdict.
+3. **Assigned epic or interior multi-ticket subagent (sub-coordinator):** when a
+   subagent is assigned an epic or interior multi-ticket node rather than a leaf
+   ticket, it acts as a **sub-coordinator** under `epic-queue`: owning its
+   sub-issue wiring, dependency DAG derivation, and delegation of ready frontier
+   child subtickets to dedicated workers (or reporting child briefs back to its
+   parent coordinator if the host restricts nested subagent spawning). It
+   escalates unsettled product/policy rulings and live-operation approvals up to
+   its parent coordinator/owner through
+   [owner-escalation](../owner-escalation/SKILL.md).
+4. **Coordinator boundary and delta-only handbacks:** a top-level coordinator or
+   epic sub-coordinator owns its DAG, ready frontier, review dispatch, and
+   escalations; it does not collect worker diffs into one worktree or become a
+   PR-merging bottleneck, and it pauses affected downstream nodes when a worker
+   uncovers an unsettled product rule. After the initial status summary, wakeups
+   and handbacks report **material deltas only**: landed work, newly unblocked
+   frontier nodes, changed blockers, new findings, or newly surfaced decisions.
+   Never repeat unchanged full reports or emit no-change heartbeats.

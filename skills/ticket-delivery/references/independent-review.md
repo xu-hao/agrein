@@ -23,9 +23,11 @@ same rule.
 - The fresh context is what makes the review independent. A different model from
   the implementer is optional: use one when it is easy to route, and never hold a
   review back waiting for one.
-- In coordinated work, the coordinator dispatches the reviewer when a worker hands
-  back a ready PR, because some hosts do not let a worker start its own subagents.
-  Without a coordinator, the implementing session dispatches it.
+- In coordinated work, the coordinator (or epic sub-coordinator) dispatches the
+  reviewer when a leaf worker hands back a ready PR, both to keep leaf workers
+  non-recursive and because some hosts do not let a worker start its own
+  subagents. In an explicit single-session inline fallback on a host with
+  subagents, the implementing session dispatches a fresh reviewer session.
 - If no independent session is available, report the gap instead of landing the
   change as reviewed, and ask the owner whether to land without a review through
   owner-escalation.
