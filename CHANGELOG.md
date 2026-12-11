@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-11)
 
 - Make shared skill workflows forge-neutral through configured tracker hierarchy,
   review gates, and closure conventions. Retain GitHub command adapters and
