@@ -1,8 +1,8 @@
 ---
 name: epic-queue
 description: >-
-  Use when decomposing multi-ticket or cross-repo work, managing a GitHub epic
-  queue, wiring native GitHub parent and sub-issue relationships, deriving an
+  Use when decomposing multi-ticket or cross-repo work, managing an epic
+  queue, wiring the configured tracker’s parent and child relationships, deriving an
   explicit dependency DAG, clustering bug bursts by root cause before dispatch,
   or coordinating leaf workers and epic sub-coordinators across ready frontier
   tickets.
@@ -18,16 +18,23 @@ sub-coordinator. Cross-workstream intake and prioritization belong to
 non-trivial tickets also delegate from top-level sessions to a dedicated leaf
 worker under [ticket-delivery](../ticket-delivery/SKILL.md).
 
-## Wire native GitHub sub-issues
+## Establish and verify the owning hierarchy
 
-1. Organize multi-ticket work under one owning epic with GitHub's native
-   parent/sub-issue relationship, not a Markdown checklist alone.
-2. Find or create the owning epic first, then create and attach each child
-   immediately before execution using its numeric database `.id` (not its visible
-   `#N`). Verify the relationship on GitHub before dispatch; see
-   [native GitHub sub-issues](references/github-sub-issues.md).
-3. Never self-parent an epic or silently move an issue from another owning epic.
-   Repair or park broken parenting before implementation starts.
+1. Organize multi-ticket work under one owning epic in the configured tracker.
+   Use and verify native parent/child links where available; a checklist or
+   cross-link alone does not establish a native relationship.
+2. Find or create the owning epic first, then attach each child before execution.
+   Cite stable, unambiguous ticket references plus a sentence describing the work.
+   For GitHub’s numeric attachment and exact verification commands, see the
+   [GitHub sub-issues adapter](references/github-sub-issues.md).
+3. If native relationships are unavailable, report the capability gap and follow
+   the project’s required alternative. Record explicit parent and child links
+   when permitted; if native parenting is mandatory, park dispatch until the
+   requirement is satisfied or the owner settles an exception. Never claim a
+   native link exists without verification.
+4. Never self-parent an epic or silently move a ticket from another owning epic.
+   Repair or park broken parenting before implementation starts. Record the DAG
+   and prepare briefs using [coordination details](references/coordination.md).
 
 ## Derive the dependency DAG upfront
 
@@ -78,14 +85,14 @@ the merge queue.
    a sequential plan instead of claiming delegation occurred.
 2. **Assigned leaf-ticket worker:** executes its leaf ticket end-to-end directly
    via [ticket-delivery](../ticket-delivery/SKILL.md)—its own worktree, tests,
-   GitHub updates, PR, repository gates, landing, and cleanup—without
+   tracker updates, change review, repository gates, landing, and cleanup—without
    recursively delegating that ticket. When the ticket requires an independent
-   review, the leaf worker hands back its ready PR, its coordinator dispatches a
+   review, the leaf worker hands back its ready change review, its coordinator dispatches a
    separate reviewer, and the worker lands after a clean verdict.
 3. **Assigned epic or interior multi-ticket subagent (sub-coordinator):** when a
    subagent is assigned an epic or interior multi-ticket node rather than a leaf
    ticket, it acts as a **sub-coordinator** under `epic-queue`: owning its
-   sub-issue wiring, dependency DAG derivation, and delegation of ready frontier
+   parent/child wiring, dependency DAG derivation, and delegation of ready frontier
    child subtickets to dedicated workers (or reporting child briefs back to its
    parent coordinator if the host restricts nested subagent spawning). It
    escalates unsettled product/policy rulings and live-operation approvals up to
@@ -94,7 +101,7 @@ the merge queue.
 4. **Coordinator boundary and delta-only handbacks:** a top-level coordinator or
    epic sub-coordinator owns its DAG, ready frontier, review dispatch, and
    escalations; it does not collect worker diffs into one worktree or become a
-   PR-merging bottleneck, and it pauses affected downstream nodes when a worker
+   change-landing bottleneck, and it pauses affected downstream nodes when a worker
    uncovers an unsettled product rule. After the initial status summary, wakeups
    and handbacks report **material deltas only**: landed work, newly unblocked
    frontier nodes, changed blockers, new findings, or newly surfaced decisions.

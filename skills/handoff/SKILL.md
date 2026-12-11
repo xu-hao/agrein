@@ -35,7 +35,7 @@ closed:
 
 - background commands and the waiters watching them;
 - queued and running jobs (checks, gates, landings), with their IDs;
-- open pull requests and their heads, and pushed but unmerged branches;
+- open change reviews (PRs/MRs or equivalent) and their heads, and pushed but unmerged branches;
 - worktrees, environments, scratch directories, and logs;
 - live operations started or awaiting approval;
 - requests sent to other sessions or people that await a reply.
@@ -49,7 +49,7 @@ Post one comment on each owning ticket (track untracked work first, as
 [ticket-delivery](../ticket-delivery/SKILL.md) requires). A successor must be
 able to continue from the comment alone:
 
-1. **State:** branch, head, pull request, environment, and log locations.
+1. **State:** branch, head, change review, environment, and log locations.
 2. **Findings with evidence:** job IDs, timestamps, and commit SHAs, marking
    what is verified and what is inferred.
 3. **In-flight items:** in **finish** mode, where each result will appear; in

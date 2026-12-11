@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Make shared skill workflows forge-neutral through configured tracker hierarchy,
+  review gates, and closure conventions. Retain GitHub command adapters and
+  expose generic DAG records and worker briefs to every forge (`#49`).
+
 - Add the shared `workstream-coordinator` skill for reconciling active work,
   triaging new requests, balancing capacity and dependencies, and dispatching
   standalone tickets or epic sub-coordinators. GitHub Projects guidance covers

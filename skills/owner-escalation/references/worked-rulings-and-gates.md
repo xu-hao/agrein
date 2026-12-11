@@ -1,5 +1,8 @@
 # Worked rulings, approval gates, and handoffs
 
+This GitHub example uses this repository’s issue and pull request conventions.
+For another tracker, use its stable ticket references and configured review gate.
+
 ## Worked standalone owner question
 
 Suppose a project's reporting docs do not define how missing measurements render,

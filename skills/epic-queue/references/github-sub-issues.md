@@ -1,72 +1,49 @@
-# Native GitHub sub-issues and worker briefs
+# Native GitHub sub-issues adapter
 
 ## Attaching and verifying native sub-issues
 
 GitHub's sub-issues REST endpoint expects the child issue's numeric database ID
-(`.id`), **not** its visible issue number (`#N`). Substitute the target owner,
-repository, epic issue number, and child issue number:
+(`.id`), **not** its visible issue number (`#N`). Substitute the parent and child
+repository paths separately, even when they are the same repository:
 
 ```sh
-CHILD_DB_ID=$(gh api repos/OWNER/REPO/issues/CHILD_NUMBER --jq .id)
-gh api --method POST repos/OWNER/REPO/issues/EPIC_NUMBER/sub_issues \
-  -F sub_issue_id="$CHILD_DB_ID"
-gh api repos/OWNER/REPO/issues/EPIC_NUMBER/sub_issues \
-  --jq '.[].number'
+PARENT_DB_ID=$(gh api repos/PARENT_OWNER/PARENT_REPO/issues/EPIC_NUMBER --jq .id)
+CHILD_DB_ID=$(gh api repos/CHILD_OWNER/CHILD_REPO/issues/CHILD_NUMBER --jq .id)
 ```
 
-Verify `CHILD_NUMBER` appears in the epic's `sub_issues` list before handing the
-ticket to a worker. A cross-link, label, or Markdown task list does not create a
-native parent relationship.
+Before attachment, read the child's current parent:
 
-## Recording the epic dependency DAG
+```sh
+gh api repos/CHILD_OWNER/CHILD_REPO/issues/CHILD_NUMBER/parent --jq .id
+```
 
-Summarize three buckets in the epic body or tracking note before dispatching,
-derived from actual contract, code, and state prerequisites rather than prose
-list position:
+If it succeeds with `PARENT_DB_ID`, the child is already attached; skip the POST.
+If it succeeds with another ID, stop: never silently reparent it. Only proceed
+when the response confirms no parent exists. A `404` can also mean missing
+repository access or an unavailable endpoint: verify access and endpoint support
+before treating it as no parent. Park authorization, transport, and capability
+failures instead of assuming the child is unattached.
 
-- **Upfront read-only probes & foreground rulings:** read-only feasibility probes
-  and canonical-contract derivations runnable immediately in parallel against
-  `main` while upstream code builds, vs. unsettled product or policy rulings
-  handled sequentially in the foreground.
-- **Ready DAG frontier:** interior and leaf subtickets whose upstream contract
-  and code prerequisites are on `main` and whose product decisions are settled
-  (treating disjoint edits to a shared index, schema, or registry file as
-  mergeable rather than blocking edges).
-- **Blocked downstream nodes:** subtickets waiting on named prerequisite edges
-  (upstream contract/code tickets or unsettled owner rulings), never merely a
-  later slot in a narrative `A -> B -> C` list.
+For a confirmed unattached child:
 
-Whenever `main` advances, recompute these buckets to promote newly unblocked
-frontier nodes and check commit ancestry (`git merge-base --is-ancestor` against
-`origin/main`) so tickets already landed on `main` are closed and cleaned up
-promptly.
+```sh
+gh api --method POST repos/PARENT_OWNER/PARENT_REPO/issues/EPIC_NUMBER/sub_issues \
+  -F sub_issue_id="$CHILD_DB_ID"
+```
 
-## Dedicated worker brief checklist
+After attaching (or finding the expected existing parent), verify the direct
+relationship by exact database identity before dispatch:
 
-Provide every subticket worker or epic sub-coordinator with a self-contained
-brief covering:
+```sh
+ACTUAL_PARENT_DB_ID=$(gh api repos/CHILD_OWNER/CHILD_REPO/issues/CHILD_NUMBER/parent --jq .id) || exit 1
+test "$ACTUAL_PARENT_DB_ID" = "$PARENT_DB_ID" || exit 1
+```
 
-- **Ticket & parent:** concrete citation (`#42 — isolate ticket scratch
-  directories by issue number`) and verified owning epic.
-- **Role:** whether the subagent is an assigned **leaf-ticket worker**
-  (executes its single ticket end-to-end directly without recursive delegation),
-  an **upfront read-only probe** (reports findings and candidate rulings without
-  editing), or an **epic / interior sub-coordinator** (wires child sub-issues,
-  derives its dependency DAG, delegates ready frontier subtickets to dedicated
-  workers, and escalates unsettled product/policy rulings up to its parent
-  coordinator/owner).
-- **Settled contract:** observable before/after behavior, allowed scope, and
-  resolved upstream dependencies.
-- **Isolation namespace:** exact worktree, branch, environment, log, and scratch
-  prefix to use under [ticket-delivery](../../ticket-delivery/SKILL.md).
-- **End-to-end ownership:** updating its ticket, running repository gates,
-  opening and landing its PR (`Closes #42`), and cleaning merged artifacts (or
-  reporting read-only findings and candidate rulings only, when scoped to an
-  upfront probe).
-- **Review:** whether the ticket requires an
-  [independent review](../../ticket-delivery/references/independent-review.md)
-  before landing, and that the worker then hands back its ready PR for the
-  coordinator to dispatch the reviewer.
-- **Bounds & authorization:** finite retry count and parking conditions for
-  infrastructure outages, plus any live-operation approvals explicitly granted
-  under [owner-escalation](../../owner-escalation/SKILL.md).
+A different ID must fail verification even if the visible issue numbers match.
+For example, comparing an actual parent ID of `12345` against expected ID `67890`
+fails `test`; a missing or unreadable parent also blocks dispatch. This direct
+lookup avoids pagination and repository-local issue-number ambiguity. A
+cross-link, label, or Markdown task list does not create a native relationship.
+
+For forge-neutral DAG records and worker briefs, see
+[coordination details](coordination.md).

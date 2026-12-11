@@ -12,10 +12,10 @@ Own coordination across independent workstreams, including when new requests
 arrive while existing work is underway. Resume from the current tracker and
 active owners first; do not treat a prior session snapshot as the source of
 truth. For a new session without an accessible board, read the compact snapshot
-and reconcile every linked issue before acting. Use the [GitHub Projects
-reference](references/github-projects.md) for that integration; on another forge,
-follow its repository-provided tracker and delivery conventions and report any
-missing equivalent.
+and reconcile every linked issue before acting. Follow repository-configured
+tracker and delivery conventions and report any missing capability. When GitHub
+Projects is configured, use the [GitHub Projects
+reference](references/github-projects.md).
 
 ## Reconcile and triage
 
@@ -60,7 +60,7 @@ missing equivalent.
    this capability limit accurately; do not claim a worker was started.
    If the host has no delegation capability, leave work queued or agree on an
    explicit sequential plan with the owner; do not imply an assignment exists.
-5. On updates, verify the change in the owning tracker or PR before marking it
+5. On updates, verify the change in the owning tracker or change review before marking it
    complete or redispatching newly ready work. Recompute capacity and
    dependencies, then report only material changes: new work, completed work,
    changed blockers, decisions, or newly ready assignments.
