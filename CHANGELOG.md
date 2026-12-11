@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-11)
 
 - Default top-level implementation intake to `workstream-coordinator` through the
   project instructions, from the first ordinary request through later arrivals.
