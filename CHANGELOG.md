@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Default top-level implementation intake to `workstream-coordinator` through the
+  project instructions, from the first ordinary request through later arrivals.
+  Preserve explicit workflows and inline exceptions; require delegation briefs
+  to name each worker’s role and owning ticket or epic, with leaf execution and
+  nested epic coordination following the assignment (`#54`).
+
 ## 0.5.0 (2026-12-11)
 
 - Make shared skill workflows forge-neutral through configured tracker hierarchy,

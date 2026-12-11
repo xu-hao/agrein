@@ -57,9 +57,11 @@ adapter, not a prerequisite:
   shows an inventory, a ticket comment, a successor prompt, a later result
   update, and a stop-mode record.
 - [workstream-coordinator](https://github.com/xu-hao/agrein/blob/main/skills/workstream-coordinator/SKILL.md)
-  reconciles active work, triages new requests, and prioritizes independent
-  workstreams without duplicating ownership; dispatches standalone work through
-  ticket-delivery and epic-internal work through epic-queue.
+  is the default for top-level implementation intake when a project adopts the
+  agrein instructions, including the first ordinary request and later arrivals
+  while work runs. No role or skill name is needed. It reconciles ownership,
+  prioritizes work, and dispatches standalone leaf workers through ticket-delivery
+  or epic/interior coordinators through epic-queue, honoring explicit workflows.
 - [GitHub Projects coordination](https://github.com/xu-hao/agrein/blob/main/skills/workstream-coordinator/references/github-projects.md)
   covers Project intake, issue linkage, configured field reuse, partial-failure
   recovery, and a worked example of intake during active work.
@@ -102,6 +104,12 @@ native parenting is unavailable, report the gap. Use a project-approved
 alternative hierarchy only when permitted; mandatory native parenting blocks
 dispatch until satisfied or explicitly excepted. Settle an inline or sequential
 plan for missing delegation; never claim either capability was used without it.
+
+Every delegation brief names the explicit role and owning ticket or epic; that
+assignment determines the worker's workflow rather than the top-level default.
+Each coordinator dispatches the relevant next level, including child epic
+coordinators when nested spawning is supported. If nested spawning is unavailable,
+return complete child briefs to the parent for dispatch.
 
 Delegated execution splits cleanly by node type: an assigned **leaf-ticket
 worker** executes its ticket end-to-end directly without recursively delegating

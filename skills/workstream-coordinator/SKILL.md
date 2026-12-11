@@ -1,12 +1,26 @@
 ---
 name: workstream-coordinator
 description: >-
-  Use to coordinate several independent workstreams, reconcile active work,
-  triage incoming requests while work runs, and create or dispatch independent
-  epics without duplicating tickets or exceeding available capacity.
+  Use by default for top-level implementation intake in projects adopting the
+  agrein instructions, from the first ordinary request through later arrivals
+  while work runs. Honor explicit workflows and assigned worker roles; reconcile
+  active work and dispatch tickets or epics without duplicating ownership or
+  exceeding available capacity.
 ---
 
 # Workstream coordinator
+
+In projects adopting the agrein instructions, own top-level implementation
+intake by default: an ordinary first request or later arrival activates this
+workflow without the owner naming a role or skill. Honor explicit workflow
+instructions. Keep read-only questions, ticket upkeep, owner escalations, and
+explicit single-session/no-subagent fallback inline under
+[ticket-delivery](../ticket-delivery/SKILL.md).
+
+Delegated workers take their role from their explicit assignment, not this
+top-level default: leaf-ticket workers execute directly under `ticket-delivery`
+without recursive delegation; epic/interior coordinators use
+[epic-queue](../epic-queue/SKILL.md) for their assigned hierarchy.
 
 Own coordination across independent workstreams, including when new requests
 arrive while existing work is underway. Resume from the current tracker and
@@ -44,15 +58,22 @@ reference](references/github-projects.md).
 1. Order ready work by stated priority, urgency, dependencies, and available
    worker capacity. Start independent ready work while other work is blocked or
    running; reserve capacity for reviews and integration where appropriate.
-2. For a standalone implementation ticket, use
-   [ticket-delivery](../ticket-delivery/SKILL.md). For a new or existing epic,
+2. Use [ticket-delivery](../ticket-delivery/SKILL.md) for every standalone
+   implementation ticket. Dispatch non-trivial implementation, bug-fix, and
+   independent-review tickets to dedicated workers where subagents exist,
+   including standalone tickets. For a new or existing epic,
    establish or reuse its owning tracker item and dispatch a dedicated epic
    sub-coordinator to run [epic-queue](../epic-queue/SKILL.md) within that epic.
    Scope `epic-queue` activation to work inside an epic; this coordinator owns
    the cross-workstream intake, capacity, and prioritization.
 3. Dispatch only after confirming the ticket or epic, ownership, dependencies,
-   acceptance criteria, and required decisions. Track who owns each assignment
-   and when to check for a delta. Do not reassign an active owner unless they
+   acceptance criteria, and required decisions. Every brief names the explicit
+   role and owning ticket or epic; use the worker brief checklist reached through
+   [epic-queue](../epic-queue/SKILL.md).
+   Dispatch the relevant next level: a leaf worker or epic/interior coordinator.
+   Epic/interior coordinators may dispatch child epic coordinators down the
+   hierarchy when the host supports nested spawning. Track who owns each
+   assignment and when to check for a delta. Do not reassign an active owner unless they
    report completion, release ownership, or the coordinator and owner agree on
    a handoff.
 4. If nested subagent spawning is restricted, prepare a complete child brief

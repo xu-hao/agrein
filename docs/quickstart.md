@@ -29,6 +29,12 @@ user/project scope with the host's supported options. Reopen the agent if needed
 
 ## Request a workflow
 
+After adopting the project trigger below, make ordinary implementation requests,
+such as “Add a packaging check.” The top-level session uses
+`workstream-coordinator` by default for that first request and for later requests
+while work runs; you do not need to name a role or skill. Explicit workflow
+instructions still take precedence, and these native commands remain available:
+
 | Host | Workstream coordinator | Ticket delivery | Epic queue | Bug investigation | Owner escalation | Handoff |
 | --- | --- | --- | --- | --- | --- | --- |
 | Codex | `$workstream-coordinator` | `$ticket-delivery` | `$epic-queue` | `$bug-investigation` | `$owner-escalation` | `$handoff` |
