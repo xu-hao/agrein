@@ -26,7 +26,8 @@ promptly.
 ## Dedicated worker brief checklist
 
 Provide every subticket worker or epic sub-coordinator with a self-contained
-brief covering:
+brief covering the explicit assignment that determines the worker's role
+(the top-level intake default does not override it):
 
 - **Ticket & parent:** stable, unambiguous ticket reference plus a sentence describing
   the work, and verified owning epic (or the project-approved hierarchy alternative).

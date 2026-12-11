@@ -13,7 +13,9 @@ description: >-
 Use within an epic to coordinate its multi-ticket or cross-repo work, when a
 repository requires every non-epic ticket to belong to a parent epic, or when a
 subagent is assigned an epic or interior multi-ticket node to run as a
-sub-coordinator. Cross-workstream intake and prioritization belong to
+sub-coordinator. The explicit assignment determines a delegated worker's role.
+Default top-level implementation intake, including first and later requests,
+and cross-workstream prioritization belong to
 [workstream-coordinator](../workstream-coordinator/SKILL.md). Single
 non-trivial tickets also delegate from top-level sessions to a dedicated leaf
 worker under [ticket-delivery](../ticket-delivery/SKILL.md).
@@ -80,8 +82,12 @@ the merge queue.
 ## Delegate leaf workers and epic sub-coordinators
 
 1. Spawn one dedicated subagent per ready frontier node or upfront read-only
-   probe. If the host lacks subagent delegation (or the owner explicitly
-   requests single-session execution), report the capability boundary and settle
+   probe. Name its role and owning ticket or epic in the brief using the
+   [worker brief checklist](references/coordination.md). Dispatch the relevant
+   next level, including child epic/interior coordinators down the hierarchy
+   when nested spawning is supported. If the host lacks subagent delegation (or
+   the owner explicitly requests single-session execution), report the capability
+   boundary and settle
    a sequential plan instead of claiming delegation occurred.
 2. **Assigned leaf-ticket worker:** executes its leaf ticket end-to-end directly
    via [ticket-delivery](../ticket-delivery/SKILL.md)—its own worktree, tests,

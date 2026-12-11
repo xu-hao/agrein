@@ -39,7 +39,7 @@ See [Quickstart](docs/quickstart.md) for invocation and lifecycle commands.
 | [bug-investigation](skills/bug-investigation/SKILL.md) | Bug-burst root-cause clustering before dispatch, evidence-first reproduction, general problem-class diagnosis, `origin/main` proof for pre-existing failures, producer fixes over consumer fallbacks, and failing behavioral tests first |
 | [owner-escalation](skills/owner-escalation/SKILL.md) | Product/policy vs. engineering boundary, standalone jargon-free before/after single-select rulings, explicit per-operation live approval gates, and four-section decision handoffs |
 | [handoff](skills/handoff/SKILL.md) | Hands a session's unfinished work to another agent: an inventory of in-flight work, an owner-chosen finish-or-stop mode, the full state on each owning ticket, a short successor prompt, and results reported as tracked work finishes |
-| [workstream-coordinator](skills/workstream-coordinator/SKILL.md) | Reconciles active work, triages incoming requests, and prioritizes independent workstreams across capacity and dependencies; dispatches epic-internal work through epic-queue |
+| [workstream-coordinator](skills/workstream-coordinator/SKILL.md) | Defaults top-level implementation intake to coordination, from the first request through later arrivals; reconciles ownership and dispatches leaf workers or epic coordinators |
 
 Invoke `$<skill-name>` in Codex, `/agrein:<skill-name>` in Claude Code, or
 `/<skill-name>` in Antigravity.
@@ -50,14 +50,16 @@ After installing, add this trigger to your project's `AGENTS.md` (or the host's
 native project instructions):
 
 ```text
-Use workstream-coordinator for cross-workstream intake and prioritization; use
-ticket-delivery before changes, epic-queue within an epic, bug-investigation for
-defects, owner-escalation for unsettled rulings and live approvals, and handoff
-when asked to wrap up. Where subagents exist, top-level sessions delegate
-non-trivial implementation, bug-fix, and review tickets (single, cross-repo, or
-epic) to dedicated workers; keep read-only questions, ticket upkeep, owner
-escalations, and explicit single-session/no-subagent fallback inline. Leaf
-workers execute directly; epic/interior subagents coordinate via epic-queue.
+Default top-level implementation intake, first and later requests, to
+workstream-coordinator; honor explicit workflows. Use ticket-delivery before
+changes, epic-queue within epics, bug-investigation for defects, owner-escalation
+for rulings/live approvals, and handoff to wrap up. Delegate non-trivial
+implementation, bug-fix, and independent-review tickets where subagents exist;
+keep read-only questions, ticket upkeep, owner escalations, and explicit
+single-session/no-subagent fallback inline. Briefs name role and owning ticket
+or epic: leaf workers execute directly via ticket-delivery without delegation;
+epic/interior coordinators use epic-queue and dispatch the next level, returning
+child briefs to their parent if nested spawning is unavailable.
 ```
 
 The same text ships as [AGENTS.snippet.md](AGENTS.snippet.md) for copying or

@@ -32,7 +32,11 @@ search open tickets before filing duplicates.
 
 ## Delegate or execute by session role
 
-1. **Top-level session:** when the host supports subagent delegation, delegate
+1. **Top-level session:** default implementation intake to
+   `workstream-coordinator`, including the
+   first request and later arrivals, unless explicitly instructed otherwise.
+   Worker roles come from their assignment. Name the role and owning ticket or
+   epic in each delegation brief. When the host supports subagent delegation, delegate
    non-trivial implementation, bug-fix, and independent-review tickets—including
    single tickets and cross-repo tasks, not only multi-ticket epics—to a
    dedicated subagent worker instead of executing them inline. Keep inline
