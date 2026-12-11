@@ -21,6 +21,7 @@ SKILLS = {
     "bug-investigation",
     "owner-escalation",
     "handoff",
+    "workstream-coordinator",
 }
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json")
 SKILL_DOCS = sorted((ROOT / "skills").rglob("*.md"))
@@ -127,13 +128,17 @@ SKILL_LINK_GRAPH = {
     },
     "epic-queue": {
         "bug-investigation", "owner-escalation", "ticket-delivery",
-        "references/github-sub-issues.md",
+        "workstream-coordinator", "references/github-sub-issues.md",
     },
     "bug-investigation": {"owner-escalation", "ticket-delivery"},
     "owner-escalation": {
         "ticket-delivery", "handoff", "references/worked-rulings-and-gates.md",
     },
     "handoff": {"ticket-delivery", "owner-escalation", "references/worked-handoff.md"},
+    "workstream-coordinator": {
+        "ticket-delivery", "epic-queue", "owner-escalation", "handoff",
+        "references/github-projects.md",
+    },
 }
 
 
@@ -252,6 +257,7 @@ if strict:
         "bug-investigation",
         "owner-escalation",
         "handoff",
+        "workstream-coordinator",
     }
     if case == "strict-exit":
         sys.exit(8)
@@ -267,7 +273,7 @@ if case == "strict-warning" and strict:
     findings = [{"severity": "warning", "message": "ignored payload field"}]
 if case == "strict-error" and strict:
     findings = [{"severity": "error", "message": "rejected payload"}]
-count = 5
+count = 6
 if (case == "checkout-count" and not strict) or (case == "strict-count" and strict):
     count = 4
 print(json.dumps({"components": {"skills": count}, "findings": findings}))

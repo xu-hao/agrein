@@ -29,11 +29,11 @@ user/project scope with the host's supported options. Reopen the agent if needed
 
 ## Request a workflow
 
-| Host | Ticket delivery | Epic queue | Bug investigation | Owner escalation | Handoff |
-| --- | --- | --- | --- | --- | --- |
-| Codex | `$ticket-delivery` | `$epic-queue` | `$bug-investigation` | `$owner-escalation` | `$handoff` |
-| Claude Code | `/agrein:ticket-delivery` | `/agrein:epic-queue` | `/agrein:bug-investigation` | `/agrein:owner-escalation` | `/agrein:handoff` |
-| Antigravity | `/ticket-delivery` | `/epic-queue` | `/bug-investigation` | `/owner-escalation` | `/handoff` |
+| Host | Workstream coordinator | Ticket delivery | Epic queue | Bug investigation | Owner escalation | Handoff |
+| --- | --- | --- | --- | --- | --- | --- |
+| Codex | `$workstream-coordinator` | `$ticket-delivery` | `$epic-queue` | `$bug-investigation` | `$owner-escalation` | `$handoff` |
+| Claude Code | `/agrein:workstream-coordinator` | `/agrein:ticket-delivery` | `/agrein:epic-queue` | `/agrein:bug-investigation` | `/agrein:owner-escalation` | `/agrein:handoff` |
+| Antigravity | `/workstream-coordinator` | `/ticket-delivery` | `/epic-queue` | `/bug-investigation` | `/owner-escalation` | `/handoff` |
 
 Requesting a workflow does not grant permission for a release or deployment.
 

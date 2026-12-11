@@ -1,6 +1,6 @@
 # Skills and native packaging
 
-All five workflows use Agent Skills Markdown with YAML `name` and `description`
+All six workflows use Agent Skills Markdown with YAML `name` and `description`
 frontmatter, keeping each skill scoped to one activation trigger while pushing
 operational detail into progressive references:
 
@@ -51,6 +51,13 @@ operational detail into progressive references:
 - [Worked handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/references/worked-handoff.md)
   shows an inventory, a ticket comment, a successor prompt, a later result
   update, and a stop-mode record.
+- [workstream-coordinator](https://github.com/xu-hao/agrein/blob/main/skills/workstream-coordinator/SKILL.md)
+  reconciles active work, triages new requests, and prioritizes independent
+  workstreams without duplicating ownership; dispatches standalone work through
+  ticket-delivery and epic-internal work through epic-queue.
+- [GitHub Projects coordination](https://github.com/xu-hao/agrein/blob/main/skills/workstream-coordinator/references/github-projects.md)
+  covers Project intake, issue linkage, configured field reuse, partial-failure
+  recovery, and a worked example of intake during active work.
 
 ## One payload, three wrappers
 
@@ -61,7 +68,7 @@ operational detail into progressive references:
 | Antigravity | `.antigravity-plugin/plugin.json` | `skills/*/SKILL.md` |
 
 The marketplace source `./` resolves to the repository root. Default skill discovery
-loads the exact same five folders for every host; no per-host skill path override
+loads the exact same six folders for every host; no per-host skill path override
 is needed. `CLAUDE.md` is a contributor-instruction symlink to `AGENTS.md`, not another
 skill or plugin payload. Manifests share the plugin name and release version.
 

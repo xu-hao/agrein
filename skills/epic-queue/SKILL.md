@@ -10,9 +10,11 @@ description: >-
 
 # Epic queue
 
-Use when coordinating multi-ticket or cross-repo work, when a repository requires
-every non-epic ticket to belong to a parent epic, or when a subagent is assigned
-an epic or interior multi-ticket node to run as a sub-coordinator. Single
+Use within an epic to coordinate its multi-ticket or cross-repo work, when a
+repository requires every non-epic ticket to belong to a parent epic, or when a
+subagent is assigned an epic or interior multi-ticket node to run as a
+sub-coordinator. Cross-workstream intake and prioritization belong to
+[workstream-coordinator](../workstream-coordinator/SKILL.md). Single
 non-trivial tickets also delegate from top-level sessions to a dedicated leaf
 worker under [ticket-delivery](../ticket-delivery/SKILL.md).
 

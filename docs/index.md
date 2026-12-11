@@ -1,6 +1,6 @@
 # agrein
 
-**ag** + **rein**, *“a grain”*: five portable contributor workflows for
+**ag** + **rein**, *“a grain”*: six portable contributor workflows for
 agent-assisted projects. The MIT plugin ships the same Agent Skills to Codex,
 Claude Code, and Antigravity through thin native manifests. Python is used only
 for contributor tests and documentation; there is no agrein PyPI package or
