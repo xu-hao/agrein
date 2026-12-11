@@ -2,7 +2,9 @@
 
 All six workflows use Agent Skills Markdown with YAML `name` and `description`
 frontmatter, keeping each skill scoped to one activation trigger while pushing
-operational detail into progressive references:
+operational detail into progressive references. The shared workflows use the
+project’s configured tracker and review conventions; GitHub is a supported
+adapter, not a prerequisite:
 
 - [ticket-delivery](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/SKILL.md)
   tracks tickets before editing, requires top-level sessions on subagent-capable
@@ -10,24 +12,27 @@ operational detail into progressive references:
   (including single tickets and cross-repo work) to dedicated workers while
   assigned leaf workers execute directly in an isolated `git worktree`, captures
   complete test logs without truncating pipes, gets an independent review before
-  landing design, contract, or large changes, lands with `Closes #N`, cleans up
+  landing design, contract, or large changes, lands through the configured review gate and closure convention, cleans up
   safely with `git cherry`, and closes with a concise handoff.
 - [Worktrees and cleanup](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/references/worktrees-and-cleanup.md)
   covers ticket-scoped isolation paths, full-log capture, and squash-safe cleanup.
 - [Independent review before landing](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/references/independent-review.md)
   defines when a review is required, who may give it, the reviewer's brief, the
-  requirement-to-failing-test check, the PR comment that records the verdict, and
-  when a PR counts as approved for landing.
+  requirement-to-failing-test check, the change review comment that records the verdict, and
+  when a change counts as approved for landing.
 - [epic-queue](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/SKILL.md)
-  wires native GitHub parent/sub-issue relationships, derives an explicit
+  wires and verifies the configured tracker’s parent/child relationships, derives an explicit
   dependency DAG upfront to batch owner questions, clusters bug bursts by root
   cause before dispatch, runs read-only feasibility probes and contract
   derivations in parallel against `main` while serializing owner rulings, and
   dispatches every ready DAG frontier node to dedicated leaf workers or
   epic/interior sub-coordinators with delta-only handbacks.
-- [Native GitHub sub-issues and worker briefs](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/references/github-sub-issues.md)
-  shows numeric `.id` attachment, dependency DAG frontier buckets, `main`-advance
-  ancestry checks, and worker brief fields.
+- [Native GitHub sub-issues adapter](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/references/github-sub-issues.md)
+  preserves numeric `.id` attachment and exact native relationship verification.
+- [Coordination details](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/references/coordination.md)
+  covers forge-neutral DAG frontier buckets, ancestry checks, and worker briefs.
+- [GitHub workflow adapter](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/references/github-workflow.md)
+  covers GitHub issue and PR commands, `Closes #N`, and closure verification.
 - [bug-investigation](https://github.com/xu-hao/agrein/blob/main/skills/bug-investigation/SKILL.md)
   clusters simultaneous bug tickets by failure signature and code path before
   dispatching fixes, measures and reproduces defects before editing, steps back
@@ -82,9 +87,10 @@ and [Antigravity plugin guide](https://antigravity.google/docs/build-plugins).
 Native clients own discovery and activation. Installation alone does not guarantee
 that an agent invokes a skill; use the project trigger in [Quickstart](quickstart.md).
 These instructions do not enforce actions at the host's tool boundary, create a
-scheduler, add a GitHub integration, or grant new permissions.
+scheduler, add a forge integration, or grant new permissions.
 
-Native epic relationships need GitHub access. Dedicated workers need a host with
+Tracker and review operations need access to the configured service. Native epic
+relationships depend on its capabilities and project requirements. Dedicated workers need a host with
 subagent support. When the host supports subagent delegation, a top-level
 session delegates non-trivial implementation, bug-fix, and independent-review
 tickets—including single tickets and cross-repo tasks, not only multi-ticket
@@ -92,14 +98,16 @@ epics—to dedicated workers instead of executing them inline. Inline top-level
 execution stays bounded to read-only questions, ticket filing and maintenance,
 foreground owner escalations and live-operation approvals, and explicit
 single-session requests or no-subagent fallback. If subagent delegation or
-native parenting is unavailable, report the gap and settle an inline or
-sequential plan; never claim delegation or native parenting happened without it.
+native parenting is unavailable, report the gap. Use a project-approved
+alternative hierarchy only when permitted; mandatory native parenting blocks
+dispatch until satisfied or explicitly excepted. Settle an inline or sequential
+plan for missing delegation; never claim either capability was used without it.
 
 Delegated execution splits cleanly by node type: an assigned **leaf-ticket
 worker** executes its ticket end-to-end directly without recursively delegating
-it (handing back its ready PR when an independent review is required), whereas a
+it (handing back its ready change review when an independent review is required), whereas a
 subagent assigned an **epic or interior multi-ticket node** acts as a
-**sub-coordinator** under `epic-queue`—owning its sub-issue wiring, dependency
+**sub-coordinator** under `epic-queue`—owning its parent/child wiring, dependency
 DAG derivation, and delegation of ready frontier child subtickets to dedicated
 workers, while escalating unsettled product/policy rulings and live-operation
 approvals up to its parent coordinator/owner. Ready DAG frontier nodes and

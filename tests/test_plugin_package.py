@@ -125,10 +125,12 @@ SKILL_LINK_GRAPH = {
     "ticket-delivery": {
         "epic-queue", "bug-investigation", "owner-escalation", "handoff",
         "references/worktrees-and-cleanup.md", "references/independent-review.md",
+        "references/github-workflow.md",
     },
     "epic-queue": {
         "bug-investigation", "owner-escalation", "ticket-delivery",
         "workstream-coordinator", "references/github-sub-issues.md",
+        "references/coordination.md",
     },
     "bug-investigation": {"owner-escalation", "ticket-delivery"},
     "owner-escalation": {

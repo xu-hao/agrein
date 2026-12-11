@@ -60,7 +60,7 @@ missing equivalent.
    this capability limit accurately; do not claim a worker was started.
    If the host has no delegation capability, leave work queued or agree on an
    explicit sequential plan with the owner; do not imply an assignment exists.
-5. On updates, verify the change in the owning tracker or PR before marking it
+5. On updates, verify the change in the owning tracker or change review before marking it
    complete or redispatching newly ready work. Recompute capacity and
    dependencies, then report only material changes: new work, completed work,
    changed blockers, decisions, or newly ready assignments.

@@ -24,7 +24,7 @@ same rule.
   the implementer is optional: use one when it is easy to route, and never hold a
   review back waiting for one.
 - In coordinated work, the coordinator (or epic sub-coordinator) dispatches the
-  reviewer when a leaf worker hands back a ready PR, both to keep leaf workers
+  reviewer when a leaf worker hands back a ready change review, both to keep leaf workers
   non-recursive and because some hosts do not let a worker start its own
   subagents. In an explicit single-session inline fallback on a host with
   subagents, the implementing session dispatches a fresh reviewer session.
@@ -34,9 +34,9 @@ same rule.
 
 ## Reviewer brief
 
-Give the reviewer the ticket text with any linked design notes, the PR number and
+Give the reviewer the ticket text with any linked design notes, the change review reference and
 its exact head commit, read access to the repository at that commit, and an
-instruction to review without editing. Do not give it the PR summary or the
+instruction to review without editing. Do not give it the change review summary or the
 implementer's account of the work: the reviewer judges the diff against the
 ticket, not against a description of the diff.
 
@@ -55,7 +55,7 @@ ticket, not against a description of the diff.
    missing or wrong passage is the finding. Anything around that prose that a
    test can exercise (discovery, links, counts, scripts) still needs its
    failing test.
-2. **The PR description is true of the diff.** Every claim it makes matches the
+2. **The change review description is true of the diff.** Every claim it makes matches the
    code.
 3. **The changed code is correct.** Look for bugs, unhandled failure paths, and
    broken contracts.
@@ -65,7 +65,7 @@ unverified) or **non-blocking**.
 
 ## Record the verdict
 
-Post one PR comment per review:
+Post one change review comment per review:
 
 ```markdown
 Independent review of <head commit> by <model and effort>
@@ -81,5 +81,5 @@ Checked: <requirements mapped to their tests or passages>. Not checked: <limits>
 - Fix non-blocking findings before landing or file them as follow-up tickets.
 - A push after the review that changes behavior needs that change reviewed
   again; a rebase with no behavioral change does not.
-- The PR is approved for landing when repository gates pass and the latest review
+- The change is approved for landing when repository gates pass and the latest review
   covering its current behavior has no open blocking findings.

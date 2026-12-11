@@ -3,7 +3,7 @@
 ## Ticket-scoped isolation
 
 Keep all edits, build caches, environments, and logs isolated per issue so
-concurrent tasks cannot clobber shared files. For example, `#42 — isolate ticket
+concurrent tasks cannot clobber shared files. The following GitHub example uses this repository’s conventions: `#42 — isolate ticket
 scratch directories by issue number` can use:
 
 ```sh
@@ -34,10 +34,10 @@ different `grep` or `tail` filters.
 ## Squash-safe verification and cleanup
 
 Ancestry checks such as `git branch --merged` and `git branch -d` mislabel
-squash-merged pull requests as unmerged because the branch's original commit SHA
+squash-merged change reviews (PRs/MRs or equivalent) as unmerged because the branch's original commit SHA
 is not an ancestor of `origin/main` even when its exact changes landed.
 
-After verifying the PR landed on `origin/main` and the issue closed:
+After verifying the change landed on `origin/main` and the issue closed:
 
 1. Check for uncommitted work **first** (the one thing cleanup could lose):
    ```sh

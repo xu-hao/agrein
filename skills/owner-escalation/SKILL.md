@@ -25,8 +25,8 @@ description: >-
 
 Write every owner question in plain language that a reader who did not watch the
 session can evaluate standalone: no session-coined vocabulary, undefined internal
-terms, or bare `#N` references. Cite tickets as
-`#N — one sentence summarizing the actual work`. Each question has four elements:
+terms, or bare ticket numbers. Cite tickets with a stable, unambiguous tracker
+reference or URL plus one sentence summarizing the actual work. Each question has four elements:
 
 1. **General rule and gap:** the reusable rule being settled and why current
    project contracts leave it open.
@@ -43,7 +43,7 @@ See [worked rulings, approval gates, and handoffs](references/worked-rulings-and
 
 ## Enforce per-operation live approval gates
 
-Land an approved PR once repository gates pass and any independent review that
+Land an approved change once repository gates pass and any independent review that
 [ticket-delivery](../ticket-delivery/SKILL.md) requires has no open blocking
 findings; do not ask for extra owner confirmation just to merge it.
 Deployments, tags/releases, package-index uploads, live host/service
@@ -65,7 +65,7 @@ sections in order (extending the two-section baseline in
 [ticket-delivery](../ticket-delivery/SKILL.md)):
 
 ### 1. What I did
-Resulting behavior, `#N — summary` citations, PR/commit evidence, and verified
+Resulting behavior, stable ticket references plus summaries, review/commit evidence, and verified
 vs. unverified claims.
 
 ### 2. What is open

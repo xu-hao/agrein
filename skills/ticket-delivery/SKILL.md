@@ -2,9 +2,9 @@
 name: ticket-delivery
 description: >-
   Use before changing code, documentation, configuration, infrastructure, or live
-  state to track a ticket in GitHub, delegate non-trivial tickets from top-level
+  state to track a ticket in the configured tracker, delegate non-trivial tickets from top-level
   sessions or execute directly as an assigned leaf worker in an isolated git
-  worktree, verify observable behavior with complete logs, land the pull request,
+  worktree, verify observable behavior with complete logs, land the reviewed change,
   clean up merged or squash-merged artifacts safely, and deliver a concise handoff.
 ---
 
@@ -12,15 +12,18 @@ description: >-
 
 Apply in the repository being changed; explicit owner instructions and
 established project contracts take precedence. Read the contributor rules and
-search open issues before filing duplicates.
+search open tickets before filing duplicates.
 
 ## Track before editing
 
-1. Create or claim a GitHub issue **before** changing code, documentation,
+1. Create or claim a ticket in the project’s configured tracker **before** changing code, documentation,
    configuration, infrastructure, or live state. Read-only analysis, ticket
    filing/maintenance, and local workstation repair need no change ticket.
-2. Cite every ticket as `#N — one sentence describing the actual work`, never by
-   bare number or title alone.
+2. Cite every ticket with a stable, unambiguous tracker reference or URL plus
+   one sentence describing the actual work; never use a bare number or title.
+   Follow the project’s configured tracker and change review workflow. For
+   GitHub commands and closure syntax, see the
+   [GitHub workflow](references/github-workflow.md).
 3. For multi-ticket work, cross-repo coordination, or repositories that require
    parent epics, attach and schedule with [epic-queue](../epic-queue/SKILL.md).
    For a defect, regression, or failing check, run
@@ -42,15 +45,15 @@ search open issues before filing duplicates.
      delegation (report the missing capability and settle an inline or sequential
      plan instead of claiming delegation occurred).
 2. **Assigned leaf-ticket worker:** execute the assigned leaf ticket end-to-end
-   directly—worktree setup, behavioral verification, GitHub updates, PR,
+   directly—worktree setup, behavioral verification, tracker updates, change review,
    repository gates, landing, and cleanup—without recursively delegating that
    ticket. When the ticket requires an
    [independent review](references/independent-review.md) under a coordinator,
-   hand back the ready PR (number, head commit SHA, and check log summary) so
+   hand back the ready change review (stable reference, head commit SHA, and check log summary) so
    the coordinator dispatches a separate reviewer before landing.
 3. **Assigned epic or interior multi-ticket subagent:** act as a
-   **sub-coordinator** under [epic-queue](../epic-queue/SKILL.md)—owning native
-   sub-issue wiring, dependency DAG derivation, and delegation of ready frontier
+   **sub-coordinator** under [epic-queue](../epic-queue/SKILL.md)—owning the configured
+   parent/child wiring, dependency DAG derivation, and delegation of ready frontier
    child subtickets to dedicated workers, while escalating unsettled
    product/policy rulings and live-operation approvals up to its parent
    coordinator (or the owner).
@@ -78,29 +81,30 @@ removal.
 
 ## Land, clean up, and hand off
 
-1. Review your own final diff, keep generated build artifacts untracked, and put
-   `Closes #N` in the PR body or accepted commit message.
+1. Review your own final diff, keep generated build artifacts untracked, and use
+   the configured PR/MR or equivalent review gate and linked ticket closure
+   convention in the review body or accepted commit message.
 2. Get an [independent review](references/independent-review.md) before landing
    when the ticket changes a design, contract, data format, or algorithm, the
    production diff is large, or the ticket, owner, or a routing tool asks for one.
    The reviewer is a fresh session that neither wrote nor directed the change; a
-   different model is optional. It receives the ticket and diff, not the PR
+   different model is optional. It receives the ticket and diff, not the change review
    summary, and names for each requirement a test that fails without the change
    (or, for a requirement met only by instructions an agent reads, the passage
    that states it).
-3. Land approved PRs without asking for extra merge confirmation. A PR is
+3. Land approved changes without asking for extra merge confirmation. A change is
    approved when repository gates pass and any required independent review of
    its current behavior has no open blocking findings. Deployments,
    tags/releases, package-index uploads, live host/service installations, and
    state resets require separate per-operation approval under
    [owner-escalation](../owner-escalation/SKILL.md).
-4. After landing, verify the commit on `origin/main` and issue closure, confirm
+4. After landing, verify the commit on `origin/main` and ticket closure, confirm
    the worktree has no uncommitted changes, check patch equivalence with
    `git cherry origin/main` so squash-merged branches are handled accurately, and
    delete only that ticket's worktree, branch, environment, and scratch files.
 5. End any exchange that changed code, docs, tickets, infrastructure, or live
    state with a concise handoff:
-   - `### 1. What I did` — resulting behavior, `#N — summary`, PR/commit, and
+   - `### 1. What I did` — resulting behavior, stable ticket reference plus summary, review/commit, and
      verified vs. unverified claims.
    - `### 2. What is open` — unfinished work, parked outages, or `None.`
 

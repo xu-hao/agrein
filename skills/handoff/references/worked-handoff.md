@@ -1,5 +1,8 @@
 # Worked handoff
 
+This GitHub example uses this repository’s issue and pull request conventions.
+For another tracker, use its stable ticket references and configured review gate.
+
 A session in this repository is working on `#41 — check skill links in the
 Antigravity payload` and `#57 — fix the intermittent documentation build
 timeout`. The owner writes: "hand off, let the running work finish."
