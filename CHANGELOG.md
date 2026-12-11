@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Add the shared `workstream-coordinator` skill for reconciling active work,
+  triaging new requests, balancing capacity and dependencies, and dispatching
+  standalone tickets or epic sub-coordinators. GitHub Projects guidance covers
+  issue-linked intake and recovery, while the core lifecycle follows the
+  repository's tracker conventions (`#47`).
+- Expand shared skill discovery to six skills across Codex, Claude Code, and
+  Antigravity; scope `epic-queue` to work within an epic and document the new
+  cross-workstream trigger and invocation.
+
 ## 0.4.0 (2026-12-07)
 
 - Require top-level sessions on subagent-capable hosts to delegate non-trivial

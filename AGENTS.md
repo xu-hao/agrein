@@ -1,6 +1,6 @@
 # Contributing to xu-hao/agrein
 
-- This repository is a pure five-skill, three-host plugin. Preserve shared `skills/`
+- This repository is a pure six-skill, three-host plugin. Preserve shared `skills/`
   discovery across Codex, Claude Code, and Antigravity; do not add a Python runtime
   package or duplicate host-specific skill copies.
 - Keep all skill files, docs, examples, issues, and PRs self-contained to `xu-hao/agrein`
@@ -25,16 +25,14 @@
 <!-- gardenia:end -->
 
 <!-- agrein:begin -->
-Use the installed agrein skills: ticket-delivery before changing code, docs, config,
-infrastructure, or live state; epic-queue for multi-ticket work or subagent
-coordination; bug-investigation before fixing defects or failing checks;
-owner-escalation for unsettled product/policy rulings, live approvals, and decision
-handoffs; and handoff to hand off or wrap up unfinished work. Where subagents exist,
-top-level sessions delegate non-trivial implementation, bug-fix, and review tickets
-(single, cross-repo, or epic) to dedicated workers, keeping read-only questions,
-ticket upkeep, owner escalations, and explicit single-session/no-subagent fallback
-inline. A leaf worker executes its ticket directly without recursive delegation; an
-epic/interior subagent sub-coordinates via epic-queue.
+Use workstream-coordinator for cross-workstream intake and prioritization; use
+ticket-delivery before changes, epic-queue within an epic, bug-investigation for
+defects, owner-escalation for unsettled rulings and live approvals, and handoff
+when asked to wrap up. Where subagents exist, top-level sessions delegate
+non-trivial implementation, bug-fix, and review tickets (single, cross-repo, or
+epic) to dedicated workers; keep read-only questions, ticket upkeep, owner
+escalations, and explicit single-session/no-subagent fallback inline. Leaf
+workers execute directly; epic/interior subagents coordinate via epic-queue.
 <!-- agrein:end -->
 
 <!-- agroute:begin -->
