@@ -12,10 +12,10 @@ Own coordination across independent workstreams, including when new requests
 arrive while existing work is underway. Resume from the current tracker and
 active owners first; do not treat a prior session snapshot as the source of
 truth. For a new session without an accessible board, read the compact snapshot
-and reconcile every linked issue before acting. Use the [GitHub Projects
-reference](references/github-projects.md) for that integration; on another forge,
-follow its repository-provided tracker and delivery conventions and report any
-missing equivalent.
+and reconcile every linked issue before acting. Follow repository-configured
+tracker and delivery conventions and report any missing capability. When GitHub
+Projects is configured, use the [GitHub Projects
+reference](references/github-projects.md).
 
 ## Reconcile and triage
 
