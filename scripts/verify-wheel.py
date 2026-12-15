@@ -1,6 +1,7 @@
 """Verify built wheel and sdist artifacts in an isolated, stdlib-only venv."""
 
 import ast
+from email.parser import Parser
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +22,35 @@ SKILLS = (
     "workstream-coordinator",
 )
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json")
+PACKAGE_DIRS = ("src", "skills", "docs", "scripts", "tests", ".agents", ".claude-plugin", ".antigravity-plugin")
+PACKAGE_FILES = (
+    "CLAUDE.md", "AGENTS.md", "AGENTS.snippet.md", "README.md", "CHANGELOG.md", "LICENSE",
+    "pyproject.toml", "MANIFEST.in", ".howhard-description", ".readthedocs.yaml", "plugin.json",
+    "agcoord.toml", "gardenia.toml",
+)
+
+
+def check_project_metadata(root: Path = ROOT) -> None:
+    data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert data["build-system"] == {"requires": ["setuptools>=77"], "build-backend": "setuptools.build_meta"}
+    assert data["project"]["requires-python"] == ">=3.11"
+    assert data["project"]["dependencies"] == []
+    assert set(data["project"]["optional-dependencies"]) == {"test", "docs"}
+
+
+def expected_sdist_paths() -> set[str]:
+    """Compare the archive against every tracked package file, including references."""
+    if (ROOT / ".git").exists():
+        files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
+        return set(PACKAGE_FILES) | {name for name in files if name.split("/", 1)[0] in PACKAGE_DIRS}
+    # Verification also works from an unpacked source distribution.
+    return set(PACKAGE_FILES) | {
+        path.relative_to(ROOT).as_posix() for directory in PACKAGE_DIRS
+        for path in (ROOT / directory).rglob("*") if path.is_file()
+        and "__pycache__" not in path.parts and "_build" not in path.parts
+        and not path.name.endswith((".pyc", ".pyo"))
+        and not any(part.endswith(".egg-info") for part in path.parts)
+    }
 
 
 def read_checkout_version(root: Path = ROOT) -> str:
@@ -72,6 +103,9 @@ def check_wheel(wheel: Path, expected: str) -> None:
         )
         metadata = archive.read(f"agrein-{expected}.dist-info/METADATA").decode("utf-8")
         assert f"Version: {expected}\n" in metadata
+        parsed_metadata = Parser().parsestr(metadata)
+        assert parsed_metadata["Requires-Python"] == ">=3.11", "Unexpected Requires-Python"
+        assert set(parsed_metadata.get_all("Provides-Extra", [])) == {"test", "docs"}, "Missing dependency extras"
         runtime_deps = [
             line
             for line in metadata.splitlines()
@@ -88,6 +122,8 @@ def check_sdist(sdist: Path, expected: str) -> None:
     prefix = f"agrein-{expected}"
     with tarfile.open(sdist) as archive:
         names = set(archive.getnames())
+        for path in sorted(expected_sdist_paths()):
+            assert f"{prefix}/{path}" in names, f"Missing {path} in sdist"
         assert not any(name.startswith(f"{prefix}/docs/_build") for name in names), (
             "sdist must exclude docs/_build"
         )
@@ -118,6 +154,19 @@ def check_sdist(sdist: Path, expected: str) -> None:
             "tests/test_topology_and_pre_plan.py",
         ):
             assert f"{prefix}/{expected_path}" in names, f"Missing {expected_path} in sdist"
+
+
+def test_unpacked_sdist(sdist: Path, expected: str) -> None:
+    """Run the entire shipped suite against the archive's own files and source tree."""
+    with tempfile.TemporaryDirectory(prefix="agrein-sdist-") as directory:
+        with tarfile.open(sdist) as archive:
+            archive.extractall(directory, filter="data")
+        root = Path(directory) / f"agrein-{expected}"
+        assert (root / "CLAUDE.md").is_file()
+        assert (root / "CLAUDE.md").read_bytes() == (root / "AGENTS.md").read_bytes()
+        env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+        env["PYTHONPATH"] = str(root / "src")
+        subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=root, env=env, check=True)
 
 
 def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
@@ -261,6 +310,7 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
 
 
 def main() -> None:
+    check_project_metadata()
     expected = read_checkout_version()
     for manifest in MANIFESTS:
         data = json.loads((ROOT / manifest).read_text(encoding="utf-8"))
@@ -272,6 +322,7 @@ def main() -> None:
     sdist = ROOT / "dist" / f"agrein-{expected}.tar.gz"
     check_wheel(wheel, expected)
     check_sdist(sdist, expected)
+    test_unpacked_sdist(sdist, expected)
     smoke_test_installed_wheel(wheel, expected)
     print(f"Verified agrein {expected} wheel, sdist, and isolated stdlib-only CLI smoke checks")
 

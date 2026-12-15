@@ -17,7 +17,7 @@ from .pre_plan import (
     parse_pre_plan_json,
 )
 from .store import TopologyStore
-from .validation import HOSTS, AgReinError
+from .validation import HOSTS, AgReinError, normalize_role
 
 
 def _make_common_parent() -> argparse.ArgumentParser:
@@ -170,12 +170,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Mark this epic as a multi-ticket epic requiring an epic-coordinator (default).",
     )
     epic_reg.add_argument("--registered-by", default=None, help="Optional session/actor identifier.")
+    epic_reg.add_argument("--session-id", default=None, help="Verify the registering coordinator session.")
+    epic_reg.add_argument("--host", choices=HOSTS, default=None, help="Registering session host.")
 
     epic_sub.add_parser(
         "list",
         parents=[common],
         help="List registered epics.",
     )
+
+    dispatch_parser = subparsers.add_parser("dispatch", parents=[common], help="Manage admitted dispatch claims.")
+    dispatch_sub = dispatch_parser.add_subparsers(dest="dispatch_command", required=True)
+    dispatch_release = dispatch_sub.add_parser("release", parents=[common], help="Release an exact pending dispatch claim.")
+    selector = dispatch_release.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--dispatch-id", type=int)
+    selector.add_argument("--decision-id")
+    selector.add_argument("--route-id")
 
     # agrein status
     subparsers.add_parser(
@@ -196,6 +206,24 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _write_json(stream: TextIO, payload: Mapping[str, object]) -> None:
     stream.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+def _epic_actor(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[str, str | None]:
+    """Resolve an explicit coordinator or the current host's session environment."""
+    env_role = env.get("AGREIN_ROLE")
+    if env_role and normalize_role(env_role, field="AGREIN_ROLE") in ("leaf-worker", "reviewer"):
+        raise AgReinError("leaf-worker and reviewer sessions cannot register epics")
+    host = args.host or env.get("AGREIN_HOST") or env.get("AGROUTE_HOST_AGENT")
+    sid = args.session_id or env.get("AGREIN_SESSION_ID")
+    for variable, inferred_host in (
+        ("CODEX_THREAD_ID", "codex"), ("CLAUDE_SESSION_ID", "claude"),
+        ("AGY_CONVERSATION_ID", "agy"), ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
+    ):
+        if env.get(variable) and (sid is None or sid == env[variable]):
+            sid = sid or env[variable]
+            host = host or inferred_host
+            break
+    return host or "codex", sid
 
 
 def _format_paths_text(data: Mapping[str, object]) -> str:
@@ -419,10 +447,13 @@ def main(
 
         if args.command == "epic":
             if args.epic_command == "register":
+                host, sid = _epic_actor(args, env_map)
                 epic = store.register_epic(
                     args.epic_ref,
                     multi_ticket=not args.single_ticket,
                     registered_by=args.registered_by,
+                    host=host,
+                    session_id=sid,
                     now=args.now,
                 )
                 if args.as_json:
@@ -442,6 +473,17 @@ def main(
                     else:
                         out_stream.write("(no registered epics)\n")
                 return 0
+
+        if args.command == "dispatch" and args.dispatch_command == "release":
+            result = store.release_dispatches(
+                dispatch_id=args.dispatch_id, decision_id=args.decision_id,
+                route_id=args.route_id, now=args.now,
+            )
+            if args.as_json:
+                _write_json(out_stream, result)
+            else:
+                out_stream.write(f"Released dispatches: {', '.join(map(str, result['released_dispatch_ids']))}\n")
+            return 0
 
         if args.command == "status":
             status = store.status()

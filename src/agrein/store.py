@@ -3,12 +3,11 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import sqlite3
 
 from .files import refuse_symlink
-from .state import StateRoots, check_identity, claim, identity_locked, validate_store_dir
+from .state import StateRoots, check_identity, claim, identity_locked, store_locked, validate_store_dir
 from .validation import (
     DELEGATED_ROLES,
     SESSION_STATUSES,
@@ -67,6 +66,12 @@ CREATE INDEX IF NOT EXISTS idx_dispatches_active_ticket
 CREATE INDEX IF NOT EXISTS idx_dispatches_active_epic
     ON planned_dispatches (status, child_role, epic);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatches_lookup_key
+    ON planned_dispatches (decision_id, host_agent, owner_session_id, created_at);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatches_lookup_key_without_session
+    ON planned_dispatches (decision_id, host_agent, created_at) WHERE owner_session_id IS NULL;
+
 CREATE TABLE IF NOT EXISTS epics (
     epic TEXT PRIMARY KEY,
     multi_ticket INTEGER NOT NULL DEFAULT 1 CHECK (multi_ticket IN (0, 1)),
@@ -85,9 +90,9 @@ class TopologySnapshot:
     dispatches: list[dict[str, object]]
     epics: dict[str, dict[str, object]]
 
-    def active_session(self, host: str, session_id: str) -> dict[str, object] | None:
+    def session(self, host: str, session_id: str) -> dict[str, object] | None:
         for row in self.sessions:
-            if row["host"] == host and row["session_id"] == session_id and row["status"] == "active":
+            if row["host"] == host and row["session_id"] == session_id:
                 return row
         return None
 
@@ -150,7 +155,7 @@ def _epic_dict(row: sqlite3.Row) -> dict[str, object]:
     }
 
 
-def read_snapshot_from_conn(conn: sqlite3.Connection | None) -> TopologySnapshot:
+def read_snapshot_from_conn(conn: sqlite3.Connection | None, repo_slug: str | None = None) -> TopologySnapshot:
     """Load all sessions, planned dispatches, and epics from *conn* (or empty if ``None``)."""
     if conn is None:
         return TopologySnapshot(sessions=[], dispatches=[], epics={})
@@ -170,7 +175,12 @@ def read_snapshot_from_conn(conn: sqlite3.Connection | None) -> TopologySnapshot
         row["epic"]: _epic_dict(row)
         for row in conn.execute("SELECT * FROM epics ORDER BY epic ASC").fetchall()
     }
-    return TopologySnapshot(sessions=sessions, dispatches=dispatches, epics=epics)
+    for row in [*sessions, *dispatches, *epics.values()]:
+        for field in ("epic", "ticket"):
+            if row.get(field) is not None:
+                row[field] = normalize_ref(row[field], field=field, repo_slug=repo_slug)
+    return TopologySnapshot(sessions=sessions, dispatches=dispatches,
+                            epics={str(row["epic"]): row for row in epics.values()})
 
 
 class TopologyStore:
@@ -185,77 +195,98 @@ class TopologyStore:
 
     @contextmanager
     def _connect_readonly(self) -> Iterator[sqlite3.Connection | None]:
-        validate_store_dir(self.roots.state_root, self.roots.capture_root)
-        check_identity(self.roots)
-        _check_db_symlinks(self.db_path)
-        if not self.db_path.exists():
-            yield None
-            return
-        if not self.db_path.is_file():
-            raise AgReinError(f"store: expected a regular database file at {self.db_path}")
-        conn: sqlite3.Connection | None = None
-        try:
-            if os.access(self.roots.state_root, os.W_OK) and os.access(self.db_path, os.W_OK):
-                conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
-            else:
+        with store_locked(self.roots.state_root, self.roots.capture_root):
+            with identity_locked(self.roots, write=False):
+                validate_store_dir(self.roots.state_root, self.roots.capture_root, locked=True)
+                check_identity(self.roots)
+            _check_db_symlinks(self.db_path)
+            if not self.db_path.exists():
+                yield None
+                return
+            if not self.db_path.is_file():
+                raise AgReinError(f"store: expected a regular database file at {self.db_path}")
+            conn: sqlite3.Connection | None = None
+            try:
                 conn = sqlite3.connect(
-                    self.db_path.resolve().as_uri() + "?mode=ro",
-                    uri=True,
-                    timeout=30.0,
-                    isolation_level=None,
+                    self.db_path.as_uri() + "?mode=ro", uri=True, timeout=30.0, isolation_level=None,
                 )
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout = 30000")
-            conn.execute("PRAGMA foreign_keys = ON")
-            conn.execute("PRAGMA query_only = ON")
-            yield conn
-        except sqlite3.Error as exc:
-            raise AgReinError(f"store: {self.db_path}: {exc}") from exc
-        finally:
-            if conn is not None:
-                conn.close()
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout = 30000")
+                conn.execute("PRAGMA query_only = ON")
+                yield conn
+            except sqlite3.Error as exc:
+                raise AgReinError(f"store: {self.db_path}: {exc}") from exc
+            finally:
+                if conn is not None:
+                    conn.close()
 
     @contextmanager
     def write_transaction(self) -> Iterator[sqlite3.Connection]:
-        """Claim the store, open WAL SQLite, initialize schema, and wrap in ``BEGIN IMMEDIATE``."""
-        with identity_locked(self.roots):
-            claim(self.roots)
-        _check_db_symlinks(self.db_path)
-        if self.db_path.exists() and not self.db_path.is_file():
-            raise AgReinError(f"store: expected a regular database file at {self.db_path}")
-        conn: sqlite3.Connection | None = None
-        in_tx = False
-        try:
-            conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout = 30000")
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.execute("PRAGMA foreign_keys = ON")
-            conn.execute("BEGIN IMMEDIATE")
-            in_tx = True
-            for statement in _SCHEMA_SQL.strip().split(";"):
-                stmt = statement.strip()
-                if stmt:
-                    conn.execute(stmt)
-            yield conn
-            conn.commit()
-            in_tx = False
-        except sqlite3.Error as exc:
-            if conn is not None and in_tx:
-                conn.rollback()
-            raise AgReinError(f"store: {self.db_path}: {exc}") from exc
-        except BaseException:
-            if conn is not None and in_tx:
-                conn.rollback()
-            raise
-        finally:
-            if conn is not None:
-                conn.close()
+        """Serialize store claiming and schema creation before a WAL write transaction."""
+        with store_locked(self.roots.state_root, self.roots.capture_root, write=True):
+            with identity_locked(self.roots):
+                claim(self.roots)
+            _check_db_symlinks(self.db_path)
+            if self.db_path.exists() and not self.db_path.is_file():
+                raise AgReinError(f"store: expected a regular database file at {self.db_path}")
+            conn: sqlite3.Connection | None = None
+            try:
+                conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout = 30000")
+                conn.execute("PRAGMA journal_mode = WAL")
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("BEGIN IMMEDIATE")
+                for statement in _SCHEMA_SQL.strip().split(";"):
+                    if statement.strip():
+                        conn.execute(statement)
+                self._canonicalize_stored_refs(conn)
+                yield conn
+                conn.commit()
+            except sqlite3.Error as exc:
+                if conn is not None:
+                    conn.rollback()
+                raise AgReinError(f"store: {self.db_path}: {exc}") from exc
+            except BaseException:
+                if conn is not None:
+                    conn.rollback()
+                raise
+            finally:
+                if conn is not None:
+                    conn.close()
+
+    def _canonicalize_stored_refs(self, conn: sqlite3.Connection) -> None:
+        """Keep prior registrations comparable after origin-qualified normalization."""
+        for table in ("sessions", "planned_dispatches"):
+            for field in ("epic", "ticket"):
+                for row in conn.execute(f"SELECT DISTINCT {field} FROM {table} WHERE {field} IS NOT NULL").fetchall():
+                    ref = normalize_ref(row[0], repo_slug=self.roots.repo_slug)
+                    if ref != row[0]:
+                        conn.execute(f"UPDATE {table} SET {field} = ? WHERE {field} = ?", (ref, row[0]))
+        for row in conn.execute("SELECT * FROM epics").fetchall():
+            ref = normalize_ref(row["epic"], repo_slug=self.roots.repo_slug)
+            if ref == row["epic"]:
+                continue
+            conn.execute(
+                """INSERT INTO epics VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(epic) DO UPDATE SET multi_ticket = MAX(multi_ticket, excluded.multi_ticket)""",
+                (ref, row["multi_ticket"], row["registered_by"], row["created_at"], row["updated_at"]),
+            )
+            conn.execute("DELETE FROM epics WHERE epic = ?", (row["epic"],))
 
     def snapshot(self) -> TopologySnapshot:
-        """Read a consistent read-only snapshot without creating files on disk."""
+        """Read all topology tables in one explicit, consistent SQLite transaction."""
         with self._connect_readonly() as conn:
-            return read_snapshot_from_conn(conn)
+            if conn is None:
+                return read_snapshot_from_conn(None)
+            conn.execute("BEGIN")
+            try:
+                result = read_snapshot_from_conn(conn, self.roots.repo_slug)
+                conn.commit()
+                return result
+            except BaseException:
+                conn.rollback()
+                raise
 
     def register_session(
         self,
@@ -289,8 +320,10 @@ class TopologyStore:
             if worker_name is not None
             else None
         )
-        norm_epic = normalize_ref(epic, field="epic") if epic is not None else None
-        norm_ticket = normalize_ref(ticket, field="ticket") if ticket is not None else None
+        norm_epic = normalize_ref(epic, field="epic", repo_slug=self.roots.repo_slug) if epic is not None else None
+        norm_ticket = normalize_ref(ticket, field="ticket", repo_slug=self.roots.repo_slug) if ticket is not None else None
+        if norm_role == "epic-coordinator" and norm_epic is None:
+            raise AgReinError("session register: epic-coordinator requires an owned epic (--epic)")
         timestamp = utc_now(now)
 
         with self.write_transaction() as conn:
@@ -375,9 +408,11 @@ class TopologyStore:
                     (norm_epic, f"{norm_host}:{norm_sid}", timestamp, timestamp),
                 )
 
-            if norm_role in DELEGATED_ROLES:
+            if norm_role in DELEGATED_ROLES or norm_route is not None:
                 self._bind_matching_dispatch(
                     conn,
+                    host=norm_host,
+                    parent_session_id=norm_parent,
                     role=norm_role,
                     epic=norm_epic,
                     ticket=norm_ticket,
@@ -397,6 +432,8 @@ class TopologyStore:
     def _bind_matching_dispatch(
         conn: sqlite3.Connection,
         *,
+        host: str,
+        parent_session_id: str | None,
         role: str,
         epic: str | None,
         ticket: str | None,
@@ -404,37 +441,41 @@ class TopologyStore:
         worker_name: str | None,
         timestamp: str,
     ) -> None:
-        """Transition the newest matching ``admitted`` dispatch to ``bound``."""
-        clauses = ["status = 'admitted'", "child_role = ?"]
-        params: list[object] = [role]
-        if role == "epic-coordinator":
-            if epic is None:
-                return
-            clauses.append("epic = ?")
-            params.append(epic)
-        else:
-            if ticket is None:
-                return
-            clauses.append("ticket = ?")
-            params.append(ticket)
+        """Bind an exact route or the oldest matching admission from this parent."""
+        match = None
         if route_id is not None:
-            clauses.append("(route_id = ? OR route_id IS NULL)")
-            params.append(route_id)
-        where = " AND ".join(clauses)
-        match = conn.execute(
-            f"SELECT dispatch_id FROM planned_dispatches WHERE {where} ORDER BY dispatch_id DESC LIMIT 1",
-            params,
-        ).fetchone()
+            exact = conn.execute(
+                "SELECT * FROM planned_dispatches WHERE route_id = ? AND status IN ('admitted', 'bound')",
+                (route_id,),
+            ).fetchall()
+            for row in exact:
+                if (row["target_agent"] != host or row["child_role"] != role
+                    or row["epic"] != epic or row["ticket"] != ticket
+                    or (parent_session_id is not None and row["owner_session_id"] != parent_session_id)):
+                    raise AgReinError("session register: route conflicts with parent, target host, role, or references")
+            if exact:
+                match = exact[0]
+        if match is None:
+            clauses = ["status = 'admitted'", "child_role = ?", "target_agent = ?", "epic IS ?", "ticket IS ?"]
+            params: list[object] = [role, host, epic, ticket]
+            if parent_session_id is not None:
+                clauses.append("owner_session_id = ?")
+                params.append(parent_session_id)
+            if route_id is not None:
+                clauses.append("route_id IS NULL")
+            rows = conn.execute(
+                f"SELECT * FROM planned_dispatches WHERE {' AND '.join(clauses)} ORDER BY created_at, dispatch_id",
+                params,
+            ).fetchall()
+            if parent_session_id is None and len(rows) > 1:
+                raise AgReinError("session register: ambiguous dispatch; pass --parent-session-id or an exact --route-id")
+            if rows:
+                match = rows[0]
         if match is not None:
             conn.execute(
-                """
-                UPDATE planned_dispatches
-                SET status = 'bound',
-                    route_id = COALESCE(route_id, ?),
-                    worker_name = COALESCE(worker_name, ?),
-                    updated_at = ?
-                WHERE dispatch_id = ?
-                """,
+                """UPDATE planned_dispatches SET status = 'bound',
+                route_id = COALESCE(route_id, ?), worker_name = COALESCE(worker_name, ?), updated_at = ?
+                WHERE dispatch_id = ?""",
                 (route_id, worker_name, timestamp, match["dispatch_id"]),
             )
 
@@ -551,10 +592,16 @@ class TopologyStore:
         *,
         multi_ticket: bool = True,
         registered_by: str | None = None,
+        host: str | None = None,
+        session_id: str | None = None,
         now: str | None = None,
     ) -> dict[str, object]:
         """Register or update an epic's single-ticket vs. multi-ticket classification."""
-        norm_epic = normalize_ref(epic, field="epic")
+        norm_epic = normalize_ref(epic, field="epic", repo_slug=self.roots.repo_slug)
+        if registered_by and ":" in registered_by and session_id is None:
+            host, session_id = registered_by.split(":", 1)
+        norm_host = normalize_host(host or "codex")
+        norm_sid = normalize_identifier(session_id, field="session_id") if session_id is not None else None
         norm_by = (
             normalize_identifier(registered_by, field="registered_by")
             if registered_by is not None
@@ -564,6 +611,15 @@ class TopologyStore:
         flag = 1 if multi_ticket else 0
 
         with self.write_transaction() as conn:
+            if norm_sid is not None:
+                actor = conn.execute("SELECT role FROM sessions WHERE host = ? AND session_id = ?", (norm_host, norm_sid)).fetchone()
+                if actor is None:
+                    raise AgReinError(f"session not found: {norm_host}:{norm_sid}")
+                if actor["role"] in ("leaf-worker", "reviewer"):
+                    raise AgReinError(f"session {norm_host}:{norm_sid} has role '{actor['role']}' and cannot register epics")
+                norm_by = f"{norm_host}:{norm_sid}"
+            else:
+                norm_by = norm_by or "operator"
             existing = conn.execute(
                 "SELECT created_at, registered_by FROM epics WHERE epic = ?",
                 (norm_epic,),
@@ -586,6 +642,29 @@ class TopologyStore:
             row = conn.execute("SELECT * FROM epics WHERE epic = ?", (norm_epic,)).fetchone()
             assert row is not None
             return _epic_dict(row)
+
+    def release_dispatches(
+        self, *, dispatch_id: int | None = None, decision_id: str | None = None,
+        route_id: str | None = None, now: str | None = None,
+    ) -> dict[str, object]:
+        """Release explicit dispatch claims when a plan never acquired a visible route."""
+        selectors = [("dispatch_id", dispatch_id), ("decision_id", decision_id), ("route_id", route_id)]
+        selected = [(field, value) for field, value in selectors if value is not None]
+        if len(selected) != 1:
+            raise AgReinError("dispatch release: select exactly one dispatch, decision, or route ID")
+        field, value = selected[0]
+        if field == "dispatch_id":
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise AgReinError("dispatch_id: expected a positive integer")
+        else:
+            value = normalize_identifier(value, field=field)
+        with self.write_transaction() as conn:
+            rows = conn.execute(f"SELECT dispatch_id FROM planned_dispatches WHERE {field} = ?", (value,)).fetchall()
+            if not rows:
+                raise AgReinError(f"dispatch not found: {value}")
+            conn.execute(f"UPDATE planned_dispatches SET status = 'released', updated_at = ? WHERE {field} = ?",
+                         (utc_now(now), value))
+            return {"format": "agrein-dispatch-release-v1", "released_dispatch_ids": [row[0] for row in rows]}
 
     def list_epics(self) -> list[dict[str, object]]:
         """List all registered epics sorted by identifier."""

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Serialize first-use state claiming and reject symlinked ancestors or unrelated
+  identity files. Preserve terminal leaf/reviewer roles, canonicalize origin issue
+  references, require registered single-ticket exceptions and owned coordinator
+  epics, and validate topology-bearing hook inputs (`#59`).
+- Reconcile admitted dispatches with router decisions and terminal events, preserve
+  independent handoffs during replacement, add explicit `agrein dispatch release`,
+  correlate child binding with its parent, verify epic registration actors, and read
+  status in one SQLite snapshot (`#59`).
+- Include contributor instructions in source distributions and verify all tracked
+  package files, wheel metadata, and the full suite from the unpacked archive (`#59`).
 - Ship the stdlib-only `agrein` Python 3.11+ CLI package (`src/agrein/`, console
   script `agrein`) alongside the shared six-skill plugin, lifting the
   no-runtime-package guardrail while keeping zero duplicate host skill copies

@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import shlex
 
 from .config import Config
+from .files import refuse_symlink
 from .store import TopologySnapshot, TopologyStore, read_snapshot_from_conn
 from .validation import (
     AgReinError,
@@ -30,7 +32,7 @@ _SESSION_ENV_VARS: tuple[str, ...] = (
     "AGY_CONVERSATION_ID",
     "ANTIGRAVITY_CONVERSATION_ID",
 )
-_CLOSED_ROUTE_STATUSES = frozenset({"closed", "replaced", "cancelled", "completed", "settled"})
+_CLOSED_ROUTE_STATUSES = frozenset({"closed", "replaced", "cancelled", "completed", "settled", "done", "switched", "stale"})
 
 
 class PrePlanError(AgReinError):
@@ -50,8 +52,10 @@ class ParsedPrePlan:
     meta: dict[str, str]
     owner_host: str
     owner_session_id: str | None
-    active_routes: list[dict[str, object]] | None
+    active_routes: list[dict[str, object]]
     capture_root: str | None
+    router_state_root: Path | None
+    repo_slug: str | None
 
 
 @dataclass(frozen=True)
@@ -74,7 +78,6 @@ class TargetContext:
     epic: str | None
     ticket: str | None
     handoff: bool
-    single_ticket: bool
 
 
 @dataclass(frozen=True)
@@ -83,7 +86,6 @@ class EvaluationPlan:
 
     caller: CallerContext
     target: TargetContext
-    stale_dispatch_ids: tuple[int, ...]
 
 
 def _parse_bool_meta(meta: Mapping[str, str], key: str) -> bool:
@@ -113,11 +115,36 @@ def parse_pre_plan_json(raw_text: str) -> dict[str, object]:
     return data
 
 
+def _validate_owner(value: object, *, field: str) -> tuple[str, str]:
+    if not isinstance(value, dict):
+        raise PrePlanError(f"payload field '{field}' must be a JSON object or null")
+    try:
+        return (normalize_host(value.get("host"), field=f"{field}.host"),
+                normalize_identifier(value.get("session_id"), field=f"{field}.session_id"))
+    except AgReinError as exc:
+        raise PrePlanError(str(exc)) from exc
+
+
+def _validate_meta(value: object, *, field: str, repo_slug: str | None) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise PrePlanError(f"payload field '{field}' must be a JSON object mapping strings to strings")
+    meta = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not isinstance(item, str):
+            raise PrePlanError(f"payload field '{field}' must map string keys to string values")
+        try:
+            meta[key] = normalize_ref(item, field=f"{field}.{key}", repo_slug=repo_slug) if key in ("epic", "ticket") else item
+        except AgReinError as exc:
+            raise PrePlanError(str(exc)) from exc
+    return meta
+
+
 def validate_pre_plan_payload(
     payload: Mapping[str, object],
     *,
     env: Mapping[str, str] | None = None,
     now: str | None = None,
+    repo_slug: str | None = None,
 ) -> ParsedPrePlan:
     """Validate ``agroute-pre-plan-v1`` payload schema and types."""
     env_map = os.environ if env is None else env
@@ -129,23 +156,16 @@ def validate_pre_plan_payload(
 
     try:
         host_agent = normalize_host(payload.get("host_agent"), field="host_agent")
-        target_agent = normalize_identifier(payload.get("target_agent"), field="target_agent")
+        target_agent = normalize_host(payload.get("target_agent"), field="target_agent")
         decision_id = normalize_identifier(payload.get("decision_id"), field="decision_id")
     except AgReinError as exc:
         raise PrePlanError(str(exc)) from exc
 
-    if now is not None:
-        try:
-            evaluated_at = utc_now(now)
-        except AgReinError as exc:
-            raise PrePlanError(str(exc)) from exc
-    elif payload.get("evaluated_at") is not None:
-        try:
-            evaluated_at = parse_iso_utc(payload["evaluated_at"], field="evaluated_at")
-        except AgReinError as exc:
-            raise PrePlanError(str(exc)) from exc
-    else:
-        evaluated_at = utc_now()
+    try:
+        supplied_time = parse_iso_utc(payload.get("evaluated_at"), field="evaluated_at")
+        evaluated_at = utc_now(now) if now is not None else supplied_time
+    except AgReinError as exc:
+        raise PrePlanError(str(exc)) from exc
 
     raw_profile = payload.get("profile")
     profile: str | None = None
@@ -163,36 +183,12 @@ def validate_pre_plan_payload(
         except AgReinError as exc:
             raise PrePlanError(str(exc)) from exc
 
-    raw_meta = payload.get("meta")
-    if raw_meta is None:
-        meta: dict[str, str] = {}
-    elif isinstance(raw_meta, dict):
-        meta = {}
-        for k, v in raw_meta.items():
-            if not isinstance(k, str) or not isinstance(v, str):
-                raise PrePlanError("payload field 'meta' must map string keys to string values")
-            meta[k] = v
-    else:
-        raise PrePlanError("payload field 'meta' must be a JSON object")
-
+    meta = _validate_meta(payload.get("meta"), field="meta", repo_slug=repo_slug)
     raw_owner = payload.get("owner_session")
     owner_host = host_agent
     owner_sid: str | None = None
     if raw_owner is not None:
-        if not isinstance(raw_owner, dict):
-            raise PrePlanError("payload field 'owner_session' must be a JSON object or null")
-        if raw_owner.get("host") is not None:
-            try:
-                owner_host = normalize_host(raw_owner["host"], field="owner_session.host")
-            except AgReinError as exc:
-                raise PrePlanError(str(exc)) from exc
-        if raw_owner.get("session_id") is not None:
-            try:
-                owner_sid = normalize_identifier(
-                    raw_owner["session_id"], field="owner_session.session_id"
-                )
-            except AgReinError as exc:
-                raise PrePlanError(str(exc)) from exc
+        owner_host, owner_sid = _validate_owner(raw_owner, field="owner_session")
 
     if owner_sid is None:
         for var in _SESSION_ENV_VARS:
@@ -205,11 +201,29 @@ def validate_pre_plan_payload(
                 break
 
     raw_routes = payload.get("active_routes")
-    active_routes: list[dict[str, object]] | None = None
-    if raw_routes is not None:
-        if not isinstance(raw_routes, list) or not all(isinstance(item, dict) for item in raw_routes):
-            raise PrePlanError("payload field 'active_routes' must be a list of JSON objects")
-        active_routes = list(raw_routes)
+    if not isinstance(raw_routes, list) or not all(isinstance(item, dict) for item in raw_routes):
+        raise PrePlanError("payload field 'active_routes' must be a list of JSON objects")
+    active_routes = []
+    for index, entry in enumerate(raw_routes):
+        route = dict(entry)
+        prefix = f"active_routes[{index}]"
+        try:
+            for key in ("route_id", "decision_id"):
+                if key in route:
+                    route[key] = normalize_identifier(route[key], field=f"{prefix}.{key}")
+            for key in ("host_agent", "target_agent"):
+                if key in route:
+                    route[key] = normalize_host(route[key], field=f"{prefix}.{key}")
+            if "created_at" in route:
+                route["created_at"] = parse_iso_utc(route["created_at"], field=f"{prefix}.created_at")
+            if "meta" in route:
+                route["meta"] = _validate_meta(route["meta"], field=f"{prefix}.meta", repo_slug=repo_slug)
+            if route.get("owner_session") is not None:
+                host, sid = _validate_owner(route["owner_session"], field=f"{prefix}.owner_session")
+                route["owner_session"] = {"host": host, "session_id": sid}
+        except AgReinError as exc:
+            raise PrePlanError(str(exc)) from exc
+        active_routes.append(route)
 
     raw_capture = payload.get("capture_root")
     capture_root: str | None = None
@@ -230,6 +244,8 @@ def validate_pre_plan_payload(
         owner_session_id=owner_sid,
         active_routes=active_routes,
         capture_root=capture_root,
+        router_state_root=Path(payload["state_root"]) if isinstance(payload.get("state_root"), str) and payload["state_root"].strip() else None,
+        repo_slug=repo_slug,
     )
 
 
@@ -256,7 +272,7 @@ def _resolve_caller(
     env: Mapping[str, str],
 ) -> CallerContext:
     if parsed.owner_session_id is not None:
-        active = snapshot.active_session(parsed.owner_host, parsed.owner_session_id)
+        active = snapshot.session(parsed.owner_host, parsed.owner_session_id)
         if active is not None:
             return CallerContext(
                 host=parsed.owner_host,
@@ -271,9 +287,9 @@ def _resolve_caller(
     if env_role is not None and env_role.strip():
         try:
             role = normalize_role(env_role, field="AGREIN_ROLE")
-            epic = normalize_ref(env["AGREIN_EPIC"], field="AGREIN_EPIC") if env.get("AGREIN_EPIC") else None
+            epic = normalize_ref(env["AGREIN_EPIC"], field="AGREIN_EPIC", repo_slug=parsed.repo_slug) if env.get("AGREIN_EPIC") else None
             ticket = (
-                normalize_ref(env["AGREIN_TICKET"], field="AGREIN_TICKET")
+                normalize_ref(env["AGREIN_TICKET"], field="AGREIN_TICKET", repo_slug=parsed.repo_slug)
                 if env.get("AGREIN_TICKET")
                 else None
             )
@@ -316,19 +332,18 @@ def _validate_target_meta(parsed: ParsedPrePlan, caller: CallerContext) -> Targe
     meta_epic: str | None = None
     if "epic" in parsed.meta:
         try:
-            meta_epic = normalize_ref(parsed.meta["epic"], field="meta.epic")
+            meta_epic = normalize_ref(parsed.meta["epic"], field="meta.epic", repo_slug=parsed.repo_slug)
         except AgReinError as exc:
             raise PrePlanError(str(exc)) from exc
 
     meta_ticket: str | None = None
     if "ticket" in parsed.meta:
         try:
-            meta_ticket = normalize_ref(parsed.meta["ticket"], field="meta.ticket")
+            meta_ticket = normalize_ref(parsed.meta["ticket"], field="meta.ticket", repo_slug=parsed.repo_slug)
         except AgReinError as exc:
             raise PrePlanError(str(exc)) from exc
 
     handoff = _parse_bool_meta(parsed.meta, "handoff")
-    single_ticket = _parse_bool_meta(parsed.meta, "single_ticket")
 
     if child_role == "epic-coordinator":
         if meta_epic is None:
@@ -346,7 +361,6 @@ def _validate_target_meta(parsed: ParsedPrePlan, caller: CallerContext) -> Targe
             epic=meta_epic,
             ticket=None,
             handoff=handoff,
-            single_ticket=single_ticket,
         )
 
     # leaf-worker or reviewer
@@ -365,7 +379,7 @@ def _validate_target_meta(parsed: ParsedPrePlan, caller: CallerContext) -> Targe
                 f"epic-coordinator owning epic {caller.epic} cannot dispatch {child_role} "
                 f"for ticket {meta_ticket} under different epic {effective_epic}; "
                 f"dispatch a child epic-coordinator with --meta role=epic-coordinator "
-                f"--meta epic={effective_epic} or delegate from the coordinator owning {effective_epic}."
+                f"--meta {shlex.quote('epic=' + effective_epic)} or delegate from the coordinator owning {effective_epic}."
             )
 
     return TargetContext(
@@ -373,7 +387,6 @@ def _validate_target_meta(parsed: ParsedPrePlan, caller: CallerContext) -> Targe
         epic=effective_epic,
         ticket=meta_ticket,
         handoff=handoff,
-        single_ticket=single_ticket,
     )
 
 
@@ -410,62 +423,164 @@ def _extract_route_ownership(
     return route_id, role, epic, ticket
 
 
+def _read_router_records(parsed: ParsedPrePlan) -> tuple[list[dict[str, object]], set[str]]:
+    """Read the companion event log without importing it or writing to its store."""
+    if parsed.router_state_root is None:
+        return [], set()
+    database = parsed.router_state_root / "routes.sqlite3"
+    for component in (database, *database.parents):
+        refuse_symlink(component, label="router state")
+    for suffix in ("-wal", "-shm", "-journal"):
+        refuse_symlink(database.with_name(database.name + suffix), label="router state")
+    if not database.is_file():
+        return [], set()
+    records: dict[str, dict[str, object]] = {}
+    terminal: set[str] = set()
+    try:
+        conn = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=30, isolation_level=None)
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            for (raw,) in conn.execute("SELECT payload FROM route_events ORDER BY sequence"):
+                record = json.loads(raw)
+                if not isinstance(record, dict) or not isinstance(record.get("route_id"), str):
+                    raise PrePlanError("router state: invalid route event")
+                route_id = record["route_id"]
+                fmt = record.get("format")
+                if fmt == "agroute-route-v1":
+                    if "meta" in record:
+                        record["meta"] = _validate_meta(record["meta"], field="router.meta", repo_slug=parsed.repo_slug)
+                    records[route_id] = record
+                elif fmt in ("agroute-route-close-v1", "agroute-route-stale-v1"):
+                    terminal.add(route_id)
+                elif fmt == "agroute-route-attach-v1":
+                    # The router revives a stale route on an explicit attachment.
+                    terminal.discard(route_id)
+        finally:
+            conn.close()
+    except (sqlite3.Error, ValueError, UnicodeError, OSError) as exc:
+        raise PrePlanError(f"router state: cannot read route events: {exc}") from exc
+    return list(records.values()), terminal
+
+
+def _route_matches_dispatch(entry: Mapping[str, object], dispatch: Mapping[str, object]) -> bool:
+    """Correlate decisions with every topology key supplied by the router."""
+    if entry.get("decision_id") != dispatch["decision_id"]:
+        return False
+    for key in ("host_agent", "target_agent", "created_at"):
+        if key in entry and entry[key] != dispatch[key]:
+            return False
+    owner = entry.get("owner_session")
+    if isinstance(owner, dict):
+        if owner.get("session_id") != dispatch["owner_session_id"]:
+            return False
+        if owner.get("host") != dispatch["host_agent"]:
+            return False
+    elif "owner_session" in entry and dispatch["owner_session_id"] is not None:
+        return False
+    if "meta" in entry:
+        _, role, epic, ticket = _extract_route_ownership(entry)
+        if role != dispatch["child_role"] or ticket != dispatch["ticket"]:
+            return False
+        # Leaf/reviewer metadata may omit an epic inherited from the caller.
+        if (role == "epic-coordinator" or epic is not None) and epic != dispatch["epic"]:
+            return False
+    return True
+
+
+def _ownership(row: Mapping[str, object], *, dispatch: bool = False) -> tuple[str, str] | None:
+    role = row.get("child_role" if dispatch else "role")
+    field = "ticket" if role == "leaf-worker" else "epic"
+    if role in ("leaf-worker", "epic-coordinator") and isinstance(row.get(field), str):
+        return str(role), str(row[field])
+    return None
+
+
 def _reconcile_dispatches(
     parsed: ParsedPrePlan,
     snapshot: TopologySnapshot,
-) -> tuple[list[dict[str, object]], list[int]]:
-    """Separate active dispatches from stale or superseded dispatches."""
-    active_route_ids: set[str] | None = None
-    replaced_ownership: set[tuple[str, str]] = set()
-    if parsed.active_routes is not None:
-        active_route_ids = set()
-        for entry in parsed.active_routes:
-            route_id, r_role, r_epic, r_ticket = _extract_route_ownership(entry)
-            if route_id:
-                active_route_ids.add(route_id)
-                if parsed.replaces and route_id == parsed.replaces:
-                    if r_role == "leaf-worker" and r_ticket:
-                        replaced_ownership.add(("leaf-worker", r_ticket))
-                    elif r_role == "epic-coordinator" and r_epic:
-                        replaced_ownership.add(("epic-coordinator", r_epic))
+    router_records: list[dict[str, object]],
+    terminal_route_ids: set[str],
+) -> tuple[TopologySnapshot, dict[int, str], set[int]]:
+    """Bind by decision, retire evidenced routes, and preserve unevidenced claims.
 
-    if parsed.replaces:
-        for sess in snapshot.active_sessions():
-            if sess["route_id"] == parsed.replaces:
-                if sess["role"] == "leaf-worker" and sess["ticket"]:
-                    replaced_ownership.add(("leaf-worker", str(sess["ticket"])))
-                elif sess["role"] == "epic-coordinator" and sess["epic"]:
-                    replaced_ownership.add(("epic-coordinator", str(sess["epic"])))
-
-    live: list[dict[str, object]] = []
-    stale_ids: list[int] = []
-    for dispatch in snapshot.active_dispatches():
-        did = int(dispatch["dispatch_id"])
-        d_route = dispatch["route_id"]
-        d_status = dispatch["status"]
-        if parsed.replaces and d_route == parsed.replaces:
-            stale_ids.append(did)
+    Absence from active_routes never expires an unbound claim: another hook may be
+    committing its route concurrently. Explicit release handles a failed plan when
+    the router's event store is unavailable.
+    """
+    active_routes = [entry for entry in parsed.active_routes if _extract_route_ownership(entry)[0]]
+    active_route_ids = {str(entry["route_id"]) for entry in active_routes}
+    session_routes = {row["route_id"] for row in snapshot.active_sessions() if row["route_id"]}
+    dispatches = [dict(row) for row in snapshot.dispatches]
+    bindings: dict[int, str] = {}
+    released: set[int] = set()
+    for row in dispatches:
+        if row["status"] not in ("admitted", "bound"):
             continue
-        if (
-            d_status == "admitted"
-            and isinstance(d_route, str)
-            and d_route
-            and active_route_ids is not None
-            and d_route not in active_route_ids
+        did = int(row["dispatch_id"])
+        if row["status"] == "admitted" and row["route_id"] is None:
+            matches = {str(entry["route_id"]) for entry in [*active_routes, *router_records]
+                       if entry.get("route_id") and _route_matches_dispatch(entry, row)}
+            if len(matches) > 1:
+                raise PrePlanError(f"ambiguous router records for decision {row['decision_id']}")
+            if matches:
+                row["route_id"] = next(iter(matches))
+                bindings[did] = str(row["route_id"])
+        route_id = row["route_id"]
+        if route_id and (
+            route_id == parsed.replaces
+            or (row["status"] == "admitted" and route_id not in session_routes
+                and (route_id in terminal_route_ids or route_id not in active_route_ids))
         ):
-            stale_ids.append(did)
-            continue
-        if d_route is None and parsed.replaces:
-            key: tuple[str, str] | None = None
-            if dispatch["child_role"] == "leaf-worker" and dispatch["ticket"]:
-                key = ("leaf-worker", str(dispatch["ticket"]))
-            elif dispatch["child_role"] == "epic-coordinator" and dispatch["epic"]:
-                key = ("epic-coordinator", str(dispatch["epic"]))
-            if key is not None and key in replaced_ownership:
-                stale_ids.append(did)
-                continue
-        live.append(dispatch)
-    return live, stale_ids
+            row["status"] = "released"
+            released.add(did)
+
+    # Compatibility for sparse snapshots without decision IDs: at most one claim
+    # from this caller can be superseded, and only with evidence of the replaced owner.
+    if parsed.replaces:
+        replaced_keys = set()
+        for entry in active_routes:
+            rid, role, epic, ticket = _extract_route_ownership(entry)
+            if rid == parsed.replaces:
+                key = _ownership({"role": role, "epic": epic, "ticket": ticket})
+                if key:
+                    replaced_keys.add(key)
+        for row in snapshot.active_sessions():
+            if row["route_id"] == parsed.replaces:
+                key = _ownership(row)
+                if key:
+                    replaced_keys.add(key)
+        for key in replaced_keys:
+            matching = [row for row in dispatches if row["status"] in ("admitted", "bound")
+                        and _ownership(row, dispatch=True) == key]
+            other_routes = [entry for entry in active_routes
+                            if entry["route_id"] != parsed.replaces
+                            and _ownership({"role": _extract_route_ownership(entry)[1],
+                                           "epic": _extract_route_ownership(entry)[2],
+                                           "ticket": _extract_route_ownership(entry)[3]}) == key]
+            other_sessions = [row for row in snapshot.active_sessions()
+                              if row["route_id"] != parsed.replaces and _ownership(row) == key]
+            if len(matching) == 1 and not other_routes and not other_sessions:
+                row = matching[0]
+                if (row["status"] == "admitted" and row["route_id"] is None
+                    and not row["handoff"]
+                    and row["owner_session_id"] == parsed.owner_session_id
+                    and row["host_agent"] == parsed.host_agent):
+                    # Do not consume a separate handoff after an exact replacement.
+                    already_replaced = any(old["route_id"] == parsed.replaces
+                                           and _ownership(old, dispatch=True) == key for old in dispatches)
+                    if not already_replaced:
+                        row["status"] = "released"
+                        released.add(int(row["dispatch_id"]))
+    return TopologySnapshot(snapshot.sessions, dispatches, snapshot.epics), bindings, released
+
+
+def _commit_reconciliation(conn: sqlite3.Connection, bindings: dict[int, str], released: set[int], timestamp: str) -> None:
+    for dispatch_id, route_id in bindings.items():
+        conn.execute("UPDATE planned_dispatches SET route_id = ?, updated_at = ? WHERE dispatch_id = ?",
+                     (route_id, timestamp, dispatch_id))
+    for dispatch_id in released:
+        conn.execute("UPDATE planned_dispatches SET status = 'released', updated_at = ? WHERE dispatch_id = ?",
+                     (timestamp, dispatch_id))
 
 
 def _find_active_owner(
@@ -531,11 +646,13 @@ def _check_rules(
             "to your coordinator."
         )
 
+    if caller.role == "epic-coordinator" and caller.epic is None:
+        raise PrePlanError("epic-coordinator requires an owned epic; register the session with --epic before dispatching")
+
     # Rule 2: Validate structured meta.
     target = _validate_target_meta(parsed, caller)
 
-    # Reconcile stale / replaced planned_dispatches.
-    live_dispatches, stale_ids = _reconcile_dispatches(parsed, snapshot)
+    live_dispatches = snapshot.active_dispatches()
 
     # Rule 3: Multi-ticket epic coordinator hierarchy.
     if (
@@ -545,7 +662,7 @@ def _check_rules(
         and target.epic is not None
     ):
         epic_row = snapshot.epics.get(target.epic)
-        is_single_ticket = target.single_ticket or (
+        is_single_ticket = (
             epic_row is not None and not bool(epic_row["multi_ticket"])
         )
         if not is_single_ticket:
@@ -568,9 +685,9 @@ def _check_rules(
                 f"workstream-coordinator cannot dispatch leaf-worker for ticket {target.ticket} "
                 f"under multi-ticket epic {target.epic} without an active epic-coordinator; "
                 f"dispatch an epic-coordinator first with: agr plan ... "
-                f"--meta role=epic-coordinator --meta epic={target.epic} "
+                f"--meta role=epic-coordinator --meta {shlex.quote('epic=' + target.epic)} "
                 f"(or register a single-ticket parent with: "
-                f"agrein epic register {target.epic} --single-ticket)."
+                f"agrein epic register {shlex.quote(target.epic)} --single-ticket)."
             )
 
     # Rule 4: Forbid duplicate active ownership for leaf-worker and epic-coordinator.
@@ -634,7 +751,6 @@ def _check_rules(
     return EvaluationPlan(
         caller=caller,
         target=target,
-        stale_dispatch_ids=tuple(stale_ids),
     )
 
 
@@ -644,14 +760,6 @@ def _commit_admission(
     plan: EvaluationPlan,
 ) -> int:
     timestamp = parsed.evaluated_at
-
-    if plan.stale_dispatch_ids:
-        placeholders = ", ".join("?" for _ in plan.stale_dispatch_ids)
-        conn.execute(
-            f"UPDATE planned_dispatches SET status = 'released', updated_at = ? "
-            f"WHERE dispatch_id IN ({placeholders}) AND status IN ('admitted', 'bound')",
-            (timestamp, *plan.stale_dispatch_ids),
-        )
 
     if plan.caller.auto_register and plan.caller.session_id is not None:
         existing = conn.execute(
@@ -734,17 +842,30 @@ def evaluate_pre_plan(
 ) -> dict[str, object]:
     """Validate, enforce topology rules, and atomically commit an admitted pre-plan dispatch."""
     env_map = os.environ if env is None else env
-    parsed = validate_pre_plan_payload(payload, env=env_map, now=now)
-
-    # Fail closed before creating or claiming the store if the read-only snapshot already refuses.
+    parsed = validate_pre_plan_payload(payload, env=env_map, now=now, repo_slug=store.roots.repo_slug)
+    records, terminal = _read_router_records(parsed)
     readonly_snapshot = store.snapshot()
-    _check_rules(parsed, config, readonly_snapshot, env_map)
+    preview, bindings, released = _reconcile_dispatches(parsed, readonly_snapshot, records, terminal)
+    try:
+        _check_rules(parsed, config, preview, env_map)
+    except PrePlanError:
+        if not bindings and not released:
+            raise
 
-    # Re-evaluate inside BEGIN IMMEDIATE for atomic admission under concurrent calls.
+    refusal: PrePlanError | None = None
     with store.write_transaction() as conn:
-        authoritative_snapshot = read_snapshot_from_conn(conn)
-        plan = _check_rules(parsed, config, authoritative_snapshot, env_map)
-        dispatch_id = _commit_admission(conn, parsed, plan)
+        authoritative_snapshot = read_snapshot_from_conn(conn, store.roots.repo_slug)
+        snapshot, bindings, released = _reconcile_dispatches(parsed, authoritative_snapshot, records, terminal)
+        _commit_reconciliation(conn, bindings, released, parsed.evaluated_at)
+        try:
+            plan = _check_rules(parsed, config, snapshot, env_map)
+        except PrePlanError as exc:
+            # Keep independently verified lifecycle evidence even when admission fails.
+            refusal = exc
+        else:
+            dispatch_id = _commit_admission(conn, parsed, plan)
+    if refusal is not None:
+        raise refusal
 
     return {
         "format": PRE_PLAN_RESULT_FORMAT,

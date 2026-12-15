@@ -1,6 +1,8 @@
 """Behavioral tests for agrein worktree state, config, SQLite store, CLI, and pre-plan."""
 
 import io
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -179,7 +181,7 @@ def test_non_git_directory_uses_local_dot_agrein_without_polluting_on_readonly(t
     paths = json.loads(out)
     assert Path(paths["capture_root"]) == proj.resolve()
     assert Path(paths["state_root"]) == (proj / ".agrein").resolve()
-    assert Path(paths["identity_path"]) == (proj / ".agrein" / "project.json").resolve()
+    assert Path(paths["identity_path"]) == (proj / ".agrein" / "agrein-project.json").resolve()
     assert not (proj / ".agrein").exists()
 
     code, out, err = run_cli(["status", "--json"], cwd=proj)
@@ -783,8 +785,8 @@ def test_pre_plan_enforces_multi_ticket_epic_hierarchy_and_single_ticket_excepti
     assert code == 1
     assert out == ""
     assert "without an active epic-coordinator" in err
-    assert "--meta role=epic-coordinator --meta epic=#58" in err
-    assert "agrein epic register #58 --single-ticket" in err
+    assert "--meta role=epic-coordinator --meta 'epic=#58'" in err
+    assert "agrein epic register '#58' --single-ticket" in err
     assert not (repo / ".git" / "agrein").exists()
 
     # 2. Even AFTER an active epic-coordinator owns #58, workstream-coordinator must NOT bypass it.
@@ -845,7 +847,7 @@ def test_pre_plan_enforces_multi_ticket_epic_hierarchy_and_single_ticket_excepti
     assert code == 0, err
     assert json.loads(out)["epic"] == "#200"
 
-    # 6. meta.single_ticket="true" also allows direct dispatch.
+    # 6. Plan metadata cannot authorize a single-ticket exception.
     payload_meta_single = make_pre_plan_payload(
         repo,
         decision_id="dec-meta-single",
@@ -853,8 +855,8 @@ def test_pre_plan_enforces_multi_ticket_epic_hierarchy_and_single_ticket_excepti
         owner_session={"host": "agy", "session_id": "top-1"},
     )
     code, out, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload_meta_single))
-    assert code == 0, err
-    assert json.loads(out)["ticket"] == "#301"
+    assert code == 1, out
+    assert "agrein epic register '#300' --single-ticket" in err
 
 
 def test_pre_plan_duplicate_ownership_replaces_handoff_release_and_stale_reconcile(tmp_path: Path) -> None:
@@ -1150,7 +1152,8 @@ def test_pre_plan_policy_toggles_can_relax_rules(tmp_path: Path) -> None:
     assert json.loads(out2)["dispatch_id"] == 2
 
 
-def test_pre_plan_atomic_serialization_under_concurrent_subprocesses(tmp_path: Path) -> None:
+@pytest.mark.parametrize("shared_parent", [False, True])
+def test_pre_plan_atomic_serialization_under_concurrent_subprocesses(tmp_path: Path, shared_parent: bool) -> None:
     repo = init_git_repo(tmp_path / "repo")
     env = {
         k: v
@@ -1164,7 +1167,7 @@ def test_pre_plan_atomic_serialization_under_concurrent_subprocesses(tmp_path: P
             repo,
             decision_id=f"dec-race-{idx}",
             meta={"role": "leaf-worker", "ticket": "#777"},
-            owner_session={"host": "agy", "session_id": f"top-{idx}"},
+            owner_session={"host": "agy", "session_id": "shared" if shared_parent else f"top-{idx}"},
         )
         proc = subprocess.Popen(
             [sys.executable, "-m", "agrein", "pre-plan"],
@@ -1234,3 +1237,585 @@ def test_pre_plan_subprocess_cli_entrypoint(tmp_path: Path) -> None:
     assert result["format"] == "agrein-pre-plan-result-v1"
     assert result["admitted"] is True
     assert result["ticket"] == "#123"
+
+
+# Review regressions exercise only disposable projects and public CLI boundaries.
+def plan(repo: Path, **kwargs: object) -> tuple[int, str, str]:
+    return run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(make_pre_plan_payload(repo, **kwargs)))
+
+
+def status_rows(repo: Path) -> dict[str, object]:
+    code, out, err = run_cli(["status", "--json"], cwd=repo)
+    assert code == 0, err
+    return json.loads(out)
+
+
+def route_for(payload: dict[str, object], route_id: str) -> dict[str, object]:
+    return {"route_id": route_id, "route_status": "routed", **{
+        key: payload[key] for key in (
+            "decision_id", "host_agent", "target_agent", "owner_session", "meta"
+        )
+    }, "created_at": payload["evaluated_at"]}
+
+
+def subprocess_env() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if not key.startswith("AGREIN_")
+            and key not in ("CLAUDE_SESSION_ID", "CODEX_THREAD_ID", "AGY_CONVERSATION_ID",
+                            "ANTIGRAVITY_CONVERSATION_ID")}
+
+
+def concurrent_plans(jobs: list[tuple[Path, Path, dict[str, object]]]) -> list[tuple[int, str, str]]:
+    """Start every interpreter before sending stdin, then release the barrier together."""
+    processes = []
+    try:
+        for repo, state, payload in jobs:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "agrein", "pre-plan", "--state-dir", str(state)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                cwd=repo, env=subprocess_env(), text=True,
+            )
+            processes.append(proc)
+        for proc, (_, _, payload) in zip(processes, jobs):
+            proc.stdin.write(json.dumps(payload))
+            proc.stdin.close()
+            proc.stdin = None
+        results = []
+        for proc in processes:
+            out, err = proc.communicate(timeout=30)
+            results.append((proc.returncode, out, err))
+        return results
+    finally:
+        for proc in processes:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+
+
+@pytest.mark.parametrize("git_project", [True, False])
+def test_concurrent_first_init_subprocesses(tmp_path: Path, git_project: bool) -> None:
+    repo = tmp_path / "repo"
+    if git_project:
+        init_git_repo(repo)
+    else:
+        repo.mkdir()
+    assert not any(path.is_symlink() for path in (tmp_path, *tmp_path.parents))
+    state = tmp_path / "new-state"
+    jobs = [(repo, state, make_pre_plan_payload(
+        repo, decision_id=f"init-{idx}", meta={"role": "leaf-worker", "ticket": f"#{idx + 1}"},
+        owner_session={"host": "agy", "session_id": f"parent-{idx}"},
+    )) for idx in range(8)]
+    results = concurrent_plans(jobs)
+    assert all(rc == 0 for rc, _, _ in results), results
+    code, out, err = run_cli(["status", "--state-dir", str(state), "--json"], cwd=repo)
+    assert code == 0, err
+    assert len(json.loads(out)["admitted_dispatches"]) == 8
+
+
+@pytest.mark.parametrize("entry", [".store.json.initial.tmp", ".agrein-project.json.initial.tmp"])
+def test_reader_waits_for_first_claim_lock(tmp_path: Path, entry: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    state = tmp_path / "initializing"
+    state.mkdir()
+    with (state / "store.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        temporary = state / entry
+        temporary.write_text("in flight")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "agrein", "paths", "--state-dir", str(state), "--json"],
+            cwd=repo, env=subprocess_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            # The lock is the synchronization point; timeout confirms the reader waits.
+            with pytest.raises(subprocess.TimeoutExpired):
+                proc.communicate(timeout=0.5)
+            temporary.unlink()
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            out, err = proc.communicate(timeout=10)
+    assert proc.returncode == 0, out + err
+
+
+def test_cross_project_concurrent_claim_fails_before_foreign_db_write(tmp_path: Path) -> None:
+    repos = [init_git_repo(tmp_path / f"repo-{idx}") for idx in range(2)]
+    state = tmp_path / "shared"
+    results = concurrent_plans([(repo, state, make_pre_plan_payload(
+        repo, decision_id=f"claim-{idx}", meta={"role": "leaf-worker", "ticket": f"#{idx + 1}"},
+        owner_session={"host": "agy", "session_id": f"parent-{idx}"},
+    )) for idx, repo in enumerate(repos)])
+    assert sorted(rc for rc, _, _ in results) == [0, 1], results
+    assert "another project" in next(err for rc, _, err in results if rc == 1)
+    with sqlite3.connect(state / "topology.sqlite3") as conn:
+        assert conn.execute("SELECT count(*) FROM planned_dispatches").fetchone()[0] == 1
+
+
+def test_isolation_refuses_ancestor_symlinks_and_generic_project_json(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "sym_parent"
+    link.symlink_to(real, target_is_directory=True)
+    for argv, env in [(["paths", "--state-dir", str(link / "store")], {}),
+                      (["paths"], {"AGREIN_STATE_DIR": str(link / "store")})]:
+        code, _, err = run_cli(argv, cwd=repo, env=env)
+        assert code == 1
+        assert "symlink" in err
+    assert list(real.iterdir()) == []
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "project.json").write_text('{"name": "workspace"}')
+    for command in (["paths"], ["epic", "register", "#1"]):
+        code, _, err = run_cli([*command, "--state-dir", str(unrelated)], cwd=repo)
+        assert code == 1
+        assert "unrelated" in err
+    assert not (unrelated / "store.json").exists()
+
+
+@pytest.mark.parametrize("filename,content", [
+    ("store.json", '{"format":"unrelated","project":"' + "a" * 32 + '"}'),
+    ("agrein-project.json", '{"format":"unrelated","id":"' + "a" * 32 + '"}'),
+])
+def test_paths_validates_store_identity_formats(tmp_path: Path, filename: str, content: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / filename).write_text(content)
+    code, _, err = run_cli(["paths", "--state-dir", str(state)], cwd=repo)
+    assert code == 1
+    assert "invalid" in err
+
+
+@pytest.mark.parametrize("role", ["leaf-worker", "reviewer"])
+@pytest.mark.parametrize("status", ["released", "completed"])
+def test_terminal_session_cannot_escalate_via_pre_plan(tmp_path: Path, role: str, status: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    code, _, err = run_cli(["session", "register", "--host", "codex", "--session-id", "child",
+                            "--role", role, "--ticket", "#43"], cwd=repo)
+    assert code == 0, err
+    code, _, err = run_cli(["session", "release", "--host", "codex", "--session-id", "child",
+                            "--status", status], cwd=repo)
+    assert code == 0, err
+    code, out, err = plan(repo, meta={"role": "reviewer", "ticket": "#44"},
+                          owner_session={"host": "codex", "session_id": "child"})
+    assert code == 1, out
+    assert f"role '{role}'" in err and "cannot delegate" in err
+    row = status_rows(repo)["historical_sessions"][0]
+    assert (row["role"], row["status"]) == (role, status)
+
+
+def test_multi_ticket_metadata_cannot_override_registration(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    assert run_cli(["epic", "register", "#42"], cwd=repo)[0] == 0
+    code, _, err = plan(repo, meta={"role": "leaf-worker", "epic": "#42", "ticket": "#43",
+                                   "single_ticket": "true"})
+    assert code == 1
+    assert "agrein epic register '#42' --single-ticket" in err
+
+
+def test_epic_coordinator_requires_owned_epic_in_registration_and_admission(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    code, _, err = run_cli(["session", "register", "--host", "agy", "--session-id", "ec",
+                            "--role", "epic-coordinator"], cwd=repo)
+    assert code == 1
+    assert "epic" in err
+    # Even legacy rows bypassing registration must fail closed.
+    store = TopologyStore(load_config(start_dir=repo, env={}).roots)
+    store.register_session(host="agy", session_id="ec", role="workstream-coordinator")
+    with store.write_transaction() as conn:
+        conn.execute("UPDATE sessions SET role = 'epic-coordinator' WHERE session_id = 'ec'")
+    code, _, err = plan(repo, meta={"role": "leaf-worker", "epic": "#42", "ticket": "#43"},
+                        owner_session={"host": "agy", "session_id": "ec"})
+    assert code == 1
+    assert "owned epic" in err
+
+
+@pytest.mark.parametrize("origin", ["https://github.com/Xu-Hao/Example.git", "git@github.com:Xu-Hao/Example.git",
+                                    "ssh://git@github.com/Xu-Hao/Example.git"])
+def test_origin_issue_spellings_share_all_ownership_keys(tmp_path: Path, origin: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", origin], check=True)
+    assert run_cli(["session", "register", "--host", "codex", "--session-id", "w1", "--role",
+                    "leaf-worker", "--ticket", "43"], cwd=repo)[0] == 0
+    code, _, err = run_cli(["session", "register", "--host", "codex", "--session-id", "w2", "--role",
+                            "leaf-worker", "--ticket", "XU-HAO/EXAMPLE#43"], cwd=repo)
+    assert code == 1
+    assert "ticket #43" in err
+    code, _, err = plan(repo, meta={"role": "leaf-worker", "ticket": "xu-hao/example#43"})
+    assert code == 1
+    assert "ticket #43" in err
+    code, out, err = plan(repo, decision_id="external", meta={"role": "leaf-worker", "ticket": "Other-Org/Other-Repo#43"})
+    assert code == 0, err
+    assert json.loads(out)["ticket"] == "other-org/other-repo#43"
+    assert run_cli(["epic", "register", "xu-hao/example#42", "--single-ticket"], cwd=repo)[0] == 0
+    code, out, err = plan(repo, decision_id="single", meta={"role": "leaf-worker", "epic": "#42", "ticket": "#44"})
+    assert code == 0, err
+    assert json.loads(out)["epic"] == "#42"
+    code, _, err = plan(repo, decision_id="snapshot", meta={"role": "epic-coordinator", "epic": "#50"},
+                        active_routes=[{"route_id": "r50", "meta": {"role": "epic-coordinator", "epic": "Xu-Hao/Example#50"}}])
+    assert code == 1
+    assert "epic #50" in err
+    assert run_cli(["session", "register", "--host", "agy", "--session-id", "ec", "--role",
+                    "epic-coordinator", "--epic", "xu-hao/example#60"], cwd=repo)[0] == 0
+    code, out, err = plan(repo, decision_id="scope", meta={"role": "leaf-worker", "epic": "#60", "ticket": "#61"},
+                          owner_session={"host": "agy", "session_id": "ec"})
+    assert code == 0, err
+    assert json.loads(out)["epic"] == "#60"
+
+
+def test_dispatch_binds_to_seen_route_then_releases_when_route_closes(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    first = make_pre_plan_payload(repo, meta={"role": "leaf-worker", "ticket": "#43"},
+                                  owner_session={"host": "agy", "session_id": "P1"})
+    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
+    route = route_for(first, "route-111")
+    # Reconciliation persists even if this new duplicate dispatch is refused.
+    code, _, err = plan(repo, decision_id="duplicate", meta=first["meta"], active_routes=[route])
+    assert code == 1
+    assert "already actively owned" in err
+    assert status_rows(repo)["admitted_dispatches"][0]["route_id"] == "route-111"
+    code, _, err = plan(repo, decision_id="fresh", meta=first["meta"], active_routes=[])
+    assert code == 0, err
+    assert status_rows(repo)["historical_dispatches"][0]["decision_id"] == "dec-1"
+
+
+def write_router_events(root: Path, events: list[dict[str, object]]) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    database = root / "routes.sqlite3"
+    with sqlite3.connect(database) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS route_events (sequence INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
+        conn.executemany("INSERT INTO route_events(payload) VALUES (?)", [(json.dumps(event).encode(),) for event in events])
+    return database
+
+
+@pytest.mark.parametrize("terminal", ["agroute-route-close-v1", "agroute-route-stale-v1"])
+def test_closed_unseen_router_route_releases_exact_decision(tmp_path: Path, terminal: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    first = make_pre_plan_payload(repo, meta={"role": "leaf-worker", "ticket": "#43"},
+                                  owner_session={"host": "agy", "session_id": "P1"})
+    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
+    record = {**route_for(first, "route-111"), "format": "agroute-route-v1"}
+    database = write_router_events(Path(first["state_root"]), [record, {
+        "format": terminal, "route_id": "route-111", "close_status": "cancelled",
+    }])
+    before = database.read_bytes()
+    code, _, err = plan(repo, decision_id="fresh", meta=first["meta"], active_routes=[])
+    assert code == 0, err
+    assert database.read_bytes() == before
+    assert status_rows(repo)["historical_dispatches"][0]["route_id"] == "route-111"
+
+
+def test_route_correlation_does_not_bind_different_parent_or_role(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    first = make_pre_plan_payload(repo, meta={"role": "leaf-worker", "ticket": "#43"},
+                                  owner_session={"host": "agy", "session_id": "P1"})
+    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
+    bad = {**route_for(first, "unrelated"), "owner_session": {"host": "agy", "session_id": "P2"}}
+    code, _, err = plan(repo, decision_id="probe", meta={"role": "reviewer", "ticket": "#43"}, active_routes=[bad])
+    assert code == 0, err
+    assert status_rows(repo)["admitted_dispatches"][0]["route_id"] is None
+    bad = {**route_for(first, "wrong-role"), "meta": {"role": "reviewer", "ticket": "#43"}}
+    assert plan(repo, decision_id="probe2", meta={"role": "reviewer", "ticket": "#44"}, active_routes=[bad])[0] == 0
+    assert status_rows(repo)["admitted_dispatches"][0]["route_id"] is None
+
+
+def test_replacement_keeps_separate_unbound_handoff_claim(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    first = make_pre_plan_payload(repo, meta={"role": "leaf-worker", "ticket": "#43"},
+                                  owner_session={"host": "agy", "session_id": "P1"})
+    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
+    route = route_for(first, "route-1")
+    code, _, err = plan(repo, decision_id="dec-2", meta={**first["meta"], "handoff": "true"},
+                        owner_session={"host": "agy", "session_id": "P2"}, active_routes=[route])
+    assert code == 0, err
+    code, _, err = plan(repo, decision_id="replacement", replaces="route-1", meta=first["meta"],
+                        owner_session=first["owner_session"], active_routes=[route])
+    assert code == 1
+    assert "dec-2" in err
+    rows = status_rows(repo)
+    assert [d["decision_id"] for d in rows["admitted_dispatches"]] == ["dec-2"]
+    assert [d["decision_id"] for d in rows["historical_dispatches"]] == ["dec-1"]
+    code, _, err = plan(repo, decision_id="agreed", replaces="route-1", meta={**first["meta"], "handoff": "true"},
+                        owner_session=first["owner_session"], active_routes=[route])
+    assert code == 0, err
+    assert {d["decision_id"] for d in status_rows(repo)["admitted_dispatches"]} == {"dec-2", "agreed"}
+
+
+def test_unbound_claim_is_retained_until_explicit_dispatch_release(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    assert plan(repo, meta={"role": "leaf-worker", "ticket": "#43"})[0] == 0
+    code, _, err = plan(repo, decision_id="next", evaluated_at="2030-01-01T00:00:00Z",
+                        meta={"role": "leaf-worker", "ticket": "#43"}, replaces="unrelated", active_routes=[])
+    assert code == 1
+    assert "already actively owned" in err
+    code, out, err = run_cli(["dispatch", "release", "--decision-id", "dec-1", "--json"], cwd=repo)
+    assert code == 0, err
+    assert json.loads(out)["released_dispatch_ids"] == [1]
+    assert plan(repo, decision_id="fresh", meta={"role": "leaf-worker", "ticket": "#43"})[0] == 0
+
+
+@pytest.mark.parametrize("selector,value", [("--dispatch-id", "1"), ("--route-id", "route-1")])
+def test_dispatch_release_selectors(tmp_path: Path, selector: str, value: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    first = make_pre_plan_payload(repo, meta={"role": "reviewer", "ticket": "#43"})
+    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
+    assert plan(repo, decision_id="bind", meta={"role": "reviewer", "ticket": "#44"}, active_routes=[route_for(first, "route-1")])[0] == 0
+    code, out, err = run_cli(["dispatch", "release", selector, value, "--json"], cwd=repo)
+    assert code == 0, err
+    assert json.loads(out)["released_dispatch_ids"] == [1]
+    assert [d["decision_id"] for d in status_rows(repo)["admitted_dispatches"]] == ["bind"]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("active_routes", None), ("active_routes", {}), ("active_routes", [None]),
+    ("owner_session", {"host": "agy"}), ("owner_session", {"session_id": "s1"}),
+    ("owner_session", {"host": "agy", "session_id": ""}),
+    ("owner_session", {"host": "unknown", "session_id": "s1"}),
+    ("owner_session", {"host": "agy", "session_id": "bad\nvalue"}),
+    ("owner_session", []), ("evaluated_at", None), ("evaluated_at", "bad"),
+    ("host_agent", "unknown"), ("target_agent", 7), ("target_agent", "unknown"),
+    ("decision_id", ""), ("meta", None), ("meta", []), ("meta", {"role": 7}),
+    ("profile", 7), ("replaces", 7),
+])
+def test_pre_plan_strict_payload_types(tmp_path: Path, field: str, value: object) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    payload = make_pre_plan_payload(repo, meta={"role": "leaf-worker", "ticket": "#43"})
+    payload[field] = value
+    code, out, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))
+    assert code == 1, out
+    assert field in err
+    assert not (repo / ".git" / "agrein").exists()
+
+
+def test_pre_plan_requires_active_routes_but_accepts_valid_empty_list(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    payload = make_pre_plan_payload(repo, meta={"role": "leaf-worker", "ticket": "#43"})
+    del payload["active_routes"]
+    code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))
+    assert code == 1
+    assert "active_routes" in err
+    payload["active_routes"] = []
+    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))[0] == 0
+
+
+def test_missing_role_does_not_scrape_explicit_prompt(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    payload = make_pre_plan_payload(repo, meta={"epic": "#42", "ticket": "#43"})
+    payload["prompt"] = "You are the assigned leaf-worker for epic #42 ticket #43"
+    code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))
+    assert code == 1
+    assert "missing meta.role" in err
+    assert not (repo / ".git" / "agrein").exists()
+
+
+def test_dispatch_lookup_key_is_indexed_and_unique(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    first = make_pre_plan_payload(repo, meta={"role": "reviewer", "ticket": "#43"},
+                                  owner_session={"host": "agy", "session_id": "P1"})
+    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
+    store = TopologyStore(load_config(start_dir=repo, env={}).roots)
+    with store.write_transaction() as conn:
+        indexes = conn.execute("PRAGMA index_list(planned_dispatches)").fetchall()
+        keys = [([row["name"] for row in conn.execute(f"PRAGMA index_info({index['name']})")], index["unique"]) for index in indexes]
+        assert (["decision_id", "host_agent", "owner_session_id", "created_at"], 1) in keys
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("""INSERT INTO planned_dispatches (
+                decision_id, host_agent, target_agent, owner_session_id, child_role, ticket, status, created_at, updated_at
+                ) SELECT decision_id, host_agent, target_agent, owner_session_id, child_role, ticket, status, created_at, updated_at
+                FROM planned_dispatches LIMIT 1""")
+    row = status_rows(repo)["admitted_dispatches"][0]
+    assert {key: row[key] for key in ("decision_id", "host_agent", "owner_session_id", "created_at")} == {
+        "decision_id": "dec-1", "host_agent": "agy", "owner_session_id": "P1", "created_at": first["evaluated_at"]}
+
+
+def test_two_parent_reviewers_bind_only_their_own_dispatch(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    jobs = [(repo, repo / ".git" / "agrein", make_pre_plan_payload(
+        repo, decision_id=f"dec-{parent}", meta={"role": "reviewer", "ticket": "#43"},
+        owner_session={"host": "agy", "session_id": parent},
+    )) for parent in ("P1", "P2")]
+    for code, _, err in concurrent_plans(jobs):
+        assert code == 0, err
+    code, _, err = run_cli(["session", "register", "--host", "codex", "--session-id", "child1", "--role", "reviewer",
+                            "--ticket", "#43", "--parent-session-id", "P1", "--route-id", "route-P1", "--worker-name", "review-one"], cwd=repo)
+    assert code == 0, err
+    rows = {d["decision_id"]: d for d in status_rows(repo)["admitted_dispatches"]}
+    assert rows["dec-P1"]["status"] == "bound"
+    assert rows["dec-P1"]["route_id"] == "route-P1"
+    assert rows["dec-P2"]["status"] == "admitted"
+    assert rows["dec-P2"]["route_id"] is None
+    code, out, err = run_cli(["session", "show", "--host", "codex", "--session-id", "child1", "--json"], cwd=repo)
+    assert code == 0, err
+    row = json.loads(out)
+    expected = {"parent_session_id": "P1", "route_id": "route-P1", "worker_name": "review-one"}
+    assert {key: row[key] for key in expected} == expected
+    row = next(s for s in status_rows(repo)["active_sessions"] if s["session_id"] == "child1")
+    assert {key: row[key] for key in expected} == expected
+
+
+@pytest.mark.parametrize("extra", [["--parent-session-id", "P2"], ["--role", "leaf-worker"],
+                                   ["--role", "workstream-coordinator"], ["--host", "claude"]])
+def test_session_route_binding_rejects_conflicting_parent_role_or_target(tmp_path: Path, extra: list[str]) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    first = make_pre_plan_payload(repo, meta={"role": "reviewer", "ticket": "#43"},
+                                  owner_session={"host": "agy", "session_id": "P1"})
+    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
+    assert plan(repo, decision_id="bind", meta={"role": "reviewer", "ticket": "#44"}, active_routes=[route_for(first, "route-P1")])[0] == 0
+    code, _, err = run_cli(["session", "register", "--host", "codex", "--session-id", "wrong", "--role", "reviewer",
+                            "--ticket", "#43", "--parent-session-id", "P1", "--route-id", "route-P1", *extra], cwd=repo)
+    assert code == 1
+    assert "conflict" in err
+    assert all(s["session_id"] != "wrong" for s in status_rows(repo)["active_sessions"])
+
+
+@pytest.mark.parametrize("role", ["leaf-worker", "reviewer"])
+@pytest.mark.parametrize("use_env", [False, True])
+def test_epic_registration_verifies_session_role(tmp_path: Path, role: str, use_env: bool) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    assert run_cli(["epic", "register", "#42"], cwd=repo)[0] == 0
+    assert run_cli(["session", "register", "--host", "codex", "--session-id", "child", "--role", role, "--ticket", "#43"], cwd=repo)[0] == 0
+    assert run_cli(["session", "release", "--host", "codex", "--session-id", "child"], cwd=repo)[0] == 0
+    args = [] if use_env else ["--host", "codex", "--session-id", "child"]
+    env = {"AGREIN_SESSION_ID": "child", "AGREIN_HOST": "codex"} if use_env else {}
+    code, _, err = run_cli(["epic", "register", "#42", "--single-ticket", *args], cwd=repo, env=env)
+    assert code == 1
+    assert "cannot register" in err
+    assert status_rows(repo)["epics"][0]["multi_ticket"] is True
+
+
+def test_epic_registration_records_verified_coordinator_or_operator(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    assert run_cli(["session", "register", "--host", "agy", "--session-id", "P1", "--role", "workstream-coordinator"], cwd=repo)[0] == 0
+    code, out, err = run_cli(["epic", "register", "#42", "--single-ticket", "--session-id", "P1", "--host", "agy", "--json"], cwd=repo)
+    assert code == 0, err
+    assert json.loads(out)["registered_by"] == "agy:P1"
+    code, out, err = run_cli(["epic", "register", "#50", "--json"], cwd=repo)
+    assert code == 0, err
+    assert json.loads(out)["registered_by"] == "operator"
+    code, _, err = run_cli(["epic", "register", "#51", "--session-id", "missing", "--host", "agy"], cwd=repo)
+    assert code == 1
+    assert "session not found" in err
+
+
+def test_explicit_config_and_independent_state_writes(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    config = custom / "agrein.toml"
+    config.write_text('[policy]\nrequire_routed_spawns = true\n[profiles]\nreviewer = "review"\n')
+    code, out, err = run_cli(["config", "show", "--config", str(config), "--json"], cwd=repo)
+    assert code == 0, err
+    assert json.loads(out)["config_path"] == str(config)
+    assert json.loads(out)["profiles"] == {"reviewer": "review"}
+    assert json.loads(out)["policy"]["require_routed_spawns"] is True
+    a, b = tmp_path / "state-a", tmp_path / "state-b"
+    for state, sid in ((a, "A"), (b, "B")):
+        code, _, err = run_cli(["session", "register", "--host", "agy", "--session-id", sid,
+                                "--role", "workstream-coordinator", "--state-dir", str(state)], cwd=repo)
+        assert code == 0, err
+    before_b = {p.name: p.read_bytes() for p in b.iterdir() if p.is_file()}
+    assert run_cli(["epic", "register", "#42", "--state-dir", str(a)], cwd=repo)[0] == 0
+    assert {p.name: p.read_bytes() for p in b.iterdir() if p.is_file()} == before_b
+    for state, sid, epics in ((a, "A", ["#42"]), (b, "B", [])):
+        code, out, err = run_cli(["status", "--state-dir", str(state), "--json"], cwd=repo)
+        assert code == 0, err
+        data = json.loads(out)
+        assert [s["session_id"] for s in data["active_sessions"]] == [sid]
+        assert [e["epic"] for e in data["epics"]] == epics
+
+
+@pytest.mark.parametrize("exception,allowed", [(None, False), ("wrong-replacement", False), ("replace", True), ("handoff", True), ("false-handoff", False)])
+def test_epic_snapshot_ownership_and_exceptions(tmp_path: Path, exception: str | None, allowed: bool) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    meta = {"role": "epic-coordinator", "epic": "#42"}
+    if exception in ("handoff", "false-handoff"):
+        meta["handoff"] = "true" if exception == "handoff" else "false"
+    replaces = {"replace": "route-42", "wrong-replacement": "other"}.get(exception)
+    code, _, err = plan(repo, meta=meta, replaces=replaces, active_routes=[{
+        "route_id": "route-42", "meta": {"role": "epic-coordinator", "epic": "#42"}}])
+    assert code == (0 if allowed else 1), err
+    if not allowed:
+        assert "epic #42 is already actively owned" in err
+        assert "--replaces route-42" in err
+
+
+def test_status_uses_one_cross_table_read_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    store = TopologyStore(load_config(start_dir=repo, env={}).roots)
+    store.register_session(host="agy", session_id="before", role="workstream-coordinator")
+    original = store._connect_readonly
+    changed = False
+
+    class InterleavedConnection:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+        def execute(self, sql, *args):
+            nonlocal changed
+            result = self.conn.execute(sql, *args)
+            if sql.startswith("SELECT * FROM sessions") and not changed:
+                rows = result.fetchall()
+                changed = True
+                # A separate WAL writer commits between the table reads.
+                with sqlite3.connect(store.db_path) as writer:
+                    writer.execute("UPDATE sessions SET status = 'released'")
+                    writer.execute("INSERT INTO epics VALUES ('#42', 1, 'operator', 'now', 'now')")
+
+                class Rows:
+                    def fetchall(self):
+                        return rows
+
+                return Rows()
+            return result
+
+    @contextmanager
+    def interleaved():
+        with original() as conn:
+            yield InterleavedConnection(conn)
+
+    monkeypatch.setattr(store, "_connect_readonly", interleaved)
+    result = store.status()
+    assert changed
+    assert len(result["active_sessions"]) == 1
+    assert result["epics"] == []
+
+
+def test_sparse_replacement_does_not_consume_remaining_handoff(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    owner = {"host": "agy", "session_id": "P1"}
+    meta = {"role": "leaf-worker", "ticket": "#43"}
+    assert plan(repo, decision_id="old", meta=meta, owner_session=owner)[0] == 0
+    assert plan(repo, decision_id="handoff", meta={**meta, "handoff": "true"}, owner_session=owner)[0] == 0
+    assert run_cli(["dispatch", "release", "--decision-id", "old"], cwd=repo)[0] == 0
+    code, _, err = plan(repo, decision_id="replacement", meta=meta, owner_session=owner,
+                        replaces="old-route", active_routes=[{"route_id": "old-route", "meta": meta}])
+    assert code == 1
+    assert "handoff" in err
+    assert [d["decision_id"] for d in status_rows(repo)["admitted_dispatches"]] == ["handoff"]
+
+
+def test_inherited_epic_dispatch_correlates_with_router_meta(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    assert run_cli(["session", "register", "--host", "agy", "--session-id", "ec", "--role", "epic-coordinator", "--epic", "#42"], cwd=repo)[0] == 0
+    first = make_pre_plan_payload(repo, meta={"role": "leaf-worker", "ticket": "#43"},
+                                  owner_session={"host": "agy", "session_id": "ec"})
+    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
+    assert plan(repo, decision_id="observe", meta={"role": "reviewer", "ticket": "#44"}, active_routes=[route_for(first, "route-43")])[0] == 0
+    row = next(d for d in status_rows(repo)["admitted_dispatches"] if d["decision_id"] == "dec-1")
+    assert (row["epic"], row["route_id"]) == ("#42", "route-43")
+    code, _, err = plan(repo, decision_id="after-close", meta={"role": "leaf-worker", "ticket": "#43"},
+                        owner_session={"host": "agy", "session_id": "ec"})
+    assert code == 0, err
+
+
+def test_admitted_route_with_active_session_is_not_released(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    first = make_pre_plan_payload(repo, meta={"role": "leaf-worker", "ticket": "#43"})
+    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
+    assert run_cli(["session", "register", "--host", "codex", "--session-id", "attached", "--role", "workstream-coordinator", "--route-id", "route-43"], cwd=repo)[0] == 0
+    assert plan(repo, decision_id="observe", meta={"role": "reviewer", "ticket": "#44"}, active_routes=[route_for(first, "route-43")])[0] == 0
+    code, _, err = plan(repo, decision_id="duplicate", meta=first["meta"], active_routes=[])
+    assert code == 1
+    assert "already actively owned" in err
+    assert status_rows(repo)["historical_dispatches"] == []

@@ -59,7 +59,7 @@ def normalize_host(value: object, *, field: str = "host") -> str:
     return normalized
 
 
-def normalize_ref(value: object, *, field: str = "reference") -> str:
+def normalize_ref(value: object, *, field: str = "reference", repo_slug: str | None = None) -> str:
     """Normalize an epic or ticket reference consistently across commands.
 
     Bare digits (e.g. ``"123"``) normalize to ``"#123"``. Qualified references
@@ -77,7 +77,14 @@ def normalize_ref(value: object, *, field: str = "reference") -> str:
     if text == "#" or text.endswith("#"):
         raise AgReinError(f"{field}: incomplete reference {value!r}")
     if _DIGITS_RE.fullmatch(text):
-        return f"#{text}"
+        return f"#{int(text)}"
+    github_ref = re.fullmatch(r"(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([0-9]+)", text)
+    if github_ref:
+        slug, number = github_ref.groups()
+        prefix = slug.lower() if slug else ""
+        if repo_slug is not None and prefix == repo_slug.lower():
+            prefix = ""
+        return f"{prefix}#{int(number)}"
     return text
 
 
@@ -88,7 +95,7 @@ def normalize_identifier(value: object, *, field: str, max_len: int = 512) -> st
     text = value.strip()
     if not text or len(text) > max_len:
         raise AgReinError(f"{field}: expected a non-empty string (<= {max_len} chars)")
-    if has_control_chars(text):
+    if not text.isprintable() or has_control_chars(value):
         raise AgReinError(f"{field}: must not contain control characters")
     return text
 

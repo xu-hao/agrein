@@ -26,8 +26,9 @@ KNOWN_STORE_ENTRIES: frozenset[str] = frozenset(
         f"{DATABASE_NAME}-shm",
         f"{DATABASE_NAME}-journal",
         "store.json",
-        "project.json",
-        "project.lock",
+        "agrein-project.json",
+        "agrein-project.lock",
+        "store.lock",
     }
 )
 
@@ -41,6 +42,7 @@ class StateRoots:
     identity_path: Path
     project_identity: str
     git_common_dir: Path | None
+    repo_slug: str | None = None
 
     @property
     def database_path(self) -> Path:
@@ -79,14 +81,64 @@ def find_project_roots(start_dir: Path | str | None = None) -> tuple[Path, Path 
 
 
 def _check_non_symlink_path(raw_path: Path, *, label: str = "state") -> Path:
-    """Reject a symlink at *raw_path* before resolving it."""
+    """Reject symlinks in every component before resolving a path."""
     abs_path = Path(os.path.abspath(raw_path))
-    refuse_symlink(abs_path, label=label)
+    for component in (abs_path, *abs_path.parents):
+        refuse_symlink(component, label=label)
     return abs_path.resolve()
 
 
-def validate_store_dir(raw_store: Path, capture_root: Path) -> Path:
+def repository_slug(root: Path) -> str | None:
+    """Identify GitHub's origin repository without consulting host configuration."""
+    try:
+        result = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(root), "remote", "get-url", "origin"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode:
+        return None
+    match = re.fullmatch(
+        r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com/|(?:[^/@:]+@)?github\.com:)"
+        r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
+        result.stdout.strip(), re.IGNORECASE,
+    )
+    return match[1].lower() if match else None
+
+
+@contextmanager
+def store_locked(raw_store: Path, capture_root: Path, *, write: bool = False) -> Iterator[Path]:
+    """Lock the store before inspecting it; readers never create directories or locks.
+
+    Writers take this lock before the project identity lock, including when distinct
+    projects race to claim one override. Keep it until SQLite initialization commits.
+    """
+    store = _check_non_symlink_path(raw_store)
+    if capture_root.resolve().is_relative_to(store):
+        raise AgReinError("state: directory must not equal or contain the project capture root")
+    if write:
+        store.mkdir(parents=True, exist_ok=True)
+    if store.exists() and not store.is_dir():
+        raise AgReinError(f"state: expected a directory at {store}")
+    lock_path = store / "store.lock"
+    refuse_symlink(lock_path, label="state")
+    if not write and not lock_path.exists():
+        yield store
+        return
+    with lock_path.open("a+b" if write else "rb") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        try:
+            yield store
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def validate_store_dir(raw_store: Path, capture_root: Path, *, locked: bool = False) -> Path:
     """Validate *raw_store* as a safe agrein state directory and return its resolved path."""
+    if not locked:
+        with store_locked(raw_store, capture_root) as store:
+            return validate_store_dir(store, capture_root, locked=True)
     store = _check_non_symlink_path(raw_store, label="state")
     resolved_capture = capture_root.resolve()
     if resolved_capture.is_relative_to(store):
@@ -96,12 +148,21 @@ def validate_store_dir(raw_store: Path, capture_root: Path) -> Path:
     if not store.is_dir():
         raise AgReinError(f"state: expected a directory at {store}")
     names = {entry.name for entry in store.iterdir()}
-    if names and not (names & KNOWN_STORE_ENTRIES):
+    temporary_names = {
+        name for name in names if "store.lock" in names and re.fullmatch(
+            r"\.(?:store|agrein-project)\.json\.[^.]+\.tmp", name
+        )
+    }
+    meaningful = names - {"store.lock", "agrein-project.lock"} - temporary_names
+    if meaningful and not (meaningful & (KNOWN_STORE_ENTRIES - {"store.lock", "agrein-project.lock"})):
         raise AgReinError(f"state: refusing unrelated existing directory {store}")
     if DATABASE_NAME in names and "store.json" not in names:
         raise AgReinError(f"state: refusing unclaimed store at {store} (missing store.json)")
     for entry_name in sorted(names & KNOWN_STORE_ENTRIES):
         refuse_symlink(store / entry_name, label="state")
+    # Familiar filenames alone are insufficient evidence of an agrein store.
+    read_store_project(store)
+    read_identity(store / "agrein-project.json")
     return store
 
 
@@ -182,7 +243,7 @@ def resolve_roots(
         default_store = common / "agrein"
     else:
         default_store = capture_root / ".agrein"
-        identity_path = default_store / "project.json"
+        identity_path = default_store / "agrein-project.json"
 
     env_state = env_map.get("AGREIN_STATE_DIR")
     if state_dir is not None:
@@ -205,32 +266,34 @@ def resolve_roots(
     if common is None:
         refuse_symlink(capture_root / ".agrein", label="state")
 
-    store_path = validate_store_dir(raw_store, capture_root)
-    project_identity = read_identity(identity_path)
     roots = StateRoots(
         capture_root=capture_root,
-        state_root=store_path,
+        state_root=_check_non_symlink_path(raw_store),
         identity_path=identity_path,
-        project_identity=project_identity,
+        project_identity="",
         git_common_dir=common,
+        repo_slug=repository_slug(capture_root) if common is not None else None,
     )
-    check_identity(roots)
+    with store_locked(roots.state_root, capture_root):
+        with identity_locked(roots, write=False):
+            validate_store_dir(roots.state_root, capture_root, locked=True)
+            check_identity(roots)
     return roots
 
 
 @contextmanager
-def identity_locked(roots: StateRoots) -> Iterator[None]:
-    """Acquire an exclusive ``flock`` on the project identity lock file."""
-    check_identity(roots)
+def identity_locked(roots: StateRoots, *, write: bool = True) -> Iterator[None]:
+    """Lock project identity after the store lock, shared for read-only discovery."""
     lock_path = roots.identity_path.with_suffix(".lock")
-    refuse_symlink(lock_path, label="state")
-    if roots.git_common_dir is None:
-        refuse_symlink(roots.identity_path.parent, label="state")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+    _check_non_symlink_path(lock_path)
+    if not write and not lock_path.exists():
+        yield
+        return
+    if write:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b" if write else "rb") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
         try:
-            check_identity(roots)
             yield
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
@@ -238,7 +301,7 @@ def identity_locked(roots: StateRoots) -> Iterator[None]:
 
 def claim(roots: StateRoots) -> None:
     """Claim *roots.state_root* for *roots.capture_root* under ``identity_locked``."""
-    validate_store_dir(roots.state_root, roots.capture_root)
+    validate_store_dir(roots.state_root, roots.capture_root, locked=True)
     check_identity(roots)
     if not roots.project_identity:
         roots.project_identity = secrets.token_hex(16)

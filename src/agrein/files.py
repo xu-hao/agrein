@@ -21,7 +21,9 @@ def atomic_write(path: Path, data: str | bytes, *, label: str = "state") -> None
     payload = data.encode("utf-8") if isinstance(data, str) else data
     tmp_name: str | None = None
     try:
-        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+        with tempfile.NamedTemporaryFile(
+            dir=target.parent, prefix=f".{target.name}.", suffix=".tmp", delete=False
+        ) as handle:
             tmp_name = handle.name
             handle.write(payload)
             handle.flush()

@@ -9,12 +9,21 @@ session ownership across worktrees and enforces Layer 1 pre-plan admission rules
 By default, every linked `git worktree` of a repository shares one SQLite state store
 at `<git-common-dir>/agrein/topology.sqlite3` (anchored by
 `<git-common-dir>/agrein-project.json` and `<state_root>/store.json`). Outside a Git
-repository, state defaults to `<cwd>/.agrein/topology.sqlite3`.
+repository, state defaults to `<cwd>/.agrein/topology.sqlite3`, with local identity
+`<cwd>/.agrein/agrein-project.json`.
 
 Override the state root with `--state-dir PATH`, `AGREIN_STATE_DIR`, or `state_dir` in
 `agrein.toml` (precedence: CLI flag > environment variable > `agrein.toml` > default).
 Symlinks, unrelated non-empty directories, unclaimed databases, and stores belonging to
 another project are rejected fail-closed.
+This includes symlinked ancestor directories and unrelated generic `project.json`
+files. First use and store claiming serialize on `store.lock` before the project
+identity lock, so concurrent initialization waits and foreign projects cannot share
+an override. Read-only inspection does not create a missing store.
+
+GitHub issue references matching the repository's `origin` normalize to `#N`:
+`43`, `#43`, and an origin-qualified reference identify the same issue. External
+`owner/repo#N` references remain distinct, with lowercase repository slugs.
 
 ## Optional `agrein.toml`
 
@@ -45,10 +54,18 @@ All commands accept `--config PATH`, `--state-dir PATH`, `--now ISO_UTC`, and `-
   config path without creating files.
 - `agrein config show [--json]` — show resolved policy flags and `[profiles]` mappings.
 - `agrein session register --host <codex|claude|agy> --session-id <id> --role <role> [--parent-session-id <id>] [--epic <ref>] [--ticket <ref>] [--route-id <id>] [--worker-name <name>] [--handoff] [--json]` — register or update an active session while enforcing unique active ownership for `leaf-worker` tickets and `epic-coordinator` epics.
+  Epic coordinators require `--epic`. Child registration binds an exact route first,
+  then the oldest admission matching the parent, target host, role, epic, and ticket;
+  a route conflicting with those fields is refused.
 - `agrein session show --host <host> --session-id <id> [--json]` — inspect one session.
 - `agrein session release --host <host> --session-id <id> [--status {released,completed}] [--json]` — release or complete a session and its bound dispatches.
-- `agrein epic register <epic_ref> [--single-ticket | --multi-ticket] [--json]` and
+- `agrein epic register '<epic_ref>' [--single-ticket | --multi-ticket] [--session-id <id>] [--host <host>] [--json]` and
   `agrein epic list [--json]` — register multi-ticket epics or single-ticket parent exceptions.
+  A supplied session must exist and have a coordinator role, including historical
+  registrations. Session identity falls back to `AGREIN_SESSION_ID` or the host's
+  session variable; host falls back to `AGREIN_HOST`, `AGROUTE_HOST_AGENT`, the host
+  session variable, then `codex`. Registrations record `host:session_id` or `operator`.
+- `agrein dispatch release (--dispatch-id <id> | --decision-id <id> | --route-id <id>) [--json]` — explicitly release a claim when planning failed or an unseen route closed and no router event store is available.
 - `agrein status [--json]` — emit `agrein-status-v1` with active and historical sessions,
   admitted and released dispatches, and registered epics.
 
@@ -66,8 +83,9 @@ pre_plan = ["agrein", "pre-plan"]
 these rules fail-closed (exit `1` with actionable `stderr` naming the violated rule and
 exact replacement command):
 
-1. **No recursive delegation from leaf workers or reviewers:** active `leaf-worker` and
-   `reviewer` sessions are refused immediately before inspecting `meta`.
+1. **No recursive delegation from leaf workers or reviewers:** registered `leaf-worker`
+   and `reviewer` sessions retain their roles after release or completion and are refused
+   before applying target topology rules.
 2. **Structured target metadata:** `meta.role` must be `epic-coordinator`, `leaf-worker`,
    or `reviewer`; `epic-coordinator` requires `meta.epic` (and forbids `meta.ticket`);
    `leaf-worker` and `reviewer` require `meta.ticket`. An `epic-coordinator` owning epic
@@ -76,15 +94,31 @@ exact replacement command):
    `policy.multi_ticket_epics_require_coordinator` is enabled, a `workstream-coordinator`
    cannot dispatch a `leaf-worker` under a multi-ticket epic directly (whether or not an
    `epic-coordinator` is already active) unless that parent is registered `--single-ticket`
-   or tagged `meta.single_ticket=true`.
+   using `agrein epic register '#58' --single-ticket`. Plan metadata, including
+   `meta.single_ticket=true`, cannot classify a parent or override its registration.
+   The hierarchy remedy is `agr plan ... --meta role=epic-coordinator --meta 'epic=#58'`.
 4. **Unique active ownership:** when `policy.forbid_duplicate_ownership` is enabled,
    concurrent `leaf-worker` dispatches on the same ticket or `epic-coordinator` dispatches
    on the same epic are refused across active sessions, planned dispatches, and
    `active_routes` unless superseded by `--replaces <route_id>`, explicitly handed off
    with `--meta handoff=true`, or cleared after release. Concurrent `reviewer` dispatches
-   are permitted alongside an active `leaf-worker`.
+   are permitted alongside an active `leaf-worker` and from multiple parents.
 5. **Configured role routing profiles:** if `[profiles]` maps the target role to a
    required profile, mismatched or omitted `profile` values are refused.
 
 On admission, `agrein pre-plan` records the dispatch atomically in `planned_dispatches`
 inside `BEGIN IMMEDIATE`, emits `agrein-pre-plan-result-v1` JSON on `stdout`, and exits `0`.
+The v1 payload requires an `active_routes` list (including valid `[]`), an ISO timestamp,
+valid host and decision identifiers, and a string-to-string `meta` object. An
+`owner_session` object must contain both a valid `host` and a non-empty printable
+`session_id`; use `null` when no session is available. Prompt text never supplies roles.
+
+New claims begin without a route ID. Subsequent hooks bind them by `decision_id` and
+matching caller/target topology in `active_routes` or the router's read-only
+`<payload.state_root>/routes.sqlite3` event log. Admitted route claims release when the
+route disappears and no active session owns it. Close/stale events also resolve routes
+that closed before any hook observed them. Reconciliation persists even when a new
+admission is refused. Unevidenced unbound claims remain active until explicit release,
+preserving ownership during concurrent hooks. A replacement affects its exact route
+or decision; sparse snapshots can supersede at most one unambiguous unbound claim
+from the same caller. Independent handoff claims remain active.

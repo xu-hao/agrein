@@ -1,4 +1,4 @@
-include AGENTS.md CHANGELOG.md LICENSE
+include CLAUDE.md AGENTS.md README.md CHANGELOG.md LICENSE pyproject.toml .howhard-description
 include AGENTS.snippet.md
 include .readthedocs.yaml
 include .howhard-description
