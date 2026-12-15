@@ -221,9 +221,13 @@ def test_quickstart_includes_canonical_agents_snippet():
 
 def test_contributor_symlink_resolves_to_canonical_instructions():
     link = ROOT / "CLAUDE.md"
-    assert link.is_symlink()
-    assert link.readlink() == Path("AGENTS.md")
-    assert link.resolve() == ROOT / "AGENTS.md"
+    if (ROOT / "PKG-INFO").is_file() and not (ROOT / ".git").exists():
+        # Setuptools materializes symlinks as regular files in a source archive.
+        assert link.is_file()
+    else:
+        assert link.is_symlink()
+        assert link.readlink() == Path("AGENTS.md")
+        assert link.resolve() == ROOT / "AGENTS.md"
     assert link.read_bytes() == (ROOT / "AGENTS.md").read_bytes()
 
 
@@ -349,3 +353,94 @@ def test_native_check_fails_without_agents_snippet_before_strict_validation(nati
     assert result.returncode != 0
     assert "AGENTS.snippet.md" in result.stderr
     assert [call["host"] for call in calls] == ["claude", "agy"]
+
+
+def test_no_unused_host_specific_skill_copies():
+    canonical = {path.read_bytes() for path in (ROOT / "skills").rglob("*.md")}
+    for host_root in (".claude-plugin", ".antigravity-plugin", ".agents"):
+        for path in (ROOT / host_root).rglob("*"):
+            assert path.name != "skills", f"Duplicate host skill tree: {path}"
+            if path.is_file():
+                assert path.name != "SKILL.md", f"Duplicate host skill entry: {path}"
+                assert path.read_bytes() not in canonical, f"Duplicate host skill copy: {path}"
+
+
+def verifier_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("verify_wheel", ROOT / "scripts" / "verify-wheel.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_python_build_metadata_contract():
+    import tomllib
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert data["build-system"] == {"requires": ["setuptools>=77"], "build-backend": "setuptools.build_meta"}
+    assert data["project"]["requires-python"] == ">=3.11"
+    assert data["project"]["dependencies"] == []
+    extras = data["project"]["optional-dependencies"]
+    assert set(extras) == {"test", "docs"}
+    assert set(extras["test"]) == {"pytest>=8", "PyYAML>=6", "markdown-it-py>=3", "build>=1.2", "setuptools>=77"}
+    assert set(extras["docs"]) == {"sphinx>=8", "myst-parser>=4", "furo"}
+
+
+@pytest.mark.parametrize("change", ["python-floor", "test-extra", "docs-extra", "runtime-dependency"])
+def test_wheel_verifier_rejects_wrong_metadata(tmp_path, change):
+    import zipfile
+
+    verifier = verifier_module()
+    metadata = "Version: 0.6.0\nRequires-Python: >=3.11\nProvides-Extra: test\nProvides-Extra: docs\n"
+    if change == "python-floor":
+        metadata = metadata.replace(">=3.11", ">=3.10")
+    elif change in ("test-extra", "docs-extra"):
+        metadata = metadata.replace(f"Provides-Extra: {change.split('-')[0]}\n", "")
+    else:
+        metadata += "Requires-Dist: dependency\n"
+    wheel = tmp_path / "test.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for path in (ROOT / "src" / "agrein").glob("*"):
+            if path.is_file():
+                archive.writestr("agrein/" + path.name, path.read_bytes())
+        archive.writestr("agrein-0.6.0.dist-info/METADATA", metadata)
+        archive.writestr("agrein-0.6.0.dist-info/entry_points.txt", "[console_scripts]\nagrein = agrein.cli:main\n")
+    with pytest.raises(AssertionError):
+        verifier.check_wheel(wheel, "0.6.0")
+
+
+@pytest.mark.parametrize("missing", ["CLAUDE.md", ".howhard-description", "docs/cli.md",
+                                     "skills/ticket-delivery/references/github-workflow.md", "src/agrein/validation.py"])
+def test_sdist_verifier_rejects_any_missing_package_file(tmp_path, missing):
+    import tarfile
+
+    sdist = tmp_path / "test.tar.gz"
+    # A complete disposable archive, minus one real file, avoids rebuilding in tests.
+    paths = [ROOT / name for name in ("AGENTS.md", "CLAUDE.md", "AGENTS.snippet.md", "README.md",
+                                      "CHANGELOG.md", "LICENSE", "pyproject.toml", ".howhard-description", "plugin.json",
+                                      "MANIFEST.in", ".readthedocs.yaml", "agcoord.toml", "gardenia.toml")]
+    for folder in ("skills", "docs", "scripts", "tests", "src/agrein", ".agents", ".claude-plugin", ".antigravity-plugin"):
+        paths.extend(p for p in (ROOT / folder).rglob("*") if p.is_file()
+                     and "__pycache__" not in p.parts and "_build" not in p.parts)
+    with tarfile.open(sdist, "w:gz", dereference=True) as archive:
+        for path in paths:
+            name = path.relative_to(ROOT).as_posix()
+            if name != missing:
+                archive.add(path, arcname="agrein-0.6.0/" + name, recursive=False)
+    with pytest.raises(AssertionError, match=re.escape(missing)):
+        verifier_module().check_sdist(sdist, "0.6.0")
+
+
+def test_check_executes_every_required_stage(tmp_path):
+    python = tmp_path / "python"
+    python.write_text(f"#!{sys.executable}\nimport json, os, sys\nwith open(os.environ['CHECK_CALLS'], 'a') as log:\n    log.write(json.dumps(sys.argv[1:]) + '\\n')\n")
+    python.chmod(0o755)
+    log = tmp_path / "calls.jsonl"
+    subprocess.run(["bash", str(ROOT / "scripts/check")], check=True, env={
+        **os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "CHECK_CALLS": str(log),
+    }, capture_output=True, text=True)
+    assert [json.loads(line) for line in log.read_text().splitlines()] == [
+        ["-m", "pytest", "-q"], ["-m", "build"], ["scripts/verify-wheel.py"],
+        ["scripts/check-plugins.py"], ["-m", "sphinx", "-W", "--keep-going", "-b", "html", "docs", "docs/_build/html"],
+    ]

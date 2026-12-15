@@ -1,9 +1,11 @@
 # agrein
 
 `agrein` combines **ag** + **rein**, pronounced *“a grain”*: a small set of
-contributor habits for agent-assisted projects. This public MIT repository ships
-six focused Agent Skills for Codex, Claude Code, and Antigravity. It has no
-Python runtime, PyPI package, hooks, MCP server, or automatic host configuration.
+contributor habits and delegation guardrails for agent-assisted projects. This
+public MIT repository ships six focused Agent Skills for Codex, Claude Code, and
+Antigravity alongside a stdlib-only Python 3.11+ `agrein` CLI (`src/agrein/`,
+zero third-party runtime dependencies) providing worktree-shared topology state
+(`topology.sqlite3`) and Layer 1 `pre-plan` admission enforcement.
 
 ## Install
 
@@ -27,8 +29,13 @@ agy plugin install https://github.com/xu-hao/agrein
 ```
 
 Reopen the agent if the new skills are not visible. Native clients manage plugin
-installation and discovery; the plugin does not enforce workflow at a tool boundary.
-See [Quickstart](docs/quickstart.md) for invocation and lifecycle commands.
+installation and discovery; see [Quickstart](docs/quickstart.md) for invocation
+and lifecycle commands.
+
+To use the optional stdlib-only `agrein` CLI for worktree-shared topology state
+and Layer 1 `agrein pre-plan` admission enforcement with a companion router such
+as `agroute`, install the Python package from source (`python -m pip install .`)
+and see [CLI and pre-plan enforcement](docs/cli.md).
 
 ## The six skills
 
@@ -71,18 +78,19 @@ available. The [skill guide](docs/skills.md) describes these boundaries.
 ## Contribute
 
 Create a ticket, then work in its dedicated worktree. Keep development dependencies
-in an external ticket-named Python 3.12 environment:
+in an external ticket-named Python 3.11+ environment:
 
 ```sh
-python3.12 -m venv /var/tmp/agrein-N-venv
+python3 -m venv /var/tmp/agrein-N-venv
 . /var/tmp/agrein-N-venv/bin/activate
-python -m pip install 'pytest>=8' -r docs/requirements.txt
+python -m pip install -e '.[test,docs]'
 ./scripts/check
 ```
 
 Replace `N` with the tracking issue number. Checks need `claude` and `agy` on `PATH`;
 they validate local payloads without installing the plugin. `scripts/check` runs
-behavioral packaging tests, native validation, and a warning-free Sphinx build.
+behavioral and packaging tests, wheel/sdist build and clean-venv verification,
+native plugin validation, and a warning-free Sphinx build.
 Where `agc` is available, run it through the coordinated command in
 [Contributing](docs/contributing.md). Read [AGENTS.md](AGENTS.md) and
 [CHANGELOG.md](CHANGELOG.md). The [MIT license](LICENSE) covers the repository.

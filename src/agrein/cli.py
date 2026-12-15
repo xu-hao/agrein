@@ -1,0 +1,516 @@
+"""Command-line interface for the stdlib-only ``agrein`` runtime."""
+
+import argparse
+from collections.abc import Mapping, Sequence
+import json
+import os
+from pathlib import Path
+import sys
+from typing import TextIO
+
+from . import __version__
+from .config import Config, load_config
+from .pre_plan import (
+    PrePlanError,
+    choose_pre_plan_start_dir,
+    evaluate_pre_plan,
+    parse_pre_plan_json,
+)
+from .store import TopologyStore
+from .validation import HOSTS, AgReinError, normalize_role
+
+
+def _make_common_parent() -> argparse.ArgumentParser:
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument(
+        "--config",
+        dest="config",
+        default=argparse.SUPPRESS,
+        metavar="PATH",
+        help="Path to an agrein.toml configuration file.",
+    )
+    parent.add_argument(
+        "--state-dir",
+        dest="state_dir",
+        default=argparse.SUPPRESS,
+        metavar="PATH",
+        help="Override durable state directory (default: <git-common-dir>/agrein or ./.agrein).",
+    )
+    parent.add_argument(
+        "--now",
+        dest="now",
+        default=argparse.SUPPRESS,
+        metavar="ISO_UTC",
+        help="Override current UTC timestamp (ISO-8601 with timezone).",
+    )
+    parent.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Emit machine-readable JSON on stdout.",
+    )
+    return parent
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the ``agrein`` top-level argument parser."""
+    common = _make_common_parent()
+    parser = argparse.ArgumentParser(
+        prog="agrein",
+        description="Manage agrein delegation topology state and Layer 1 pre-plan admission.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"agrein {__version__}",
+    )
+    parser.add_argument("--config", default=None, metavar="PATH", help=argparse.SUPPRESS)
+    parser.add_argument("--state-dir", default=None, metavar="PATH", help=argparse.SUPPRESS)
+    parser.add_argument("--now", default=None, metavar="ISO_UTC", help=argparse.SUPPRESS)
+    parser.add_argument("--json", dest="as_json", action="store_true", default=False, help=argparse.SUPPRESS)
+
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # agrein paths
+    subparsers.add_parser(
+        "paths",
+        parents=[common],
+        help="Show resolved capture root, state root, database path, and config path.",
+    )
+
+    # agrein config show
+    config_parser = subparsers.add_parser(
+        "config",
+        parents=[common],
+        help="Inspect resolved agrein.toml configuration.",
+    )
+    config_sub = config_parser.add_subparsers(dest="config_command", required=True)
+    config_sub.add_parser(
+        "show",
+        parents=[common],
+        help="Show resolved policy toggles and role routing profiles.",
+    )
+
+    # agrein session {register,show,release}
+    session_parser = subparsers.add_parser(
+        "session",
+        parents=[common],
+        help="Register, inspect, or release delegation session ownership.",
+    )
+    session_sub = session_parser.add_subparsers(dest="session_command", required=True)
+
+    sess_reg = session_sub.add_parser(
+        "register",
+        parents=[common],
+        help="Register or update an active session role and epic/ticket ownership.",
+    )
+    sess_reg.add_argument("--host", required=True, choices=HOSTS, help="Host agent identifier.")
+    sess_reg.add_argument("--session-id", required=True, help="Host session/conversation identifier.")
+    sess_reg.add_argument("--role", required=True, help="Canonical role (underscore aliases accepted).")
+    sess_reg.add_argument("--parent-session-id", default=None, help="Parent coordinator session ID.")
+    sess_reg.add_argument("--epic", default=None, help="Owned or parent epic reference.")
+    sess_reg.add_argument("--ticket", default=None, help="Owned or reviewed ticket reference.")
+    sess_reg.add_argument("--route-id", default=None, help="Associated agroute route ID.")
+    sess_reg.add_argument("--worker-name", default=None, help="Swarm worker or subagent name.")
+    sess_reg.add_argument(
+        "--handoff",
+        action="store_true",
+        default=False,
+        help="Allow taking over active epic/ticket ownership after an agreed handoff.",
+    )
+
+    sess_show = session_sub.add_parser(
+        "show",
+        parents=[common],
+        help="Show a registered session record.",
+    )
+    sess_show.add_argument("--host", required=True, choices=HOSTS, help="Host agent identifier.")
+    sess_show.add_argument("--session-id", required=True, help="Host session/conversation identifier.")
+
+    sess_rel = session_sub.add_parser(
+        "release",
+        parents=[common],
+        help="Release or complete an active session and its bound dispatches.",
+    )
+    sess_rel.add_argument("--host", required=True, choices=HOSTS, help="Host agent identifier.")
+    sess_rel.add_argument("--session-id", required=True, help="Host session/conversation identifier.")
+    sess_rel.add_argument(
+        "--status",
+        choices=("released", "completed"),
+        default="released",
+        help="Terminal session status (default: released).",
+    )
+
+    # agrein epic {register,list}
+    epic_parser = subparsers.add_parser(
+        "epic",
+        parents=[common],
+        help="Register or list epics and single-ticket exceptions.",
+    )
+    epic_sub = epic_parser.add_subparsers(dest="epic_command", required=True)
+
+    epic_reg = epic_sub.add_parser(
+        "register",
+        parents=[common],
+        help="Register an epic as multi-ticket (default) or single-ticket.",
+    )
+    epic_reg.add_argument("epic_ref", help="Epic reference (e.g. #58 or owner/repo#58).")
+    epic_mode = epic_reg.add_mutually_exclusive_group()
+    epic_mode.add_argument(
+        "--single-ticket",
+        action="store_true",
+        default=False,
+        help="Mark this epic as a single-ticket parent exempt from epic-coordinator requirement.",
+    )
+    epic_mode.add_argument(
+        "--multi-ticket",
+        action="store_true",
+        default=False,
+        help="Mark this epic as a multi-ticket epic requiring an epic-coordinator (default).",
+    )
+    epic_reg.add_argument("--registered-by", default=None, help="Optional session/actor identifier.")
+    epic_reg.add_argument("--session-id", default=None, help="Verify the registering coordinator session.")
+    epic_reg.add_argument("--host", choices=HOSTS, default=None, help="Registering session host.")
+
+    epic_sub.add_parser(
+        "list",
+        parents=[common],
+        help="List registered epics.",
+    )
+
+    dispatch_parser = subparsers.add_parser("dispatch", parents=[common], help="Manage admitted dispatch claims.")
+    dispatch_sub = dispatch_parser.add_subparsers(dest="dispatch_command", required=True)
+    dispatch_release = dispatch_sub.add_parser("release", parents=[common], help="Release an exact pending dispatch claim.")
+    selector = dispatch_release.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--dispatch-id", type=int)
+    selector.add_argument("--decision-id")
+    selector.add_argument("--route-id")
+
+    # agrein status
+    subparsers.add_parser(
+        "status",
+        parents=[common],
+        help="Summarize active and historical sessions, admitted dispatches, and registered epics.",
+    )
+
+    # agrein pre-plan
+    subparsers.add_parser(
+        "pre-plan",
+        parents=[common],
+        help="Read agroute-pre-plan-v1 JSON from stdin and enforce delegation topology.",
+    )
+
+    return parser
+
+
+def _write_json(stream: TextIO, payload: Mapping[str, object]) -> None:
+    stream.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+def _epic_actor(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[str, str | None]:
+    """Resolve an explicit coordinator or the current host's session environment."""
+    env_role = env.get("AGREIN_ROLE")
+    if env_role and normalize_role(env_role, field="AGREIN_ROLE") in ("leaf-worker", "reviewer"):
+        raise AgReinError("leaf-worker and reviewer sessions cannot register epics")
+    host = args.host or env.get("AGREIN_HOST") or env.get("AGROUTE_HOST_AGENT")
+    sid = args.session_id or env.get("AGREIN_SESSION_ID")
+    for variable, inferred_host in (
+        ("CODEX_THREAD_ID", "codex"), ("CLAUDE_SESSION_ID", "claude"),
+        ("AGY_CONVERSATION_ID", "agy"), ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
+    ):
+        if env.get(variable) and (sid is None or sid == env[variable]):
+            sid = sid or env[variable]
+            host = host or inferred_host
+            break
+    return host or "codex", sid
+
+
+def _format_paths_text(data: Mapping[str, object]) -> str:
+    lines = [
+        f"capture_root: {data['capture_root']}",
+        f"state_root: {data['state_root']}",
+        f"database_path: {data['database_path']}",
+        f"identity_path: {data['identity_path']}",
+        f"config_path: {data['config_path'] or '(none)'}",
+        f"project_identity: {data['project_identity'] or '(unclaimed)'}",
+        f"store_exists: {str(data['store_exists']).lower()}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _format_config_text(config: Config) -> str:
+    data = config.to_dict()
+    lines = [
+        f"config_path: {data['config_path'] or '(none)'}",
+        f"capture_root: {data['capture_root']}",
+        f"state_root: {data['state_root']}",
+        "policy:",
+        f"  multi_ticket_epics_require_coordinator = {str(config.policy.multi_ticket_epics_require_coordinator).lower()}",
+        f"  forbid_duplicate_ownership = {str(config.policy.forbid_duplicate_ownership).lower()}",
+        f"  require_routed_spawns = {str(config.policy.require_routed_spawns).lower()}",
+    ]
+    if config.profiles:
+        lines.append("profiles:")
+        for role, profile in sorted(config.profiles.items()):
+            lines.append(f"  {role} = {profile}")
+    else:
+        lines.append("profiles: (none)")
+    return "\n".join(lines) + "\n"
+
+
+def _format_session_text(session: Mapping[str, object]) -> str:
+    parts = [
+        f"{session['host']}:{session['session_id']}",
+        f"role={session['role']}",
+        f"status={session['status']}",
+    ]
+    if session["epic"]:
+        parts.append(f"epic={session['epic']}")
+    if session["ticket"]:
+        parts.append(f"ticket={session['ticket']}")
+    if session["route_id"]:
+        parts.append(f"route={session['route_id']}")
+    if session["worker_name"]:
+        parts.append(f"worker={session['worker_name']}")
+    if session["parent_session_id"]:
+        parts.append(f"parent={session['parent_session_id']}")
+    return " ".join(parts) + "\n"
+
+
+def _format_epic_text(epic: Mapping[str, object]) -> str:
+    mode = "multi-ticket" if epic["multi_ticket"] else "single-ticket"
+    extra = f" by={epic['registered_by']}" if epic["registered_by"] else ""
+    return f"{epic['epic']} ({mode}){extra}\n"
+
+
+def _format_status_text(status: Mapping[str, object]) -> str:
+    active_sessions = status["active_sessions"]
+    historical_sessions = status["historical_sessions"]
+    admitted = status["admitted_dispatches"]
+    epics = status["epics"]
+    assert isinstance(active_sessions, list)
+    assert isinstance(historical_sessions, list)
+    assert isinstance(admitted, list)
+    assert isinstance(epics, list)
+
+    lines = [
+        f"capture_root: {status['capture_root']}",
+        f"state_root: {status['state_root']}",
+        f"active_sessions ({len(active_sessions)}):",
+    ]
+    if active_sessions:
+        for s in active_sessions:
+            lines.append("  " + _format_session_text(s).rstrip())
+    else:
+        lines.append("  (none)")
+    lines.append(f"admitted_dispatches ({len(admitted)}):")
+    if admitted:
+        for d in admitted:
+            bits = [f"#{d['dispatch_id']}", f"role={d['child_role']}", f"status={d['status']}"]
+            if d["epic"]:
+                bits.append(f"epic={d['epic']}")
+            if d["ticket"]:
+                bits.append(f"ticket={d['ticket']}")
+            if d["route_id"]:
+                bits.append(f"route={d['route_id']}")
+            lines.append("  " + " ".join(bits))
+    else:
+        lines.append("  (none)")
+    lines.append(f"epics ({len(epics)}):")
+    if epics:
+        for e in epics:
+            lines.append("  " + _format_epic_text(e).rstrip())
+    else:
+        lines.append("  (none)")
+    lines.append(f"historical_sessions: {len(historical_sessions)}")
+    return "\n".join(lines) + "\n"
+
+
+def _working_directory(env: Mapping[str, str]) -> Path:
+    """Keep the shell's logical cwd when it identifies the actual directory."""
+    physical = Path.cwd()
+    logical = Path(env.get("PWD", ""))
+    if logical.is_absolute():
+        try:
+            if logical.samefile(physical):
+                return logical
+        except OSError:
+            pass
+    return physical
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+    env: Mapping[str, str] | None = None,
+    cwd: Path | None = None,
+) -> int:
+    """Execute the ``agrein`` CLI and return a POSIX exit status."""
+    in_stream = sys.stdin if stdin is None else stdin
+    out_stream = sys.stdout if stdout is None else stdout
+    err_stream = sys.stderr if stderr is None else stderr
+    env_map = os.environ if env is None else env
+
+    parser = build_parser()
+    try:
+        args = parser.parse_args(list(argv) if argv is not None else None)
+    except SystemExit as exc:
+        code = exc.code
+        return int(code) if isinstance(code, int) else 1
+
+    try:
+        start_dir = cwd if cwd is not None else _working_directory(env_map)
+        if args.command == "pre-plan":
+            raw_stdin = in_stream.read()
+            payload = parse_pre_plan_json(raw_stdin)
+            capture_hint = (
+                payload.get("capture_root") if isinstance(payload.get("capture_root"), str) else None
+            )
+            start_dir = choose_pre_plan_start_dir(capture_hint, cwd=start_dir)
+            config = load_config(
+                start_dir=start_dir,
+                config_path=args.config,
+                state_dir=args.state_dir,
+                env=env_map,
+            )
+            store = TopologyStore(config.roots)
+            result = evaluate_pre_plan(payload, config, store, env=env_map, now=args.now)
+            _write_json(out_stream, result)
+            return 0
+
+        config = load_config(
+            start_dir=start_dir,
+            config_path=args.config,
+            state_dir=args.state_dir,
+            env=env_map,
+        )
+        store = TopologyStore(config.roots)
+
+        if args.command == "paths":
+            data: dict[str, object] = {
+                "format": "agrein-paths-v1",
+                "capture_root": str(config.roots.capture_root),
+                "state_root": str(config.roots.state_root),
+                "database_path": str(config.roots.database_path),
+                "identity_path": str(config.roots.identity_path),
+                "config_path": str(config.config_path) if config.config_path is not None else None,
+                "project_identity": config.roots.project_identity or None,
+                "store_exists": config.roots.database_path.exists(),
+            }
+            if args.as_json:
+                _write_json(out_stream, data)
+            else:
+                out_stream.write(_format_paths_text(data))
+            return 0
+
+        if args.command == "config" and args.config_command == "show":
+            if args.as_json:
+                _write_json(out_stream, config.to_dict())
+            else:
+                out_stream.write(_format_config_text(config))
+            return 0
+
+        if args.command == "session":
+            if args.session_command == "register":
+                session = store.register_session(
+                    host=args.host,
+                    session_id=args.session_id,
+                    role=args.role,
+                    parent_session_id=args.parent_session_id,
+                    route_id=args.route_id,
+                    worker_name=args.worker_name,
+                    epic=args.epic,
+                    ticket=args.ticket,
+                    handoff=args.handoff,
+                    forbid_duplicate_ownership=config.policy.forbid_duplicate_ownership,
+                    now=args.now,
+                )
+                if args.as_json:
+                    _write_json(out_stream, session)
+                else:
+                    out_stream.write(_format_session_text(session))
+                return 0
+
+            if args.session_command == "show":
+                session = store.get_session(host=args.host, session_id=args.session_id)
+                if session is None:
+                    raise AgReinError(f"session not found: {args.host}:{args.session_id}")
+                if args.as_json:
+                    _write_json(out_stream, session)
+                else:
+                    out_stream.write(_format_session_text(session))
+                return 0
+
+            if args.session_command == "release":
+                session = store.release_session(
+                    host=args.host,
+                    session_id=args.session_id,
+                    status=args.status,
+                    now=args.now,
+                )
+                if args.as_json:
+                    _write_json(out_stream, session)
+                else:
+                    out_stream.write(_format_session_text(session))
+                return 0
+
+        if args.command == "epic":
+            if args.epic_command == "register":
+                host, sid = _epic_actor(args, env_map)
+                epic = store.register_epic(
+                    args.epic_ref,
+                    multi_ticket=not args.single_ticket,
+                    registered_by=args.registered_by,
+                    host=host,
+                    session_id=sid,
+                    now=args.now,
+                )
+                if args.as_json:
+                    _write_json(out_stream, epic)
+                else:
+                    out_stream.write(_format_epic_text(epic))
+                return 0
+
+            if args.epic_command == "list":
+                epics = store.list_epics()
+                if args.as_json:
+                    _write_json(out_stream, {"format": "agrein-epics-v1", "epics": epics})
+                else:
+                    if epics:
+                        for e in epics:
+                            out_stream.write(_format_epic_text(e))
+                    else:
+                        out_stream.write("(no registered epics)\n")
+                return 0
+
+        if args.command == "dispatch" and args.dispatch_command == "release":
+            result = store.release_dispatches(
+                dispatch_id=args.dispatch_id, decision_id=args.decision_id,
+                route_id=args.route_id, now=args.now,
+            )
+            if args.as_json:
+                _write_json(out_stream, result)
+            else:
+                out_stream.write(f"Released dispatches: {', '.join(map(str, result['released_dispatch_ids']))}\n")
+            return 0
+
+        if args.command == "status":
+            status = store.status()
+            if args.as_json:
+                _write_json(out_stream, status)
+            else:
+                out_stream.write(_format_status_text(status))
+            return 0
+
+        raise AgReinError(f"unhandled command: {args.command}")
+    except PrePlanError as exc:
+        err_stream.write(f"agrein pre-plan: {exc}\n")
+        return 1
+    except AgReinError as exc:
+        prefix = "agrein pre-plan" if getattr(args, "command", None) == "pre-plan" else "agrein"
+        err_stream.write(f"{prefix}: {exc}\n")
+        return 1

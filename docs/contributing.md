@@ -1,8 +1,9 @@
 # Contributing
 
-Keep all contributions self-contained to `xu-hao/agrein`. This is a native skill
-plugin repository: contributor Python dependencies support checks and docs only.
-Read the repository's [contributor instructions](https://github.com/xu-hao/agrein/blob/main/AGENTS.md)
+Keep all contributions self-contained to `xu-hao/agrein`. This repository ships
+both the stdlib-only `agrein` Python CLI package (`src/agrein/`, zero third-party
+runtime dependencies) and the shared six-skill, three-host native plugin
+(`skills/`). Read the repository's [contributor instructions](https://github.com/xu-hao/agrein/blob/main/AGENTS.md)
 and the six skills before changing tracked content.
 
 ## Track and isolate work
@@ -16,10 +17,10 @@ the ticket number:
 ```sh
 git fetch origin
 git worktree add /var/tmp/agrein-N-wt -b issue-N-short-description origin/main
-python3.12 -m venv /var/tmp/agrein-N-venv
+python3 -m venv /var/tmp/agrein-N-venv
 . /var/tmp/agrein-N-venv/bin/activate
 cd /var/tmp/agrein-N-wt
-python -m pip install 'pytest>=8' -r docs/requirements.txt
+python -m pip install -e '.[test,docs]'
 ```
 
 Keep logs and scratch state in `/var/tmp/agrein-N-scratch/`. For bugs, follow
@@ -43,11 +44,14 @@ PATH="/var/tmp/agrein-N-venv/bin:$PATH" agc run --no-overflow \
   --resource tmpfs=2147483648 --resource tmpfs_inodes=131072 -- ./scripts/check
 ```
 
-The gate runs `python -m pytest -q`, `python scripts/check-plugins.py`, and
-`python -m sphinx -W --keep-going -b html docs docs/_build/html`. Packaging tests
-exercise manifest structure, shared skill discovery, YAML frontmatter, relative
-reference links, and the validator's success/failure behavior. They do not claim
-that prose assertions prove an agent will obey a skill.
+The gate runs `python -m pytest -q`, `python -m build`, `python scripts/verify-wheel.py`,
+`python scripts/check-plugins.py`, and
+`python -m sphinx -W --keep-going -b html docs docs/_build/html`. Packaging and
+behavioral tests exercise the `agrein` CLI, worktree-shared SQLite topology store,
+`pre-plan` admission enforcement, wheel/sdist packaging in a clean stdlib-only venv,
+manifest structure, shared skill discovery, YAML frontmatter, relative reference links,
+and native validator orchestration. They do not claim that prose assertions prove an
+agent will obey a skill.
 
 Native validation checks Claude Code strictly, checks Antigravity's checkout for
 errors and exactly six skills, and checks an exact disposable Antigravity payload

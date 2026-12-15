@@ -1,8 +1,9 @@
 # Contributing to xu-hao/agrein
 
-- This repository is a pure six-skill, three-host plugin. Preserve shared `skills/`
-  discovery across Codex, Claude Code, and Antigravity; do not add a Python runtime
-  package or duplicate host-specific skill copies.
+- This repository ships both the stdlib-only `agrein` Python CLI/hooks package
+  (`src/agrein/`, console command `agrein`) and the shared six-skill, three-host plugin
+  (`skills/`). Preserve shared `skills/` discovery across Codex, Claude Code, and
+  Antigravity without duplicate host-specific skill copies.
 - Keep all skill files, docs, examples, issues, and PRs self-contained to `xu-hao/agrein`
   unless explicitly documenting optional companion tools. Verify observable packaging and
   failure behavior in `tests/test_plugin_package.py` and `scripts/check-plugins.py`, not
