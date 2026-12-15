@@ -78,7 +78,7 @@ only at a clean turn boundary.
 | `claude` (`bg`, default) | `claude --bg` + `claude attach <attach_id>` (maps to UUID via `claude agents --json`) | Starts `claude --bg` early | `/exit`, `Ctrl+D`, or `Ctrl+Z` (never call `claude stop <own-id>` synchronously) |
 | `claude` (`interactive`) | `claude --session-id <uuid>` / `claude --resume <uuid>` | Launches on attach | `/exit` or `Ctrl+D` |
 | `codex` | `codex [prompt]` / `codex resume <session_id> [prompt]` | `codex queue --thread <id> --message <prompt> --resume` when `--resume-session-id` is given | `/exit` or `Ctrl+D` |
-| `agy` | `agy -i <prompt>` / `agy -r <session_id>` | `ConversationService.CreateConversation` when `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are set | `/exit` or `Ctrl+D` |
+| `agy` | `agy -i=<prompt>` / `agy -r <session_id>` | `ConversationService.CreateConversation` when `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are set | `/exit` or `Ctrl+D` |
 
 When the attached native TUI exits, `agrein coord` re-reads `coordinator_baton`:
 

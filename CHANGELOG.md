@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Harden `ANTIGRAVITY_LS_ADDRESS` validation in `_validate_ls_address` so
+  unmatched IPv6 brackets fail closed with `AgReinError` instead of an uncaught
+  `ValueError`, and pass `agy` interactive prompts via `-i=<prompt>` so exact
+  `-h` / `--help` prompts cannot trigger `agy` help output (`#73`).
 - Add opt-in single-baton coordinator launcher (`agrein coord`), attach/switch
   loop (`agrein attach`), and atomic cross-host handoff CLI (`agrein handoff`
   with `--check`, `--to`, `--auto`, `--release`, `--pre-create`, and
