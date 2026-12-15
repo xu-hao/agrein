@@ -1,7 +1,7 @@
 """Layer 1 ``agrein pre-plan`` admission enforcement for ``agroute-pre-plan-v1``."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -47,6 +47,7 @@ class ParsedPrePlan:
     host_agent: str
     target_agent: str
     evaluated_at: str
+    timestamp: str
     profile: str | None
     replaces: str | None
     meta: dict[str, str]
@@ -162,8 +163,8 @@ def validate_pre_plan_payload(
         raise PrePlanError(str(exc)) from exc
 
     try:
-        supplied_time = parse_iso_utc(payload.get("evaluated_at"), field="evaluated_at")
-        evaluated_at = utc_now(now) if now is not None else supplied_time
+        evaluated_at = parse_iso_utc(payload.get("evaluated_at"), field="evaluated_at")
+        timestamp = utc_now(now) if now is not None else evaluated_at
     except AgReinError as exc:
         raise PrePlanError(str(exc)) from exc
 
@@ -208,9 +209,10 @@ def validate_pre_plan_payload(
         route = dict(entry)
         prefix = f"active_routes[{index}]"
         try:
-            for key in ("route_id", "decision_id"):
-                if key in route:
-                    route[key] = normalize_identifier(route[key], field=f"{prefix}.{key}")
+            if "route_id" in route:
+                route["route_id"] = normalize_identifier(route["route_id"], field=f"{prefix}.route_id")
+            if route.get("decision_id") is not None:
+                route["decision_id"] = normalize_identifier(route["decision_id"], field=f"{prefix}.decision_id")
             for key in ("host_agent", "target_agent"):
                 if key in route:
                     route[key] = normalize_host(route[key], field=f"{prefix}.{key}")
@@ -237,6 +239,7 @@ def validate_pre_plan_payload(
         host_agent=host_agent,
         target_agent=target_agent,
         evaluated_at=evaluated_at,
+        timestamp=timestamp,
         profile=profile,
         replaces=replaces,
         meta=meta,
@@ -250,19 +253,16 @@ def validate_pre_plan_payload(
 
 
 def choose_pre_plan_start_dir(capture_root_hint: str | None, cwd: Path | None = None) -> Path:
-    """Resolve the project starting directory for ``agrein pre-plan`` config/root discovery."""
-    current = (cwd if cwd is not None else Path.cwd()).resolve()
+    """Choose the project path for config and root discovery without resolving symlinks."""
+    current = cwd if cwd is not None else Path.cwd()
     if capture_root_hint:
         candidate = Path(capture_root_hint)
-        if candidate.is_dir():
-            resolved = candidate.resolve()
-            if (
-                resolved == current
-                or (resolved / ".git").exists()
-                or (resolved / "agrein.toml").is_file()
-                or not (current / ".git").exists()
-            ):
-                return resolved
+        if candidate.is_dir() and (
+            (candidate / ".git").exists()
+            or (candidate / "agrein.toml").is_file()
+            or not (current / ".git").exists()
+        ):
+            return candidate
     return current
 
 
@@ -424,7 +424,7 @@ def _extract_route_ownership(
 
 
 def _read_router_records(parsed: ParsedPrePlan) -> tuple[list[dict[str, object]], set[str]]:
-    """Read the companion event log without importing it or writing to its store."""
+    """Read the companion event log under the topology write transaction."""
     if parsed.router_state_root is None:
         return [], set()
     database = parsed.router_state_root / "routes.sqlite3"
@@ -435,7 +435,8 @@ def _read_router_records(parsed: ParsedPrePlan) -> tuple[list[dict[str, object]]
     if not database.is_file():
         return [], set()
     records: dict[str, dict[str, object]] = {}
-    terminal: set[str] = set()
+    closed: set[str] = set()
+    stale: set[str] = set()
     try:
         conn = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=30, isolation_level=None)
         try:
@@ -450,21 +451,24 @@ def _read_router_records(parsed: ParsedPrePlan) -> tuple[list[dict[str, object]]
                     if "meta" in record:
                         record["meta"] = _validate_meta(record["meta"], field="router.meta", repo_slug=parsed.repo_slug)
                     records[route_id] = record
-                elif fmt in ("agroute-route-close-v1", "agroute-route-stale-v1"):
-                    terminal.add(route_id)
+                elif fmt == "agroute-route-close-v1":
+                    closed.add(route_id)
+                elif fmt == "agroute-route-stale-v1":
+                    stale.add(route_id)
                 elif fmt == "agroute-route-attach-v1":
                     # The router revives a stale route on an explicit attachment.
-                    terminal.discard(route_id)
+                    stale.discard(route_id)
         finally:
             conn.close()
     except (sqlite3.Error, ValueError, UnicodeError, OSError) as exc:
         raise PrePlanError(f"router state: cannot read route events: {exc}") from exc
-    return list(records.values()), terminal
+    return list(records.values()), closed | stale
 
 
 def _route_matches_dispatch(entry: Mapping[str, object], dispatch: Mapping[str, object]) -> bool:
     """Correlate decisions with every topology key supplied by the router."""
-    if entry.get("decision_id") != dispatch["decision_id"]:
+    decision_id = entry.get("decision_id")
+    if decision_id is None or decision_id != dispatch["decision_id"]:
         return False
     for key in ("host_agent", "target_agent", "created_at"):
         if key in entry and entry[key] != dispatch[key]:
@@ -508,7 +512,9 @@ def _reconcile_dispatches(
     the router's event store is unavailable.
     """
     active_routes = [entry for entry in parsed.active_routes if _extract_route_ownership(entry)[0]]
-    active_route_ids = {str(entry["route_id"]) for entry in active_routes}
+    observed_routes = [*active_routes, *router_records]
+    # An open router record can be newer than the stdin snapshot.
+    observed_route_ids = {str(entry["route_id"]) for entry in observed_routes}
     session_routes = {row["route_id"] for row in snapshot.active_sessions() if row["route_id"]}
     dispatches = [dict(row) for row in snapshot.dispatches]
     bindings: dict[int, str] = {}
@@ -518,7 +524,7 @@ def _reconcile_dispatches(
             continue
         did = int(row["dispatch_id"])
         if row["status"] == "admitted" and row["route_id"] is None:
-            matches = {str(entry["route_id"]) for entry in [*active_routes, *router_records]
+            matches = {str(entry["route_id"]) for entry in observed_routes
                        if entry.get("route_id") and _route_matches_dispatch(entry, row)}
             if len(matches) > 1:
                 raise PrePlanError(f"ambiguous router records for decision {row['decision_id']}")
@@ -526,10 +532,14 @@ def _reconcile_dispatches(
                 row["route_id"] = next(iter(matches))
                 bindings[did] = str(row["route_id"])
         route_id = row["route_id"]
-        if route_id and (
-            route_id == parsed.replaces
-            or (row["status"] == "admitted" and route_id not in session_routes
-                and (route_id in terminal_route_ids or route_id not in active_route_ids))
+        if not route_id:
+            continue
+        missing_from_current_snapshot = (
+            route_id not in observed_route_ids and parsed.evaluated_at >= row["updated_at"]
+        )
+        if route_id == parsed.replaces or (
+            row["status"] == "admitted" and route_id not in session_routes
+            and (route_id in terminal_route_ids or missing_from_current_snapshot)
         ):
             row["status"] = "released"
             released.add(did)
@@ -576,10 +586,10 @@ def _reconcile_dispatches(
 
 def _commit_reconciliation(conn: sqlite3.Connection, bindings: dict[int, str], released: set[int], timestamp: str) -> None:
     for dispatch_id, route_id in bindings.items():
-        conn.execute("UPDATE planned_dispatches SET route_id = ?, updated_at = ? WHERE dispatch_id = ?",
+        conn.execute("UPDATE planned_dispatches SET route_id = ?, updated_at = MAX(updated_at, ?) WHERE dispatch_id = ?",
                      (route_id, timestamp, dispatch_id))
     for dispatch_id in released:
-        conn.execute("UPDATE planned_dispatches SET status = 'released', updated_at = ? WHERE dispatch_id = ?",
+        conn.execute("UPDATE planned_dispatches SET status = 'released', updated_at = MAX(updated_at, ?) WHERE dispatch_id = ?",
                      (timestamp, dispatch_id))
 
 
@@ -759,7 +769,7 @@ def _commit_admission(
     parsed: ParsedPrePlan,
     plan: EvaluationPlan,
 ) -> int:
-    timestamp = parsed.evaluated_at
+    timestamp = parsed.timestamp
 
     if plan.caller.auto_register and plan.caller.session_id is not None:
         existing = conn.execute(
@@ -843,20 +853,22 @@ def evaluate_pre_plan(
     """Validate, enforce topology rules, and atomically commit an admitted pre-plan dispatch."""
     env_map = os.environ if env is None else env
     parsed = validate_pre_plan_payload(payload, env=env_map, now=now, repo_slug=store.roots.repo_slug)
-    records, terminal = _read_router_records(parsed)
-    readonly_snapshot = store.snapshot()
-    preview, bindings, released = _reconcile_dispatches(parsed, readonly_snapshot, records, terminal)
-    try:
-        _check_rules(parsed, config, preview, env_map)
-    except PrePlanError:
-        if not bindings and not released:
-            raise
+    if not store.db_path.exists():
+        # A refused first plan with no claims to reconcile leaves the store uninitialized.
+        initial_snapshot = store.snapshot()
+        if not initial_snapshot.active_dispatches():
+            _check_rules(parsed, config, initial_snapshot, env_map)
 
     refusal: PrePlanError | None = None
     with store.write_transaction() as conn:
         authoritative_snapshot = read_snapshot_from_conn(conn, store.roots.repo_slug)
+        records, terminal = _read_router_records(parsed)
         snapshot, bindings, released = _reconcile_dispatches(parsed, authoritative_snapshot, records, terminal)
-        _commit_reconciliation(conn, bindings, released, parsed.evaluated_at)
+        _commit_reconciliation(conn, bindings, released, max(parsed.evaluated_at, parsed.timestamp))
+        if terminal:
+            parsed = replace(parsed, active_routes=[
+                entry for entry in parsed.active_routes if entry.get("route_id") not in terminal
+            ])
         try:
             plan = _check_rules(parsed, config, snapshot, env_map)
         except PrePlanError as exc:

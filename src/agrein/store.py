@@ -19,6 +19,7 @@ from .validation import (
     utc_now,
 )
 
+# Stored timestamps use normalized UTC strings, so SQL MAX keeps the later value.
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sessions (
     host TEXT NOT NULL CHECK (host IN ('codex', 'claude', 'agy')),
@@ -474,7 +475,8 @@ class TopologyStore:
         if match is not None:
             conn.execute(
                 """UPDATE planned_dispatches SET status = 'bound',
-                route_id = COALESCE(route_id, ?), worker_name = COALESCE(worker_name, ?), updated_at = ?
+                route_id = COALESCE(route_id, ?), worker_name = COALESCE(worker_name, ?),
+                updated_at = MAX(updated_at, ?)
                 WHERE dispatch_id = ?""",
                 (route_id, worker_name, timestamp, match["dispatch_id"]),
             )
@@ -526,7 +528,7 @@ class TopologyStore:
                 conn.execute(
                     """
                     UPDATE planned_dispatches
-                    SET status = 'released', updated_at = ?
+                    SET status = 'released', updated_at = MAX(updated_at, ?)
                     WHERE route_id = ? AND status IN ('admitted', 'bound')
                     """,
                     (timestamp, existing["route_id"]),
@@ -535,7 +537,7 @@ class TopologyStore:
                 conn.execute(
                     """
                     UPDATE planned_dispatches
-                    SET status = 'released', updated_at = ?
+                    SET status = 'released', updated_at = MAX(updated_at, ?)
                     WHERE worker_name = ? AND status IN ('admitted', 'bound')
                     """,
                     (timestamp, existing["worker_name"]),
@@ -555,7 +557,7 @@ class TopologyStore:
                     conn.execute(
                         """
                         UPDATE planned_dispatches
-                        SET status = 'released', updated_at = ?
+                        SET status = 'released', updated_at = MAX(updated_at, ?)
                         WHERE child_role = ? AND ticket = ? AND status = 'bound'
                         """,
                         (timestamp, role, existing["ticket"]),
@@ -573,7 +575,7 @@ class TopologyStore:
                     conn.execute(
                         """
                         UPDATE planned_dispatches
-                        SET status = 'released', updated_at = ?
+                        SET status = 'released', updated_at = MAX(updated_at, ?)
                         WHERE child_role = 'epic-coordinator' AND epic = ? AND status = 'bound'
                         """,
                         (timestamp, existing["epic"]),
@@ -662,8 +664,10 @@ class TopologyStore:
             rows = conn.execute(f"SELECT dispatch_id FROM planned_dispatches WHERE {field} = ?", (value,)).fetchall()
             if not rows:
                 raise AgReinError(f"dispatch not found: {value}")
-            conn.execute(f"UPDATE planned_dispatches SET status = 'released', updated_at = ? WHERE {field} = ?",
-                         (utc_now(now), value))
+            conn.execute(
+                f"UPDATE planned_dispatches SET status = 'released', updated_at = MAX(updated_at, ?) WHERE {field} = ?",
+                (utc_now(now), value),
+            )
             return {"format": "agrein-dispatch-release-v1", "released_dispatch_ids": [row[0] for row in rows]}
 
     def list_epics(self) -> list[dict[str, object]]:

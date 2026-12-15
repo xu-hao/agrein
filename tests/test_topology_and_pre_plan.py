@@ -1,7 +1,8 @@
 """Behavioral tests for agrein worktree state, config, SQLite store, CLI, and pre-plan."""
 
 import io
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 import fcntl
 import json
 import os
@@ -9,9 +10,11 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from threading import Event
 
 import pytest
 
+from agrein import pre_plan
 from agrein.cli import main as cli_main
 from agrein.config import load_config
 from agrein.store import TopologyStore
@@ -1370,6 +1373,39 @@ def test_isolation_refuses_ancestor_symlinks_and_generic_project_json(tmp_path: 
     assert not (unrelated / "store.json").exists()
 
 
+@pytest.mark.parametrize("command", [["paths"], ["epic", "register", "#42"]], ids=["paths", "register"])
+@pytest.mark.parametrize("location", ["git-dir", "project-ancestor", "logical-cwd"])
+def test_git_roots_refuse_symlinked_ancestors(tmp_path: Path, command: list[str], location: str) -> None:
+    repo = init_git_repo(tmp_path / "projects" / "repo")
+    metadata = repo / ".git"
+    cwd = repo
+    if location == "git-dir":
+        metadata = repo.parent / "real-git"
+        (repo / ".git").rename(metadata)
+        (repo / ".git").symlink_to("../real-git", target_is_directory=True)
+    else:
+        link = tmp_path / "projects-link"
+        link.symlink_to(repo.parent, target_is_directory=True)
+        cwd = link / repo.name
+
+    code, _, err = run_cli([*command, "--state-dir", str(cwd / ".git" / "agrein")], cwd=repo)
+    assert code == 1 and "refusing symlink" in err
+
+    if location == "logical-cwd":
+        proc = subprocess.run(
+            [sys.executable, "-m", "agrein", *command], cwd=cwd,
+            env={**subprocess_env(), "PWD": str(cwd)}, capture_output=True, text=True, timeout=10,
+        )
+        code, out, err = proc.returncode, proc.stdout, proc.stderr
+    else:
+        code, out, err = run_cli(command, cwd=cwd)
+    assert code == 1, out + err
+    assert "refusing symlink" in err
+    assert out == ""
+    assert not (metadata / "agrein").exists()
+    assert not (metadata / "agrein-project.json").exists()
+
+
 @pytest.mark.parametrize("filename,content", [
     ("store.json", '{"format":"unrelated","project":"' + "a" * 32 + '"}'),
     ("agrein-project.json", '{"format":"unrelated","id":"' + "a" * 32 + '"}'),
@@ -1486,6 +1522,118 @@ def write_router_events(root: Path, events: list[dict[str, object]]) -> Path:
     return database
 
 
+@pytest.mark.parametrize("router_database", [False, True], ids=["stdin", "router-db"])
+def test_older_hook_cannot_release_concurrent_route_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, router_database: bool,
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    meta = {"role": "leaf-worker", "ticket": "#43"}
+    first = make_pre_plan_payload(repo, meta=meta)
+    code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))
+    assert code == 0, err
+    route = route_for(first, "route-1")
+    router_root = Path(first["state_root"])
+    if router_database:
+        write_router_events(router_root, [])
+
+    older_time = "2026-12-15T08:00:01Z"
+    newer_time = "2026-12-15T08:00:02Z"
+    before_write = Event()
+    resume = Event()
+    write_transaction = TopologyStore.write_transaction
+
+    @contextmanager
+    def pause_first_writer(store: TopologyStore):
+        if not before_write.is_set():
+            before_write.set()
+            assert resume.wait(timeout=10), "older hook was never resumed"
+        with write_transaction(store) as conn:
+            yield conn
+
+    monkeypatch.setattr(TopologyStore, "write_transaction", pause_first_writer)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        older = executor.submit(
+            plan, repo, decision_id="older-hook", evaluated_at=older_time,
+            meta={"role": "leaf-worker", "ticket": "#44"}, active_routes=[],
+        )
+        try:
+            assert before_write.wait(timeout=10), "older hook never reached the write boundary"
+            assert status_rows(repo)["admitted_dispatches"][0]["route_id"] is None
+            if router_database:
+                write_router_events(router_root, [{**route, "format": "agroute-route-v1"}])
+            code, _, err = plan(repo, decision_id="newer-hook", evaluated_at=newer_time,
+                                meta=meta, active_routes=[route])
+            assert code == 1 and "already actively owned" in err
+            newer_binding, = status_rows(repo)["admitted_dispatches"]
+            assert (newer_binding["route_id"], newer_binding["updated_at"]) == ("route-1", newer_time)
+        finally:
+            resume.set()
+        code, _, err = older.result(timeout=10)
+    assert code == 0, err
+
+    rows = status_rows(repo)
+    claims = [row for row in rows["admitted_dispatches"] + rows["historical_dispatches"] if row["ticket"] == "#43"]
+    assert claims == [newer_binding]
+    duplicate = make_pre_plan_payload(repo, decision_id="duplicate", evaluated_at=older_time, meta=meta)
+    code, out, err = run_cli(
+        ["pre-plan", "--now", "2026-12-15T08:00:03Z"], cwd=repo, stdin_text=json.dumps(duplicate),
+    )
+    assert code == 1, out
+    assert "already actively owned" in err
+    assert "route-1" in err
+
+
+def test_router_snapshot_is_read_inside_topology_write_transaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    first = make_pre_plan_payload(repo, meta={"role": "leaf-worker", "ticket": "#43"})
+    code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))
+    assert code == 0, err
+    write_router_events(Path(first["state_root"]), [{**route_for(first, "route-1"), "format": "agroute-route-v1"}])
+    db_path = repo / ".git" / "agrein" / "topology.sqlite3"
+    read_router_records = pre_plan._read_router_records
+
+    def read_while_locked(parsed: pre_plan.ParsedPrePlan):
+        with closing(sqlite3.connect(db_path, timeout=0)) as other_writer:
+            with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+                other_writer.execute("BEGIN IMMEDIATE")
+        return read_router_records(parsed)
+
+    monkeypatch.setattr(pre_plan, "_read_router_records", read_while_locked)
+    code, _, err = plan(repo, decision_id="observe", meta={"role": "reviewer", "ticket": "#44"})
+    assert code == 0, err
+    bound, = [row for row in status_rows(repo)["admitted_dispatches"] if row["ticket"] == "#43"]
+    assert bound["route_id"] == "route-1"
+
+
+def test_router_lifecycle_overrides_stdin_and_keeps_dispatch_timestamp_monotonic(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    meta = {"role": "leaf-worker", "ticket": "#43"}
+    first = make_pre_plan_payload(repo, meta=meta)
+    code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))
+    assert code == 0, err
+    route = route_for(first, "route-1")
+    router_root = Path(first["state_root"])
+    write_router_events(router_root, [{**route, "format": "agroute-route-v1"}])
+    bound_at = "2026-12-15T08:00:02Z"
+    code, _, err = plan(repo, decision_id="observe", evaluated_at=bound_at, meta=meta, active_routes=[route])
+    assert code == 1 and "already actively owned" in err
+
+    code, out, err = plan(repo, decision_id="missing-route", evaluated_at="2026-12-15T08:00:03Z", meta=meta)
+    assert code == 1, out
+    assert "already actively owned" in err and "route-1" in err
+    bound, = status_rows(repo)["admitted_dispatches"]
+    assert bound["updated_at"] == bound_at
+
+    write_router_events(router_root, [{
+        "format": "agroute-route-close-v1", "route_id": "route-1", "close_status": "done",
+    }])
+    code, _, err = plan(repo, decision_id="after-close", evaluated_at="2026-12-15T08:00:01Z",
+                        meta=meta, active_routes=[route])
+    assert code == 0, err
+    released, = status_rows(repo)["historical_dispatches"]
+    assert (released["route_id"], released["updated_at"]) == ("route-1", bound_at)
+
+
 @pytest.mark.parametrize("terminal", ["agroute-route-close-v1", "agroute-route-stale-v1"])
 def test_closed_unseen_router_route_releases_exact_decision(tmp_path: Path, terminal: str) -> None:
     repo = init_git_repo(tmp_path / "repo")
@@ -1564,15 +1712,70 @@ def test_dispatch_release_selectors(tmp_path: Path, selector: str, value: str) -
     assert [d["decision_id"] for d in status_rows(repo)["admitted_dispatches"]] == ["bind"]
 
 
+@pytest.mark.parametrize("release", ["session", "dispatch"])
+def test_dispatch_updates_cannot_move_its_timestamp_backward(tmp_path: Path, release: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    admitted_at = "2026-12-15T08:00:02Z"
+    earlier = "2026-12-15T09:00:01+01:00"
+    code, _, err = plan(repo, evaluated_at=admitted_at, meta={"role": "leaf-worker", "ticket": "#43"})
+    assert code == 0, err
+    code, _, err = run_cli([
+        "session", "register", "--host", "codex", "--session-id", "worker",
+        "--role", "leaf-worker", "--ticket", "#43", "--route-id", "route-1", "--now", earlier,
+    ], cwd=repo)
+    assert code == 0, err
+    bound, = status_rows(repo)["admitted_dispatches"]
+    assert (bound["status"], bound["updated_at"]) == ("bound", admitted_at)
+
+    command = (
+        ["session", "release", "--host", "codex", "--session-id", "worker"]
+        if release == "session"
+        else ["dispatch", "release", "--route-id", "route-1"]
+    )
+    code, _, err = run_cli([*command, "--now", earlier], cwd=repo)
+    assert code == 0, err
+    released, = status_rows(repo)["historical_dispatches"]
+    assert released["updated_at"] == admitted_at
+
+
+@pytest.mark.parametrize("role, reference", [("leaf-worker", "ticket"), ("epic-coordinator", "epic")])
+@pytest.mark.parametrize("decision_fields", [{}, {"decision_id": None}], ids=["omitted", "null"])
+def test_switched_route_owns_its_target_without_correlating_a_decision(
+    tmp_path: Path, role: str, reference: str, decision_fields: dict[str, object],
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    meta = {"role": role, reference: "#43"}
+    code, _, err = plan(repo, decision_id="pending", meta=meta)
+    assert code == 0, err
+    route = {
+        "route_id": "continued-route", "route_status": "routed", "switched_from": "previous-route",
+        "meta": meta, **decision_fields,
+    }
+    code, _, err = plan(repo, decision_id="unrelated", meta={"role": role, reference: "#44"}, active_routes=[route])
+    assert code == 0, err
+    pending, = [row for row in status_rows(repo)["admitted_dispatches"] if row["decision_id"] == "pending"]
+    assert pending["route_id"] is None
+
+    code, out, err = plan(repo, decision_id="duplicate", meta=meta, active_routes=[route])
+    assert code == 1, out
+    assert f"{reference} #43 is already actively owned by {role} active route continued-route" in err
+    assert "--replaces continued-route" in err
+
+
 @pytest.mark.parametrize("field,value", [
     ("active_routes", None), ("active_routes", {}), ("active_routes", [None]),
+    ("active_routes", [{"route_id": "continued", "decision_id": ""}]),
+    ("active_routes", [{"route_id": "continued", "decision_id": 123}]),
+    ("active_routes", [{"route_id": "continued", "decision_id": True}]),
+    ("active_routes", [{"route_id": None, "decision_id": None}]),
     ("owner_session", {"host": "agy"}), ("owner_session", {"session_id": "s1"}),
     ("owner_session", {"host": "agy", "session_id": ""}),
     ("owner_session", {"host": "unknown", "session_id": "s1"}),
     ("owner_session", {"host": "agy", "session_id": "bad\nvalue"}),
     ("owner_session", []), ("evaluated_at", None), ("evaluated_at", "bad"),
     ("host_agent", "unknown"), ("target_agent", 7), ("target_agent", "unknown"),
-    ("decision_id", ""), ("meta", None), ("meta", []), ("meta", {"role": 7}),
+    ("decision_id", ""), ("decision_id", None), ("decision_id", 123), ("decision_id", True),
+    ("meta", None), ("meta", []), ("meta", {"role": 7}),
     ("profile", 7), ("replaces", 7),
 ])
 def test_pre_plan_strict_payload_types(tmp_path: Path, field: str, value: object) -> None:

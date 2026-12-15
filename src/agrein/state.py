@@ -66,24 +66,25 @@ def git_path(root: Path, option: str) -> Path | None:
     output = result.stdout.strip()
     if not output:
         return None
-    return (root / output).resolve()
+    return _check_non_symlink_path(root / output)
 
 
 def find_project_roots(start_dir: Path | str | None = None) -> tuple[Path, Path | None]:
     """Return ``(capture_root, git_common_dir)`` for *start_dir* (default cwd)."""
-    base = Path(start_dir).resolve() if start_dir is not None else Path.cwd().resolve()
+    base = _check_non_symlink_path(Path(start_dir) if start_dir is not None else Path.cwd())
     common = git_path(base, "--git-common-dir")
     if common is not None:
         toplevel = git_path(base, "--show-toplevel")
         capture_root = toplevel if toplevel is not None else base
+        refuse_symlink(capture_root / ".git", label="state")
         return capture_root, common
     return base, None
 
 
 def _check_non_symlink_path(raw_path: Path, *, label: str = "state") -> Path:
     """Reject symlinks in every component before resolving a path."""
-    abs_path = Path(os.path.abspath(raw_path))
-    for component in (abs_path, *abs_path.parents):
+    abs_path = raw_path if raw_path.is_absolute() else Path.cwd() / raw_path
+    for component in (*reversed(abs_path.parents), abs_path):
         refuse_symlink(component, label=label)
     return abs_path.resolve()
 
@@ -232,12 +233,12 @@ def resolve_roots(
 ) -> StateRoots:
     """Resolve and validate ``StateRoots`` without creating files on disk."""
     env_map = os.environ if env is None else env
+    capture_root, common = find_project_roots(start_dir)
     base_cwd = (
         caller_cwd.resolve()
         if caller_cwd is not None
         else (Path(start_dir).resolve() if start_dir is not None else Path.cwd().resolve())
     )
-    capture_root, common = find_project_roots(start_dir)
     if common is not None:
         identity_path = common / "agrein-project.json"
         default_store = common / "agrein"

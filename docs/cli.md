@@ -16,8 +16,9 @@ Override the state root with `--state-dir PATH`, `AGREIN_STATE_DIR`, or `state_d
 `agrein.toml` (precedence: CLI flag > environment variable > `agrein.toml` > default).
 Symlinks, unrelated non-empty directories, unclaimed databases, and stores belonging to
 another project are rejected fail-closed.
-This includes symlinked ancestor directories and unrelated generic `project.json`
-files. First use and store claiming serialize on `store.lock` before the project
+This includes symlinked Git metadata and ancestors of the Git-derived roots or
+state directory, as well as unrelated generic `project.json` files. First use and
+store claiming serialize on `store.lock` before the project
 identity lock, so concurrent initialization waits and foreign projects cannot share
 an override. Read-only inspection does not create a missing store.
 
@@ -109,15 +110,22 @@ exact replacement command):
 On admission, `agrein pre-plan` records the dispatch atomically in `planned_dispatches`
 inside `BEGIN IMMEDIATE`, emits `agrein-pre-plan-result-v1` JSON on `stdout`, and exits `0`.
 The v1 payload requires an `active_routes` list (including valid `[]`), an ISO timestamp,
-valid host and decision identifiers, and a string-to-string `meta` object. An
+valid host identifiers, a non-empty top-level `decision_id`, and a string-to-string
+`meta` object. A switched route can omit its `decision_id` or set it to `null` while
+holding ticket or epic ownership through its route ID and metadata. An
 `owner_session` object must contain both a valid `host` and a non-empty printable
 `session_id`; use `null` when no session is available. Prompt text never supplies roles.
 
 New claims begin without a route ID. Subsequent hooks bind them by `decision_id` and
 matching caller/target topology in `active_routes` or the router's read-only
-`<payload.state_root>/routes.sqlite3` event log. Admitted route claims release when the
-route disappears and no active session owns it. Close/stale events also resolve routes
-that closed before any hook observed them. Reconciliation persists even when a new
+`<payload.state_root>/routes.sqlite3` event log, which the hook reads inside the
+topology write transaction. An open route in the log keeps its claim when omitted from
+`active_routes`. Close and stale events release admitted claims without an active
+session on the route, including routes that closed before any hook observed them.
+Without a router record for the route, absence from `active_routes` can release
+such a claim only when the payload's `evaluated_at` is at least as recent as the
+dispatch's `updated_at`. Dispatch update timestamps advance monotonically.
+Reconciliation persists even when a new
 admission is refused. Unevidenced unbound claims remain active until explicit release,
 preserving ownership during concurrent hooks. A replacement affects its exact route
 or decision; sparse snapshots can supersede at most one unambiguous unbound claim

@@ -327,6 +327,19 @@ def _format_status_text(status: Mapping[str, object]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _working_directory(env: Mapping[str, str]) -> Path:
+    """Keep the shell's logical cwd when it identifies the actual directory."""
+    physical = Path.cwd()
+    logical = Path(env.get("PWD", ""))
+    if logical.is_absolute():
+        try:
+            if logical.samefile(physical):
+                return logical
+        except OSError:
+            pass
+    return physical
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -350,13 +363,14 @@ def main(
         return int(code) if isinstance(code, int) else 1
 
     try:
+        start_dir = cwd if cwd is not None else _working_directory(env_map)
         if args.command == "pre-plan":
             raw_stdin = in_stream.read()
             payload = parse_pre_plan_json(raw_stdin)
             capture_hint = (
                 payload.get("capture_root") if isinstance(payload.get("capture_root"), str) else None
             )
-            start_dir = choose_pre_plan_start_dir(capture_hint, cwd=cwd)
+            start_dir = choose_pre_plan_start_dir(capture_hint, cwd=start_dir)
             config = load_config(
                 start_dir=start_dir,
                 config_path=args.config,
@@ -368,7 +382,6 @@ def main(
             _write_json(out_stream, result)
             return 0
 
-        start_dir = cwd if cwd is not None else Path.cwd()
         config = load_config(
             start_dir=start_dir,
             config_path=args.config,
