@@ -75,10 +75,12 @@ All commands accept `--config PATH`, `--state-dir PATH`, `--now ISO_UTC`, and `-
 - `agrein pre-plan` — enforce Layer 1 `agroute-pre-plan-v1` admission rules from `stdin`.
 - `agrein hook <event> [--host {agy,claude,codex}]` — process Layer 2 host lifecycle
   hooks (`session-start`, `pre-tool`, `post-tool`, `pre-invocation`, `stop`,
-  `session-end`) reading host JSON from `stdin` (inferring `--host` from payload keys
-  when omitted: Antigravity keys -> `agy`, `thread_id`/`threadId` or `tool_name` in
-  `spawn_agent`/`close_agent` -> `codex`, otherwise `claude`) and failing open (`{}` on
-  stdout, exit `0`) on malformed or non-policy I/O errors.
+  `session-end`) reading host JSON from `stdin` (inferring `--host` when omitted:
+  Antigravity keys -> `agy`; Codex signals such as `turn_id`/`workspace_roots`/`thread_id`,
+  `spawn_agent`/`close_agent`, `/.codex/` or `null` `transcript_path`, OpenAI `model`,
+  Codex session/plugin env, or an existing `codex` session row -> `codex`; otherwise
+  `claude`) and failing open (`{}` on stdout, exit `0`) on malformed or non-policy I/O
+  errors.
 
 ## Layer 1 `agrein pre-plan` admission
 
@@ -165,7 +167,8 @@ fail-open, and exit `0` with `{}` on empty/malformed stdin or unexpected non-pol
 errors so broken payloads never block interactive sessions:
 
 - `session-start` — looks up `(host, session_id)` (`conversationId` on Antigravity,
-  `session_id`/`sessionId` on Claude Code, `thread_id`/`threadId` on Codex), binds child
+  `session_id`/`sessionId` on Claude Code and Codex, plus `thread_id`/`threadId`
+  fallback), binds child
   sessions from `AGREIN_*` env variables or Antigravity runtime metadata matching
   `planned_dispatches`, or registers top-level project sessions as
   `workstream-coordinator` (without initializing `.agrein` in unrelated non-project
@@ -180,18 +183,22 @@ errors so broken payloads never block interactive sessions:
 - `pre-tool` — enforces hard delegation and routing boundaries (exit `0` with host-exact
   denial JSON: `{"decision": "deny", "reason": "..."}` on Antigravity;
   `hookSpecificOutput.permissionDecision = "deny"` on Claude Code and Codex):
-  1. **Non-delegation for `leaf-worker` and `reviewer`:** denies native spawns (`swarm`
-     `action="add"`, `invoke_subagent`, `Agent`, `spawn_agent`) and CLI worker/planning
-     commands (`agr plan`, `agr exec`, `codex exec`, `claude -p`, `agy -p`), including
-     `"$(...)"` substitutions, shell compound keywords, and `sh`/`bash` `-c` flag
-     variants, while ignoring heredoc bodies and allowing inspection/validation commands
-     (`agy plugin validate`, `claude plugin validate`, `agr list`, `agr show`, `pytest`,
-     `git`, and non-spawn `swarm` actions).
+  1. **Non-delegation for `leaf-worker` and `reviewer`:** resolves active subagent
+     callers from top-level `agent_id`/`agentId` (pre-binding foreground synchronous
+     subagents against the parent session's admitted dispatch when needed, and never
+     defaulting unregistered subagents to `workstream-coordinator`) and denies native
+     spawns (`swarm` `action="add"`, `invoke_subagent`, `Agent`, `spawn_agent`) and CLI
+     worker/planning commands (`agr plan`, `agr exec`, `codex exec`, `claude -p`,
+     `agy -p`), including `"$(...)"` substitutions, `(( ... << ... ))` arithmetic scripts,
+     shell compound keywords, and `sh`/`bash` `-c` flag variants, while ignoring heredoc
+     bodies and allowing inspection/validation commands (`agy plugin validate`,
+     `claude plugin validate`, `agr list`, `agr show`, `pytest`, `git`, and non-spawn
+     `swarm` actions).
   2. **Optional `[policy] require_routed_spawns = true`:** when enabled for
      coordinators, allows `agr plan`, coordinator stateless baselines
      (`agy --disable-slash-commands -p` or `AGREIN_STATELESS_BASELINE=1`), `agr exec` for
      admitted dispatches (reconciling `routes.sqlite3` when needed), and native spawns
-     linked by an unadmitted (`admitted`) dispatch via `agroute-route: route-<12hex>` /
+     linked by an unbound (`admitted`) dispatch via `agroute-route: route-<12hex>` /
      swarm `name` or a unique unlinked admitted dispatch (already-`bound` route tokens
      cannot authorize a second spawn); unrouted native or raw CLI worker spawns are denied
      with `agr candidates` -> `howhard` -> `agr plan --meta role=...` guidance.

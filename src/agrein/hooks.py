@@ -43,8 +43,23 @@ _AGY_HOST_KEYS: tuple[str, ...] = (
     "executionNum",
     "terminationReason",
 )
-_CODEX_HOST_KEYS: tuple[str, ...] = ("thread_id", "threadId")
+_CODEX_HOST_KEYS: tuple[str, ...] = (
+    "thread_id",
+    "threadId",
+    "turn_id",
+    "turnId",
+    "workspace_roots",
+)
 _CODEX_TOOL_NAMES: frozenset[str] = frozenset({"spawn_agent", "close_agent"})
+_CLAUDE_TOOL_NAMES: frozenset[str] = frozenset({"Agent", "TaskStop"})
+_CODEX_MODEL_PREFIXES: tuple[str, ...] = ("gpt-", "o1", "o3", "o4", "codex")
+_CLAUDE_ENV_MARKERS: tuple[str, ...] = (
+    "CLAUDE_PROJECT_DIR",
+    "CLAUDE_ENV_FILE",
+    "CLAUDE_PLUGIN_ROOT",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+)
 _SESSION_ID_KEYS: tuple[str, ...] = (
     "conversationId",
     "session_id",
@@ -52,6 +67,7 @@ _SESSION_ID_KEYS: tuple[str, ...] = (
     "thread_id",
     "threadId",
 )
+_AGENT_ID_KEYS: tuple[str, ...] = ("agent_id", "agentId")
 _SAFE_ENV_SESSION_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,256}$")
 _ROUTE_ID_EXACT_RE = re.compile(r"^route-[0-9a-f]{12}$")
 _ROUTE_ID_ANY_RE = re.compile(r"(?<![0-9a-z])(route-[0-9a-f]{12})(?![0-9a-f])")
@@ -59,7 +75,7 @@ _ROUTE_TOKEN_RE = re.compile(r"agroute-route:\s*(route-[0-9a-f]{12})\b")
 _CONVERSATION_ID_RE = re.compile(r'"conversation_?[iI]d"\s*:\s*"([^"\\]+)"')
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$")
 
-_SHELL_SEPARATORS = frozenset({";", ";;", "&", "&&", "|", "||", "(", ")"})
+_SHELL_PUNCT_CHARS = frozenset(";&|()")
 _SHELL_PREFIX_CMDS = frozenset({"command", "exec", "builtin", "nohup", "time"})
 _SHELL_COMPOUND_KEYWORDS = frozenset(
     {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!"}
@@ -158,17 +174,84 @@ class ShellAction:
     description: str = ""
 
 
-def infer_host(host: str | None, payload: Mapping[str, object]) -> str:
-    """Resolve explicit ``--host`` or infer the host client from hook payload keys."""
+def _path_has_dot_dir(raw_path: str, dirname: str) -> bool:
+    norm = raw_path.replace("\\", "/")
+    return f"/{dirname}/" in norm or norm.endswith(f"/{dirname}") or norm.startswith(f"{dirname}/")
+
+
+def infer_host(
+    host: str | None,
+    payload: Mapping[str, object],
+    *,
+    env: Mapping[str, str] | None = None,
+    store: TopologyStore | None = None,
+) -> str:
+    """Resolve explicit ``--host`` or infer the host client from payload, store, and env signals."""
     if host is not None:
         return normalize_host(host)
     if any(key in payload for key in _AGY_HOST_KEYS):
         return "agy"
     if any(key in payload for key in _CODEX_HOST_KEYS):
         return "codex"
-    tool_name = payload.get("tool_name")
-    if isinstance(tool_name, str) and tool_name.strip() in _CODEX_TOOL_NAMES:
+    raw_tool = payload.get("tool_name")
+    tool_name = raw_tool.strip() if isinstance(raw_tool, str) else ""
+    if tool_name in _CODEX_TOOL_NAMES:
         return "codex"
+    if tool_name in _CLAUDE_TOOL_NAMES:
+        return "claude"
+
+    has_transcript_key = "transcript_path" in payload
+    raw_transcript = payload.get("transcript_path")
+    if isinstance(raw_transcript, str) and raw_transcript.strip():
+        if _path_has_dot_dir(raw_transcript.strip(), ".codex"):
+            return "codex"
+        if _path_has_dot_dir(raw_transcript.strip(), ".claude"):
+            return "claude"
+
+    raw_model = payload.get("model")
+    model_lower = raw_model.strip().lower() if isinstance(raw_model, str) else ""
+    if model_lower.startswith("claude"):
+        return "claude"
+    if model_lower.startswith(_CODEX_MODEL_PREFIXES):
+        return "codex"
+    if has_transcript_key and raw_transcript is None:
+        return "codex"
+
+    if store is not None and store.db_path.is_file():
+        for cand_id in (extract_caller_agent_id(payload), extract_session_id(payload)):
+            if cand_id is None:
+                continue
+            try:
+                has_codex = store.get_session(host="codex", session_id=cand_id) is not None
+                has_claude = store.get_session(host="claude", session_id=cand_id) is not None
+            except AgReinError:
+                break
+            if has_codex and not has_claude:
+                return "codex"
+            if has_claude and not has_codex:
+                return "claude"
+
+    if env is not None:
+        raw_env_host = (env.get("AGREIN_HOST") or "").strip()
+        if raw_env_host:
+            try:
+                return normalize_host(raw_env_host)
+            except AgReinError:
+                pass
+        sid = extract_session_id(payload)
+        codex_tid = (env.get("CODEX_THREAD_ID") or "").strip()
+        codex_sid = (env.get("CODEX_SESSION_ID") or "").strip()
+        if sid is not None and sid in (codex_tid, codex_sid):
+            return "codex"
+        has_claude_env = any(bool((env.get(k) or "").strip()) for k in _CLAUDE_ENV_MARKERS)
+        if not has_claude_env and (
+            bool(codex_tid)
+            or bool(codex_sid)
+            or bool((env.get("PLUGIN_ROOT") or "").strip())
+            or bool((env.get("PLUGIN_DATA") or "").strip())
+        ):
+            return "codex"
+
     return "claude"
 
 
@@ -184,6 +267,27 @@ def extract_session_id(payload: Mapping[str, object]) -> str | None:
     return None
 
 
+def extract_caller_agent_id(payload: Mapping[str, object]) -> str | None:
+    """Extract and validate a top-level calling subagent identifier from *payload*."""
+    for key in _AGENT_ID_KEYS:
+        raw = payload.get(key)
+        if isinstance(raw, str) and raw.strip():
+            try:
+                return normalize_identifier(raw, field=key, max_len=256)
+            except AgReinError:
+                continue
+    return None
+
+
+def _extract_tool_actor(payload: Mapping[str, object]) -> tuple[str | None, str | None, bool]:
+    """Return ``(active_sid, parent_sid, is_subagent)`` for ``PreToolUse`` / ``PostToolUse``."""
+    base_sid = extract_session_id(payload)
+    caller_agent_id = extract_caller_agent_id(payload)
+    if caller_agent_id is not None and caller_agent_id != base_sid:
+        return caller_agent_id, base_sid, True
+    return base_sid, None, False
+
+
 def choose_hook_start_dir(
     payload: Mapping[str, object],
     *,
@@ -197,11 +301,12 @@ def choose_hook_start_dir(
         raw_cwd = payload.get("cwd")
         if isinstance(raw_cwd, str) and raw_cwd.strip():
             candidates.append(raw_cwd.strip())
-        ws = payload.get("workspacePaths")
-        if isinstance(ws, list):
-            for entry in ws:
-                if isinstance(entry, str) and entry.strip():
-                    candidates.append(entry.strip())
+        for ws_key in ("workspacePaths", "workspace_roots"):
+            ws = payload.get(ws_key)
+            if isinstance(ws, list):
+                for entry in ws:
+                    if isinstance(entry, str) and entry.strip():
+                        candidates.append(entry.strip())
         for raw in candidates:
             path = Path(raw)
             candidate = path if path.is_absolute() else (cwd / path)
@@ -601,6 +706,7 @@ def _scan_shell_span(
     start: int,
     *,
     stop_on_rparen: bool,
+    _init_arith: bool = False,
     _depth: int = 0,
 ) -> tuple[str, list[str], int] | None:
     if _depth > _MAX_SUBST_DEPTH:
@@ -608,7 +714,9 @@ def _scan_shell_span(
     out: list[str] = []
     subcommands: list[str] = []
     pending_heredocs: list[tuple[str, bool]] = []
-    paren_depth = 1
+    paren_depth = 2 if _init_arith else 1
+    arith_parens = 2 if _init_arith else 0
+    span_start = start - 2 if _init_arith else start
     in_single = False
     in_double = False
     in_comment = False
@@ -657,7 +765,14 @@ def _scan_shell_span(
                     i = bt[1]
                     continue
             elif command_str[i : i + 2] == "$(":
-                sub = _scan_shell_span(command_str, i + 2, stop_on_rparen=True, _depth=_depth + 1)
+                is_arith = command_str[i : i + 3] == "$(("
+                sub = _scan_shell_span(
+                    command_str,
+                    i + (3 if is_arith else 2),
+                    stop_on_rparen=True,
+                    _init_arith=is_arith,
+                    _depth=_depth + 1,
+                )
                 if sub is not None:
                     if not stop_on_rparen:
                         subcommands.append(sub[0])
@@ -692,7 +807,14 @@ def _scan_shell_span(
                     out.append(ch)
                 i += 1
         elif command_str[i : i + 2] == "$(":
-            sub = _scan_shell_span(command_str, i + 2, stop_on_rparen=True, _depth=_depth + 1)
+            is_arith = command_str[i : i + 3] == "$(("
+            sub = _scan_shell_span(
+                command_str,
+                i + (3 if is_arith else 2),
+                stop_on_rparen=True,
+                _init_arith=is_arith,
+                _depth=_depth + 1,
+            )
             if sub is not None:
                 if not stop_on_rparen:
                     subcommands.append(sub[0])
@@ -702,7 +824,7 @@ def _scan_shell_span(
                 if not stop_on_rparen:
                     out.append(ch)
                 i += 1
-        elif command_str[i : i + 2] == "<<" and (i + 2 >= n or command_str[i + 2] != "<"):
+        elif arith_parens < 2 and command_str[i : i + 2] == "<<" and (i + 2 >= n or command_str[i + 2] != "<"):
             parsed = _parse_heredoc_delim(command_str, i)
             if parsed is not None:
                 delim, strip_tabs, next_pos = parsed
@@ -723,13 +845,33 @@ def _scan_shell_span(
             i += 1
             if pending_heredocs:
                 i = _consume_heredocs(command_str, i, pending_heredocs)
-        elif stop_on_rparen and ch == "(":
-            paren_depth += 1
+        elif arith_parens == 0 and command_str[i : i + 2] == "((":
+            arith_parens = 2
+            if stop_on_rparen:
+                paren_depth += 2
+            else:
+                out.append("((")
+            i += 2
+        elif ch == "(":
+            if arith_parens > 0:
+                arith_parens += 1
+            if stop_on_rparen:
+                paren_depth += 1
+            else:
+                out.append("(")
             i += 1
-        elif stop_on_rparen and ch == ")":
-            paren_depth -= 1
-            if paren_depth == 0:
-                return command_str[start:i], [], i + 1
+        elif ch == ")":
+            if arith_parens > 0:
+                arith_parens -= 1
+                if arith_parens == 1 and (i + 1 >= n or command_str[i + 1] != ")"):
+                    arith_parens = 0
+            if stop_on_rparen:
+                paren_depth -= 1
+                if paren_depth == 0:
+                    ret = command_str[span_start : i + 1] if _init_arith else command_str[start:i]
+                    return ret, [], i + 1
+            else:
+                out.append(")")
             i += 1
         else:
             if not stop_on_rparen:
@@ -757,7 +899,7 @@ def _tokenize_shell_segments(script: str) -> list[list[str]]:
     segments: list[list[str]] = []
     current: list[str] = []
     for tok in tokens:
-        if tok in _SHELL_SEPARATORS:
+        if tok and all(ch in _SHELL_PUNCT_CHARS for ch in tok):
             if current:
                 segments.append(current)
                 current = []
@@ -1375,6 +1517,75 @@ def _match_exec_route(dispatches: list[dict[str, object]], route_arg: str | None
     return None
 
 
+def _candidate_dispatches_for_subagent(
+    snap: TopologySnapshot,
+    *,
+    host: str,
+    parent_sid: str | None,
+) -> list[dict[str, object]]:
+    admitted = [
+        d for d in snap.dispatches if d["status"] == "admitted" and d["target_agent"] == host
+    ]
+    if not admitted:
+        return []
+    if parent_sid is not None:
+        exact_parent = [d for d in admitted if d["owner_session_id"] == parent_sid]
+        if exact_parent:
+            return exact_parent
+        child_coords = {
+            str(s["session_id"])
+            for s in snap.active_sessions()
+            if s["host"] == host
+            and s["parent_session_id"] == parent_sid
+            and s["role"] not in ("leaf-worker", "reviewer")
+        }
+        if child_coords:
+            via_child_coord = [d for d in admitted if d["owner_session_id"] in child_coords]
+            if via_child_coord:
+                return via_child_coord
+    return [d for d in admitted if d["host_agent"] == host and d["owner_session_id"] is None]
+
+
+def _resolve_subagent_session(
+    config: Config,
+    store: TopologyStore,
+    *,
+    host: str,
+    subagent_sid: str,
+    parent_sid: str | None,
+    env: Mapping[str, str],
+    now: str | None,
+) -> tuple[dict[str, object] | None, list[dict[str, object]], TopologySnapshot | None]:
+    """Look up or pre-bind an active subagent session against its parent's admitted dispatches."""
+    if not store.db_path.exists():
+        return None, [], None
+    existing = store.get_session(host=host, session_id=subagent_sid)
+    if existing is not None:
+        return existing, [], None
+    router_root = _resolve_router_state_root(config, env)
+    snap = reconcile_dispatches_with_router(store, router_root, now=now)
+    candidates = _candidate_dispatches_for_subagent(snap, host=host, parent_sid=parent_sid)
+    if len(candidates) == 1:
+        dispatch = candidates[0]
+        eff_parent = str(dispatch["owner_session_id"]) if dispatch["owner_session_id"] else parent_sid
+        if dispatch["owner_session_id"] is None and eff_parent is not None:
+            store.bind_dispatch(int(dispatch["dispatch_id"]), owner_session_id=eff_parent, now=now)
+        try:
+            registered = _register_child_from_dispatch(
+                store,
+                config,
+                target_host=host,
+                child_session_id=subagent_sid,
+                dispatch=dispatch,
+                parent_session_id=eff_parent,
+                now=now,
+            )
+            return registered, candidates, None
+        except AgReinError:
+            return None, candidates, snap
+    return None, candidates, snap
+
+
 def _handle_pre_tool(
     config: Config,
     store: TopologyStore,
@@ -1392,14 +1603,51 @@ def _handle_pre_tool(
         if isinstance(raw_cmd, str) and raw_cmd.strip():
             shell_actions = parse_shell_actions(raw_cmd, env=env)
 
+    sid, parent_sid, is_subagent = _extract_tool_actor(payload)
+    snap: TopologySnapshot | None = None
+    session: dict[str, object] | None = None
+    sub_candidates: list[dict[str, object]] = []
+    if is_subagent and sid is not None:
+        session, sub_candidates, snap = _resolve_subagent_session(
+            config,
+            store,
+            host=host,
+            subagent_sid=sid,
+            parent_sid=parent_sid,
+            env=env,
+            now=now,
+        )
+
     if native_target is None and not shell_actions:
         return {}
 
-    sid = extract_session_id(payload)
-    session = store.get_session(host=host, session_id=sid) if (sid and store.db_path.exists()) else None
+    if not is_subagent:
+        session = store.get_session(host=host, session_id=sid) if (sid and store.db_path.exists()) else None
+
     if session is not None:
         caller_role = str(session["role"])
         caller_ticket = str(session["ticket"]) if session["ticket"] else None
+    elif is_subagent:
+        raw_role = env.get("AGREIN_ROLE")
+        raw_env_sid = (env.get("AGREIN_SESSION_ID") or "").strip()
+        env_sub_role: str | None = None
+        if raw_role and raw_role.strip() and (not raw_env_sid or raw_env_sid == sid):
+            cand_role = normalize_role(raw_role, field="AGREIN_ROLE")
+            if cand_role != "workstream-coordinator":
+                env_sub_role = cand_role
+        if env_sub_role is not None:
+            caller_role = env_sub_role
+        elif sub_candidates and all(d["child_role"] == "reviewer" for d in sub_candidates):
+            caller_role = "reviewer"
+        else:
+            caller_role = "leaf-worker"
+        raw_ticket = env.get("AGREIN_TICKET")
+        if env_sub_role is not None and raw_ticket and raw_ticket.strip():
+            caller_ticket = normalize_ref(raw_ticket, field="AGREIN_TICKET", repo_slug=store.roots.repo_slug)
+        elif len(sub_candidates) == 1 and sub_candidates[0]["ticket"]:
+            caller_ticket = str(sub_candidates[0]["ticket"])
+        else:
+            caller_ticket = None
     else:
         raw_role = env.get("AGREIN_ROLE")
         caller_role = normalize_role(raw_role, field="AGREIN_ROLE") if raw_role and raw_role.strip() else "workstream-coordinator"
@@ -1427,7 +1675,6 @@ def _handle_pre_tool(
         return {}
 
     router_root = _resolve_router_state_root(config, env)
-    snap: TopologySnapshot | None = None
 
     def get_snapshot() -> TopologySnapshot:
         nonlocal snap
@@ -1557,7 +1804,17 @@ def _handle_post_tool(
     if has_error or not store.db_path.exists():
         return {}
 
-    sid = extract_session_id(payload)
+    sid, parent_sid, is_subagent = _extract_tool_actor(payload)
+    if is_subagent and sid is not None:
+        _resolve_subagent_session(
+            config,
+            store,
+            host=host,
+            subagent_sid=sid,
+            parent_sid=parent_sid,
+            env=env,
+            now=now,
+        )
     raw_result = payload.get("toolResult") if payload.get("toolResult") is not None else payload.get("tool_response")
     result_dicts = _extract_json_dicts(raw_result)
     result_dict = result_dicts[0] if result_dicts else {}
@@ -1699,9 +1956,74 @@ def _handle_post_tool(
         route_id=token_rid,
         parent_sid=sid,
     )
+
+    if tool_name == "Agent":
+        agent_id = _first_nonempty_str(result_dict, ("agentId", "agent_id"))
+        if agent_id is not None and agent_id != sid:
+            if dispatch is not None:
+                eff_route = str(dispatch["route_id"]) if dispatch["route_id"] else token_rid
+                if dispatch["owner_session_id"] is None and sid is not None:
+                    store.bind_dispatch(int(dispatch["dispatch_id"]), owner_session_id=sid, now=now)
+                _register_child_from_dispatch(
+                    store,
+                    config,
+                    target_host="claude",
+                    child_session_id=agent_id,
+                    dispatch=dispatch,
+                    parent_session_id=sid,
+                    route_id=eff_route,
+                    now=now,
+                )
+                if result_dict.get("status") == "completed":
+                    store.release_session(host="claude", session_id=agent_id, status="completed", now=now)
+            elif result_dict.get("status") == "completed":
+                existing_child = snap.session("claude", agent_id)
+                if existing_child is not None and existing_child["status"] == "active":
+                    store.release_session(host="claude", session_id=agent_id, status="completed", now=now)
+        return {}
+
+    if tool_name == "spawn_agent":
+        child_id = _first_nonempty_str(result_dict, ("agent_id", "agentId", "id", "task_name"))
+        if child_id is not None and child_id != sid:
+            task_name = _first_nonempty_str(result_dict, ("task_name",))
+            wname = task_name if task_name and task_name != child_id else None
+            if dispatch is not None:
+                eff_route = str(dispatch["route_id"]) if dispatch["route_id"] else token_rid
+                if dispatch["owner_session_id"] is None and sid is not None:
+                    store.bind_dispatch(int(dispatch["dispatch_id"]), owner_session_id=sid, now=now)
+                _register_child_from_dispatch(
+                    store,
+                    config,
+                    target_host="codex",
+                    child_session_id=child_id,
+                    dispatch=dispatch,
+                    parent_session_id=sid,
+                    route_id=eff_route,
+                    worker_name=wname,
+                    now=now,
+                )
+            elif wname is not None:
+                existing_child = snap.session("codex", child_id)
+                if existing_child is not None and existing_child["status"] == "active" and not existing_child["worker_name"]:
+                    store.register_session(
+                        host="codex",
+                        session_id=child_id,
+                        role=str(existing_child["role"]),
+                        parent_session_id=str(existing_child["parent_session_id"]) if existing_child["parent_session_id"] else sid,
+                        route_id=str(existing_child["route_id"]) if existing_child["route_id"] else None,
+                        worker_name=wname,
+                        epic=str(existing_child["epic"]) if existing_child["epic"] else None,
+                        ticket=str(existing_child["ticket"]) if existing_child["ticket"] else None,
+                        forbid_duplicate_ownership=config.policy.forbid_duplicate_ownership,
+                        now=now,
+                    )
+        return {}
+
     if dispatch is None:
         return {}
 
+    if dispatch["owner_session_id"] is None and sid is not None:
+        store.bind_dispatch(int(dispatch["dispatch_id"]), owner_session_id=sid, now=now)
     eff_route = str(dispatch["route_id"]) if dispatch["route_id"] else token_rid
 
     if tool_name == "swarm":
@@ -1758,41 +2080,6 @@ def _handle_post_tool(
             )
         return {}
 
-    if tool_name == "Agent":
-        agent_id = _first_nonempty_str(result_dict, ("agentId", "agent_id"))
-        if agent_id is not None and agent_id != sid:
-            _register_child_from_dispatch(
-                store,
-                config,
-                target_host="claude",
-                child_session_id=agent_id,
-                dispatch=dispatch,
-                parent_session_id=sid,
-                route_id=eff_route,
-                now=now,
-            )
-            if result_dict.get("status") == "completed":
-                store.release_session(host="claude", session_id=agent_id, status="completed", now=now)
-        return {}
-
-    if tool_name == "spawn_agent":
-        child_id = _first_nonempty_str(result_dict, ("agent_id", "agentId", "id", "task_name"))
-        if child_id is not None and child_id != sid:
-            task_name = _first_nonempty_str(result_dict, ("task_name",))
-            wname = task_name if task_name and task_name != child_id else None
-            _register_child_from_dispatch(
-                store,
-                config,
-                target_host="codex",
-                child_session_id=child_id,
-                dispatch=dispatch,
-                parent_session_id=sid,
-                route_id=eff_route,
-                worker_name=wname,
-                now=now,
-            )
-        return {}
-
     return {}
 
 
@@ -1836,7 +2123,6 @@ def run_hook(
         else:
             payload = {}
 
-        eff_host = infer_host(host, payload)
         start_dir = choose_hook_start_dir(
             payload, cwd=caller_cwd, config_path=config_path, state_dir=state_dir
         )
@@ -1847,6 +2133,7 @@ def run_hook(
             env=env_map,
         )
         store = TopologyStore(config.roots)
+        eff_host = infer_host(host, payload, env=env_map, store=store)
         explicit_state_dir = state_dir is not None or bool((env_map.get("AGREIN_STATE_DIR") or "").strip())
 
         if event == "session-start":
@@ -1881,6 +2168,7 @@ __all__ = [
     "HOOK_EVENTS",
     "ShellAction",
     "choose_hook_start_dir",
+    "extract_caller_agent_id",
     "extract_session_id",
     "format_topology_summary",
     "infer_host",
