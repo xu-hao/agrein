@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Add Layer 2 cross-host runtime lifecycle hooks (`agrein hook {session-start,
-  pre-tool,post-tool,pre-invocation,stop,session-end} --host {agy,claude,codex}`
+  pre-tool,post-tool,pre-invocation,stop,session-end} [--host {agy,claude,codex}]`
   in `src/agrein/hooks.py` and `src/agrein/cli.py`) with fail-open I/O handling,
   compaction-surviving `SessionStart` / `PreInvocation` context injection, hard
   `PreToolUse` non-delegation and optional `[policy] require_routed_spawns`

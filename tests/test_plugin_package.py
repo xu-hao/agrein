@@ -374,15 +374,15 @@ def test_hook_manifests_declare_expected_events_and_commands():
     assert group["PostToolUse"][0]["hooks"][0]["command"] == "agrein hook post-tool --host agy"
     assert group["Stop"][0]["command"] == "agrein hook stop --host agy"
 
-    claude_hooks = load_json(ROOT / "hooks" / "hooks.json")
-    assert set(claude_hooks["hooks"]) == {"SessionStart", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"}
-    assert claude_hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"] == "agrein hook session-start --host claude"
-    assert claude_hooks["hooks"]["PreToolUse"][0]["matcher"] == "Agent|Bash|spawn_agent"
-    assert claude_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "agrein hook pre-tool --host claude"
-    assert claude_hooks["hooks"]["PostToolUse"][0]["matcher"] == "Agent|Bash|TaskStop|spawn_agent|close_agent"
-    assert claude_hooks["hooks"]["PostToolUse"][0]["hooks"][0]["command"] == "agrein hook post-tool --host claude"
-    assert claude_hooks["hooks"]["Stop"][0]["hooks"][0]["command"] == "agrein hook stop --host claude"
-    assert claude_hooks["hooks"]["SessionEnd"][0]["hooks"][0]["command"] == "agrein hook session-end --host claude"
+    shared_hooks = load_json(ROOT / "hooks" / "hooks.json")
+    assert set(shared_hooks["hooks"]) == {"SessionStart", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"}
+    assert shared_hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"] == "agrein hook session-start"
+    assert shared_hooks["hooks"]["PreToolUse"][0]["matcher"] == "Agent|Bash|spawn_agent"
+    assert shared_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "agrein hook pre-tool"
+    assert shared_hooks["hooks"]["PostToolUse"][0]["matcher"] == "Agent|Bash|TaskStop|spawn_agent|close_agent"
+    assert shared_hooks["hooks"]["PostToolUse"][0]["hooks"][0]["command"] == "agrein hook post-tool"
+    assert shared_hooks["hooks"]["Stop"][0]["hooks"][0]["command"] == "agrein hook stop"
+    assert shared_hooks["hooks"]["SessionEnd"][0]["hooks"][0]["command"] == "agrein hook session-end"
 
 
 def test_no_unused_host_specific_skill_copies():

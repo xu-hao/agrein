@@ -44,6 +44,7 @@ _AGY_HOST_KEYS: tuple[str, ...] = (
     "terminationReason",
 )
 _CODEX_HOST_KEYS: tuple[str, ...] = ("thread_id", "threadId")
+_CODEX_TOOL_NAMES: frozenset[str] = frozenset({"spawn_agent", "close_agent"})
 _SESSION_ID_KEYS: tuple[str, ...] = (
     "conversationId",
     "session_id",
@@ -60,7 +61,11 @@ _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$")
 
 _SHELL_SEPARATORS = frozenset({";", ";;", "&", "&&", "|", "||", "(", ")"})
 _SHELL_PREFIX_CMDS = frozenset({"command", "exec", "builtin", "nohup", "time"})
+_SHELL_COMPOUND_KEYWORDS = frozenset(
+    {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!"}
+)
 _SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash"})
+_MAX_SUBST_DEPTH = 32
 _AGR_VALUE_FLAGS = frozenset({"--config", "--state-dir", "--now", "--cwd", "--output-file", "--stderr-file"})
 _CODEX_VALUE_FLAGS = frozenset(
     {
@@ -161,6 +166,9 @@ def infer_host(host: str | None, payload: Mapping[str, object]) -> str:
         return "agy"
     if any(key in payload for key in _CODEX_HOST_KEYS):
         return "codex"
+    tool_name = payload.get("tool_name")
+    if isinstance(tool_name, str) and tool_name.strip() in _CODEX_TOOL_NAMES:
+        return "codex"
     return "claude"
 
 
@@ -219,6 +227,13 @@ def _safe_non_symlink_path(raw: str | Path) -> Path | None:
         return _check_non_symlink_path(Path(raw), label="hook")
     except AgReinError:
         return None
+
+
+def _resolve_hook_path(raw: str | Path, *, base_dir: Path) -> Path | None:
+    cand = Path(raw).expanduser()
+    if not cand.is_absolute():
+        cand = base_dir / cand
+    return _safe_non_symlink_path(cand)
 
 
 def _read_json_dict(path: Path) -> dict[str, object] | None:
@@ -325,13 +340,17 @@ def _resolve_router_state_root(config: Config, env: Mapping[str, str]) -> Path |
     return _safe_non_symlink_path(config.roots.capture_root / ".agroute")
 
 
-def _resolve_agy_state_dir(payload: Mapping[str, object], env: Mapping[str, str]) -> Path | None:
+def _resolve_agy_state_dir(
+    payload: Mapping[str, object],
+    env: Mapping[str, str],
+    *,
+    base_dir: Path,
+) -> Path | None:
     """Resolve Antigravity state directory solely from explicit env or payload paths."""
     for var in ("AGREIN_AGY_STATE_DIR", "AGROUTE_AGY_STATE_DIR"):
         raw = env.get(var)
         if raw and raw.strip():
-            cand = Path(raw.strip()).expanduser()
-            safe = _safe_non_symlink_path(cand)
+            safe = _resolve_hook_path(raw.strip(), base_dir=base_dir)
             if safe is not None and safe.is_dir():
                 return safe
             return None
@@ -339,7 +358,7 @@ def _resolve_agy_state_dir(payload: Mapping[str, object], env: Mapping[str, str]
         raw = payload.get(key)
         if not isinstance(raw, str) or not raw.strip():
             continue
-        safe = _safe_non_symlink_path(raw.strip())
+        safe = _resolve_hook_path(raw.strip(), base_dir=base_dir)
         if safe is None:
             continue
         for ancestor in (safe, *safe.parents):
@@ -392,12 +411,16 @@ def _find_agy_child_info(
     agy_state_dir: Path,
     child_cid: str,
     payload: Mapping[str, object],
+    *,
+    base_dir: Path,
 ) -> tuple[str | None, str | None, str | None, bool]:
     """Return ``(parent_sid, worker_name, route_id, is_child)`` from Antigravity runtime files."""
     route_id: str | None = None
     raw_transcript = payload.get("transcriptPath")
     if isinstance(raw_transcript, str) and raw_transcript.strip():
-        route_id = _read_transcript_route_id(Path(raw_transcript.strip()))
+        raw_path = Path(raw_transcript.strip())
+        transcript_path = raw_path if raw_path.is_absolute() else (base_dir / raw_path)
+        route_id = _read_transcript_route_id(transcript_path)
     if route_id is None:
         route_id = _read_transcript_route_id(
             agy_state_dir / "brain" / child_cid / ".system_generated" / "logs" / "transcript.jsonl"
@@ -494,25 +517,119 @@ def _consume_backtick(command_str: str, start: int) -> tuple[str, int] | None:
     return None
 
 
-def _prepare_shell_script(command_str: str) -> tuple[str, list[str]]:
-    """Normalize line continuations/newlines and extract backtick subcommands."""
+def _parse_heredoc_delim(command_str: str, start: int) -> tuple[str, bool, int] | None:
+    n = len(command_str)
+    if command_str[start : start + 2] != "<<" or (start + 2 < n and command_str[start + 2] == "<"):
+        return None
+    pos = start + 2
+    strip_tabs = False
+    if pos < n and command_str[pos] == "-":
+        strip_tabs = True
+        pos += 1
+    while pos < n and command_str[pos] in " \t":
+        pos += 1
+    if pos >= n or command_str[pos] in " \t\r\n;&|()<>":
+        return None
+    delim_chars: list[str] = []
+    in_single = False
+    in_double = False
+    while pos < n:
+        ch = command_str[pos]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                delim_chars.append(ch)
+            pos += 1
+            continue
+        if in_double:
+            if ch == "\\" and pos + 1 < n:
+                nxt = command_str[pos + 1]
+                if nxt in '$`"\\\n':
+                    if nxt != "\n":
+                        delim_chars.append(nxt)
+                    pos += 2
+                    continue
+            if ch == '"':
+                in_double = False
+            else:
+                delim_chars.append(ch)
+            pos += 1
+            continue
+        if ch in " \t\r\n;&|()<>":
+            break
+        if ch == "'":
+            in_single = True
+            pos += 1
+        elif ch == '"':
+            in_double = True
+            pos += 1
+        elif ch == "\\" and pos + 1 < n:
+            if command_str[pos + 1] != "\n":
+                delim_chars.append(command_str[pos + 1])
+            pos += 2
+        else:
+            delim_chars.append(ch)
+            pos += 1
+    if in_single or in_double or not delim_chars:
+        return None
+    return "".join(delim_chars), strip_tabs, pos
+
+
+def _consume_heredocs(command_str: str, pos: int, pending: list[tuple[str, bool]]) -> int:
+    n = len(command_str)
+    for delim, strip_tabs in pending:
+        while pos < n:
+            nl = command_str.find("\n", pos)
+            if nl == -1:
+                line = command_str[pos:]
+                pos = n
+            else:
+                line = command_str[pos:nl]
+                pos = nl + 1
+            if line.endswith("\r"):
+                line = line[:-1]
+            cand = line.lstrip("\t") if strip_tabs else line
+            if cand == delim:
+                break
+    pending.clear()
+    return pos
+
+
+def _scan_shell_span(
+    command_str: str,
+    start: int,
+    *,
+    stop_on_rparen: bool,
+    _depth: int = 0,
+) -> tuple[str, list[str], int] | None:
+    if _depth > _MAX_SUBST_DEPTH:
+        return None
     out: list[str] = []
-    backticks: list[str] = []
+    subcommands: list[str] = []
+    pending_heredocs: list[tuple[str, bool]] = []
+    paren_depth = 1
     in_single = False
     in_double = False
     in_comment = False
-    i = 0
+    i = start
     n = len(command_str)
     while i < n:
         ch = command_str[i]
         if in_comment:
             if ch == "\n":
                 in_comment = False
-                out.append(" ; ")
-            i += 1
+                if not stop_on_rparen:
+                    out.append(" ; ")
+                i += 1
+                if pending_heredocs:
+                    i = _consume_heredocs(command_str, i, pending_heredocs)
+            else:
+                i += 1
             continue
         if in_single:
-            out.append(ch)
+            if not stop_on_rparen:
+                out.append(ch)
             if ch == "'":
                 in_single = False
             i += 1
@@ -522,52 +639,112 @@ def _prepare_shell_script(command_str: str) -> tuple[str, list[str]]:
                 i += 2
                 continue
             if i + 1 < n:
-                out.append(command_str[i : i + 2])
+                if not stop_on_rparen:
+                    out.append(command_str[i : i + 2])
                 i += 2
                 continue
-            out.append(ch)
+            if not stop_on_rparen:
+                out.append(ch)
             i += 1
             continue
         if in_double:
             if ch == "`":
                 bt = _consume_backtick(command_str, i)
                 if bt is not None:
-                    backticks.append(bt[0])
-                    out.append(" _bt_ ")
+                    if not stop_on_rparen:
+                        subcommands.append(bt[0])
+                        out.append("_bt_")
                     i = bt[1]
                     continue
-            out.append(ch)
+            elif command_str[i : i + 2] == "$(":
+                sub = _scan_shell_span(command_str, i + 2, stop_on_rparen=True, _depth=_depth + 1)
+                if sub is not None:
+                    if not stop_on_rparen:
+                        subcommands.append(sub[0])
+                        out.append("_sub_")
+                    i = sub[2]
+                    continue
+            if not stop_on_rparen:
+                out.append(ch)
             if ch == '"':
                 in_double = False
             i += 1
             continue
         if ch == "'":
             in_single = True
-            out.append(ch)
+            if not stop_on_rparen:
+                out.append(ch)
             i += 1
         elif ch == '"':
             in_double = True
-            out.append(ch)
+            if not stop_on_rparen:
+                out.append(ch)
             i += 1
         elif ch == "`":
             bt = _consume_backtick(command_str, i)
             if bt is not None:
-                backticks.append(bt[0])
-                out.append(" _bt_ ")
+                if not stop_on_rparen:
+                    subcommands.append(bt[0])
+                    out.append("_bt_")
                 i = bt[1]
             else:
-                out.append(ch)
+                if not stop_on_rparen:
+                    out.append(ch)
                 i += 1
-        elif ch == "#" and (i == 0 or command_str[i - 1] in " \t\r\n;|&("):
+        elif command_str[i : i + 2] == "$(":
+            sub = _scan_shell_span(command_str, i + 2, stop_on_rparen=True, _depth=_depth + 1)
+            if sub is not None:
+                if not stop_on_rparen:
+                    subcommands.append(sub[0])
+                    out.append("_sub_")
+                i = sub[2]
+            else:
+                if not stop_on_rparen:
+                    out.append(ch)
+                i += 1
+        elif command_str[i : i + 2] == "<<" and (i + 2 >= n or command_str[i + 2] != "<"):
+            parsed = _parse_heredoc_delim(command_str, i)
+            if parsed is not None:
+                delim, strip_tabs, next_pos = parsed
+                pending_heredocs.append((delim, strip_tabs))
+                if not stop_on_rparen:
+                    out.append(" ")
+                i = next_pos
+            else:
+                if not stop_on_rparen:
+                    out.append("<<")
+                i += 2
+        elif ch == "#" and (i == start or command_str[i - 1] in " \t\r\n;|&("):
             in_comment = True
             i += 1
         elif ch == "\n":
-            out.append(" ; ")
+            if not stop_on_rparen:
+                out.append(" ; ")
+            i += 1
+            if pending_heredocs:
+                i = _consume_heredocs(command_str, i, pending_heredocs)
+        elif stop_on_rparen and ch == "(":
+            paren_depth += 1
+            i += 1
+        elif stop_on_rparen and ch == ")":
+            paren_depth -= 1
+            if paren_depth == 0:
+                return command_str[start:i], [], i + 1
             i += 1
         else:
-            out.append(ch)
+            if not stop_on_rparen:
+                out.append(ch)
             i += 1
-    return "".join(out), backticks
+    if stop_on_rparen:
+        return None
+    return "".join(out), subcommands, n
+
+
+def _prepare_shell_script(command_str: str) -> tuple[str, list[str]]:
+    """Strip heredocs, normalize newlines/continuations, and extract subcommands."""
+    scanned = _scan_shell_span(command_str, 0, stop_on_rparen=False)
+    assert scanned is not None
+    return scanned[0], scanned[1]
 
 
 def _tokenize_shell_segments(script: str) -> list[list[str]]:
@@ -597,7 +774,7 @@ def _unwrap_env_and_prefixes(tokens: list[str], base_env: Mapping[str, str]) -> 
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
-        if tok in ("!", "{", "}") or tok in _SHELL_PREFIX_CMDS:
+        if tok in ("{", "}") or tok in _SHELL_COMPOUND_KEYWORDS or tok in _SHELL_PREFIX_CMDS:
             idx += 1
             continue
         if tok == "nice":
@@ -688,7 +865,7 @@ def _scan_prompt_cli(
         elif not tok.startswith("-"):
             positionals.append(tok)
         idx += 1
-    if positionals and positionals[0] in non_worker_subcommands:
+    if not has_prompt and positionals and positionals[0] in non_worker_subcommands:
         return False, False
     return has_prompt, has_disable_slash
 
@@ -707,20 +884,32 @@ def _classify_command(
     cmd_base = Path(rest_tokens[0]).name
     args = rest_tokens[1:]
 
-    # Unwrap sh -c / bash -lc "..."
+    # Unwrap sh -c / bash -lc / bash -o errexit -c -- "..."
     if cmd_base in _SHELL_WRAPPERS:
         i = 0
+        has_c = False
         while i < len(args):
             tok = args[i]
             if tok == "--":
+                i += 1
                 break
-            if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
-                if i + 1 < len(args):
-                    return parse_shell_actions(args[i + 1], env=eff_env, _depth=depth + 1)
-                break
-            if not tok.startswith("-"):
-                break
-            i += 1
+            if tok in ("--rcfile", "--init-file"):
+                i += 2
+                continue
+            if tok.startswith("--"):
+                i += 1
+                continue
+            if tok.startswith("-") and len(tok) > 1:
+                if "c" in tok[1:]:
+                    has_c = True
+                i += 2 if tok[-1] in ("o", "O") else 1
+                continue
+            if tok.startswith("+") and len(tok) > 1:
+                i += 2 if tok[-1] in ("o", "O") else 1
+                continue
+            break
+        if has_c and i < len(args):
+            return parse_shell_actions(args[i], env=eff_env, _depth=depth + 1)
         return []
 
     # Unwrap python -m agroute ...
@@ -752,7 +941,7 @@ def _classify_command(
         has_prompt, has_disable_slash = _scan_prompt_cli(
             args,
             value_flags=_CLAUDE_VALUE_FLAGS if is_claude else _AGY_VALUE_FLAGS,
-            prompt_flags=("-p", "--print") if is_claude else ("-p", "--prompt"),
+            prompt_flags=("-p", "--print") if is_claude else ("-p", "--print", "--prompt"),
             non_worker_subcommands=(
                 _CLAUDE_NON_WORKER_SUBCOMMANDS if is_claude else _AGY_NON_WORKER_SUBCOMMANDS
             ),
@@ -800,14 +989,20 @@ def parse_shell_actions(
 # ---------------------------------------------------------------------------
 
 
-def _append_claude_env(env_map: Mapping[str, str], session_id: str, role: str) -> None:
+def _append_claude_env(
+    env_map: Mapping[str, str],
+    session_id: str,
+    role: str,
+    *,
+    base_dir: Path,
+) -> None:
     env_file = env_map.get("CLAUDE_ENV_FILE")
     if not env_file or not env_file.strip() or role not in ROLES:
         return
     if not _SAFE_ENV_SESSION_RE.fullmatch(session_id):
         return
-    target = Path(env_file.strip())
-    if _safe_non_symlink_path(target) is None:
+    target = _resolve_hook_path(env_file.strip(), base_dir=base_dir)
+    if target is None:
         return
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -911,6 +1106,7 @@ def _handle_session_start(
     payload: Mapping[str, object],
     *,
     explicit_state_dir: bool,
+    base_dir: Path,
     env: Mapping[str, str],
     now: str | None,
 ) -> dict[str, object]:
@@ -1015,9 +1211,11 @@ def _handle_session_start(
                 )
 
         if session is None and host == "agy":
-            agy_state = _resolve_agy_state_dir(payload, env)
+            agy_state = _resolve_agy_state_dir(payload, env, base_dir=base_dir)
             if agy_state is not None:
-                parent_sid, worker_name, found_route, is_child = _find_agy_child_info(agy_state, sid, payload)
+                parent_sid, worker_name, found_route, is_child = _find_agy_child_info(
+                    agy_state, sid, payload, base_dir=base_dir
+                )
                 dispatch = (
                     _match_dispatch_for_child(
                         snap.dispatches,
@@ -1054,7 +1252,7 @@ def _handle_session_start(
 
     assert session is not None
     if host in ("claude", "codex"):
-        _append_claude_env(env, sid, str(session["role"]))
+        _append_claude_env(env, sid, str(session["role"]), base_dir=base_dir)
     return _session_start_output(host, format_topology_summary(session))
 
 
@@ -1062,6 +1260,8 @@ def _handle_pre_invocation(
     store: TopologyStore,
     host: str,
     payload: Mapping[str, object],
+    *,
+    base_dir: Path,
 ) -> dict[str, object]:
     if host != "agy":
         return {}
@@ -1093,7 +1293,7 @@ def _handle_pre_invocation(
 
     raw_art = payload.get("artifactDirectoryPath")
     if isinstance(raw_art, str) and raw_art.strip():
-        art_dir = _safe_non_symlink_path(raw_art.strip())
+        art_dir = _resolve_hook_path(raw_art.strip(), base_dir=base_dir)
         if art_dir is None:
             return {}
         state_path = art_dir / "scratch" / ".agrein_hook_state.json"
@@ -1250,7 +1450,7 @@ def _handle_pre_tool(
             matched = [
                 d
                 for d in current.dispatches
-                if d["status"] in ("admitted", "bound")
+                if d["status"] == "admitted"
                 and d["route_id"] == rid
                 and d["target_agent"] == native_target
                 and (sid is None or d["owner_session_id"] in (sid, None))
@@ -1349,6 +1549,7 @@ def _handle_post_tool(
     host: str,
     payload: Mapping[str, object],
     *,
+    base_dir: Path,
     env: Mapping[str, str],
     now: str | None,
 ) -> dict[str, object]:
@@ -1508,7 +1709,7 @@ def _handle_post_tool(
         worker_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
         child_cid = _first_nonempty_str(result_dict, ("conversation_id", "conversationId"))
         if child_cid is None and sid is not None and worker_name is not None:
-            agy_state = _resolve_agy_state_dir(payload, env)
+            agy_state = _resolve_agy_state_dir(payload, env, base_dir=base_dir)
             if agy_state is not None:
                 child_cid = _read_agy_swarm_members(agy_state, sid).get(worker_name)
         if child_cid is not None and child_cid != sid:
@@ -1541,7 +1742,7 @@ def _handle_post_tool(
             if match:
                 child_cid = match.group(1).strip()
         if child_cid is None and sid is not None:
-            agy_state = _resolve_agy_state_dir(payload, env)
+            agy_state = _resolve_agy_state_dir(payload, env, base_dir=base_dir)
             if agy_state is not None:
                 child_cid = _find_agy_invoke_subagent_child(agy_state, sid, eff_route)
         if child_cid is not None and child_cid != sid:
@@ -1655,15 +1856,18 @@ def run_hook(
                 eff_host,
                 payload,
                 explicit_state_dir=explicit_state_dir,
+                base_dir=start_dir,
                 env=env_map,
                 now=now,
             )
         if event == "pre-invocation":
-            return _handle_pre_invocation(store, eff_host, payload)
+            return _handle_pre_invocation(store, eff_host, payload, base_dir=start_dir)
         if event == "pre-tool":
             return _handle_pre_tool(config, store, eff_host, payload, env=env_map, now=now)
         if event == "post-tool":
-            return _handle_post_tool(config, store, eff_host, payload, env=env_map, now=now)
+            return _handle_post_tool(
+                config, store, eff_host, payload, base_dir=start_dir, env=env_map, now=now
+            )
         if event == "stop":
             return {}
         if event == "session-end":

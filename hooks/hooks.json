@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "agrein hook session-start --host claude",
+            "command": "agrein hook session-start",
             "timeout": 10
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "agrein hook pre-tool --host claude",
+            "command": "agrein hook pre-tool",
             "timeout": 10
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "agrein hook post-tool --host claude",
+            "command": "agrein hook post-tool",
             "timeout": 10
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "agrein hook stop --host claude",
+            "command": "agrein hook stop",
             "timeout": 10
           }
         ]
@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "agrein hook session-end --host claude",
+            "command": "agrein hook session-end",
             "timeout": 10
           }
         ]
