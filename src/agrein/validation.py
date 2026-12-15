@@ -1,0 +1,129 @@
+"""Errors, canonical enums, and strict input normalization for agrein."""
+
+from datetime import datetime, timezone
+import re
+
+ROLES: tuple[str, ...] = (
+    "workstream-coordinator",
+    "epic-coordinator",
+    "leaf-worker",
+    "reviewer",
+)
+DELEGATED_ROLES: tuple[str, ...] = (
+    "epic-coordinator",
+    "leaf-worker",
+    "reviewer",
+)
+HOSTS: tuple[str, ...] = ("codex", "claude", "agy")
+SESSION_STATUSES: tuple[str, ...] = ("active", "released", "completed")
+DISPATCH_STATUSES: tuple[str, ...] = ("admitted", "bound", "released")
+
+_PROFILE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_DIGITS_RE = re.compile(r"^[0-9]+$")
+
+
+class AgReinError(Exception):
+    """Raised when configuration, state, topology, or CLI input fails validation."""
+
+
+def has_control_chars(text: str) -> bool:
+    """Return True if *text* contains ASCII control characters."""
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+
+
+def normalize_role(
+    value: object,
+    *,
+    allow_workstream: bool = True,
+    field: str = "role",
+) -> str:
+    """Normalize a role name (accepting underscore aliases) to canonical hyphen form."""
+    if not isinstance(value, str):
+        raise AgReinError(f"{field}: expected a string role name")
+    normalized = value.strip().lower().replace("_", "-")
+    allowed = ROLES if allow_workstream else DELEGATED_ROLES
+    if normalized not in allowed:
+        choices = ", ".join(allowed)
+        raise AgReinError(f"{field}: invalid role {value!r} (expected one of: {choices})")
+    return normalized
+
+
+def normalize_host(value: object, *, field: str = "host") -> str:
+    """Validate and normalize a canonical host identifier."""
+    if not isinstance(value, str):
+        raise AgReinError(f"{field}: expected a string host name")
+    normalized = value.strip().lower()
+    if normalized not in HOSTS:
+        choices = ", ".join(HOSTS)
+        raise AgReinError(f"{field}: invalid host {value!r} (expected one of: {choices})")
+    return normalized
+
+
+def normalize_ref(value: object, *, field: str = "reference") -> str:
+    """Normalize an epic or ticket reference consistently across commands.
+
+    Bare digits (e.g. ``"123"``) normalize to ``"#123"``. Qualified references
+    such as ``"#123"``, ``"owner/repo#123"``, or ``"PROJ-42"`` are trimmed and
+    preserved. Empty values, internal whitespace, control characters, and
+    trailing empty hashes are rejected.
+    """
+    if not isinstance(value, str):
+        raise AgReinError(f"{field}: expected a non-empty reference string")
+    text = value.strip()
+    if not text or len(text) > 256:
+        raise AgReinError(f"{field}: expected a non-empty reference string (<= 256 chars)")
+    if has_control_chars(text) or any(ch.isspace() for ch in text):
+        raise AgReinError(f"{field}: reference {value!r} must not contain whitespace or control characters")
+    if text == "#" or text.endswith("#"):
+        raise AgReinError(f"{field}: incomplete reference {value!r}")
+    if _DIGITS_RE.fullmatch(text):
+        return f"#{text}"
+    return text
+
+
+def normalize_identifier(value: object, *, field: str, max_len: int = 512) -> str:
+    """Validate a non-empty opaque identifier without control characters."""
+    if not isinstance(value, str):
+        raise AgReinError(f"{field}: expected a non-empty string")
+    text = value.strip()
+    if not text or len(text) > max_len:
+        raise AgReinError(f"{field}: expected a non-empty string (<= {max_len} chars)")
+    if has_control_chars(text):
+        raise AgReinError(f"{field}: must not contain control characters")
+    return text
+
+
+def normalize_profile_name(value: object, *, field: str = "profile") -> str:
+    """Validate a routing profile name matching ``[A-Za-z0-9_-]+``."""
+    if not isinstance(value, str):
+        raise AgReinError(f"{field}: expected a non-empty profile string")
+    text = value.strip()
+    if not text or not _PROFILE_RE.fullmatch(text):
+        raise AgReinError(
+            f"{field}: invalid profile name {value!r} (must match [A-Za-z0-9_-]+)"
+        )
+    return text
+
+
+def parse_iso_utc(value: object, *, field: str = "timestamp") -> str:
+    """Parse an ISO-8601 timestamp with timezone and normalize to UTC ``...Z``."""
+    if not isinstance(value, str) or not value.strip():
+        raise AgReinError(f"{field}: expected an ISO-8601 UTC timestamp string")
+    text = value.strip()
+    if has_control_chars(text):
+        raise AgReinError(f"{field}: must not contain control characters")
+    iso_text = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        parsed = datetime.fromisoformat(iso_text)
+    except ValueError as exc:
+        raise AgReinError(f"{field}: invalid ISO-8601 timestamp {value!r}") from exc
+    if parsed.tzinfo is None:
+        raise AgReinError(f"{field}: timestamp {value!r} must include a timezone offset or 'Z'")
+    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def utc_now(now_override: str | None = None) -> str:
+    """Return the current UTC ISO-8601 timestamp, or validate *now_override*."""
+    if now_override is not None:
+        return parse_iso_utc(now_override, field="--now")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

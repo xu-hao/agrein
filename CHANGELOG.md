@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Ship the stdlib-only `agrein` Python 3.11+ CLI package (`src/agrein/`, console
+  script `agrein`) alongside the shared six-skill plugin, lifting the
+  no-runtime-package guardrail while keeping zero duplicate host skill copies
+  (`#59`).
+- Add worktree-shared durable SQLite topology state (`<git-common-dir>/agrein/topology.sqlite3`
+  with project identity verification and `--state-dir` / `AGREIN_STATE_DIR`
+  overrides), optional strictly validated `agrein.toml` configuration, and
+  management commands (`agrein paths`, `agrein config show`, `agrein session`,
+  `agrein epic`, `agrein status`) (`#59`).
+- Add Layer 1 `agrein pre-plan` admission enforcement consuming
+  `agroute-pre-plan-v1` JSON on stdin to fail closed on recursive leaf/reviewer
+  delegation, multi-ticket epic-coordinator skips/bypasses, duplicate active
+  ticket/epic ownership, and role profile mismatches, plus wheel/sdist
+  clean-venv verification (`scripts/verify-wheel.py`) in `scripts/check` (`#59`).
+
 ## 0.6.0 (2026-12-11)
 
 - Default top-level implementation intake to `workstream-coordinator` through the
