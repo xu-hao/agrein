@@ -136,7 +136,12 @@ SKILL_LINK_GRAPH = {
     "owner-escalation": {
         "ticket-delivery", "handoff", "references/worked-rulings-and-gates.md",
     },
-    "handoff": {"ticket-delivery", "owner-escalation", "references/worked-handoff.md"},
+    "handoff": {
+        "ticket-delivery",
+        "owner-escalation",
+        "references/worked-handoff.md",
+        "references/automatic-handoff.md",
+    },
     "workstream-coordinator": {
         "ticket-delivery", "epic-queue", "owner-escalation", "handoff",
         "references/github-projects.md",

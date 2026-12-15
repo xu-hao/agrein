@@ -32,10 +32,12 @@ Reopen the agent if the new skills are not visible. Native clients manage plugin
 installation and discovery; see [Quickstart](docs/quickstart.md) for invocation
 and lifecycle commands.
 
-To use the optional stdlib-only `agrein` CLI for worktree-shared topology state
-and Layer 1 `agrein pre-plan` admission enforcement with a companion router such
-as `agroute`, install the Python package from source (`python -m pip install .`)
-and see [CLI and pre-plan enforcement](docs/cli.md).
+To use the optional stdlib-only `agrein` CLI for worktree-shared topology state,
+opt-in single-baton `agrein coord` / `agrein attach` / `agrein handoff`
+cross-host coordinator continuity, and Layer 1 `agrein pre-plan` admission
+enforcement with an optional companion router such as `agroute`, install the
+Python package from source (`python -m pip install .`) and see
+[CLI and pre-plan enforcement](docs/cli.md).
 
 ## The six skills
 
@@ -45,7 +47,7 @@ and see [CLI and pre-plan enforcement](docs/cli.md).
 | [epic-queue](skills/epic-queue/SKILL.md) | Configured tracker parent/child relationships, explicit dependency DAG derivation, pre-dispatch bug-burst root-cause clustering, parallel upfront read-only probes, foreground rulings, ready-frontier dispatch to leaf workers and epic sub-coordinators, and delta-only updates |
 | [bug-investigation](skills/bug-investigation/SKILL.md) | Bug-burst root-cause clustering before dispatch, evidence-first reproduction, general problem-class diagnosis, `origin/main` proof for pre-existing failures, producer fixes over consumer fallbacks, and failing behavioral tests first |
 | [owner-escalation](skills/owner-escalation/SKILL.md) | Product/policy vs. engineering boundary, standalone jargon-free before/after single-select rulings, explicit per-operation live approval gates, and four-section decision handoffs |
-| [handoff](skills/handoff/SKILL.md) | Hands a session's unfinished work to another agent: an inventory of in-flight work, the full state on each owning ticket, and a short successor prompt, in one of three modes: detach (default: leave external work running, stop tracking it), finish (keep tracking and report results), or stop (cancel this session's work) |
+| [handoff](skills/handoff/SKILL.md) | Hands a session's unfinished work to another agent (manually on request, or automatically on low credit inside opt-in `agrein coord` sessions): inventories in-flight work, writes full state on each owning ticket, and gives a short successor prompt, in detach (default), finish, or stop mode |
 | [workstream-coordinator](skills/workstream-coordinator/SKILL.md) | Defaults top-level implementation intake to coordination, from the first request through later arrivals; reconciles ownership and dispatches leaf workers or epic coordinators |
 
 Invoke `$<skill-name>` in Codex, `/agrein:<skill-name>` in Claude Code, or

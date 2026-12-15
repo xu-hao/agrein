@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add opt-in single-baton coordinator launcher (`agrein coord`), attach/switch
+  loop (`agrein attach`), and atomic cross-host handoff CLI (`agrein handoff`
+  with `--check`, `--to`, `--auto`, `--release`, `--pre-create`, and
+  `--expected-generation` CAS), backed by `coordinator_baton` and append-only
+  `coordinator_handoffs` tables in `topology.sqlite3` (exposed additively as
+  `coordinator_batons` in `agrein status [--json]`), strictly validated
+  `[coord]` settings in `agrein.toml`, optional zero-hard-dependency `agroute`
+  quota evaluation (`agroute-usage-snapshot-v1`) with hysteresis and cooldown,
+  and an automatic low-credit coordinator handoff section plus progressive
+  reference (`skills/handoff/references/automatic-handoff.md`) under the
+  existing `handoff` skill (`#66`).
 - Clarify `handoff` mode wording (detach field list, owner wording mapping,
   explicit ask-once options, and unsafe-midway session-bound warning offering
   **finish** mode) and align the worked-handoff closing message, `agc run`
