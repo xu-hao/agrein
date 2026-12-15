@@ -161,7 +161,7 @@ def test_unpacked_sdist(sdist: Path, expected: str) -> None:
     with tempfile.TemporaryDirectory(prefix="agrein-sdist-") as directory:
         with tarfile.open(sdist) as archive:
             archive.extractall(directory, filter="data")
-        root = Path(directory) / f"agrein-{expected}"
+        root = Path(directory).resolve() / f"agrein-{expected}"
         assert (root / "CLAUDE.md").is_file()
         assert (root / "CLAUDE.md").read_bytes() == (root / "AGENTS.md").read_bytes()
         env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
@@ -171,7 +171,8 @@ def test_unpacked_sdist(sdist: Path, expected: str) -> None:
 
 def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
     with tempfile.TemporaryDirectory(prefix="agrein-wheel-") as directory:
-        root = Path(directory)
+        # agrein refuses symlinks in every path prefix, and TMPDIR may traverse one (agc's tmpfs, macOS).
+        root = Path(directory).resolve()
         venv_dir = root / "venv"
         work_dir = root / "project"
         work_dir.mkdir()

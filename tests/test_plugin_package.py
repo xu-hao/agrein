@@ -432,6 +432,69 @@ def test_sdist_verifier_rejects_any_missing_package_file(tmp_path, missing):
         verifier_module().check_sdist(sdist, "0.6.0")
 
 
+@pytest.fixture
+def symlinked_tmpdir(tmp_path, monkeypatch):
+    """Route ``tempfile`` through a symlink, as agc's tmpfs and macOS /var/folders do."""
+    import tempfile
+
+    real = tmp_path / "real-tmp"
+    real.mkdir()
+    (tmp_path / "linked-tmp").symlink_to(real, target_is_directory=True)
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "linked-tmp"))
+    monkeypatch.setattr(tempfile, "tempdir", None)  # gettempdir() caches its first answer
+    return real
+
+
+def disposable_wheel(directory, version):
+    """Write an installable wheel of the checkout's package without invoking a build backend."""
+    import zipfile
+
+    dist_info = f"agrein-{version}.dist-info"
+    members = {f"agrein/{path.name}": path.read_bytes() for path in (ROOT / "src" / "agrein").iterdir() if path.is_file()}
+    members[f"{dist_info}/METADATA"] = f"Metadata-Version: 2.1\nName: agrein\nVersion: {version}\n".encode()
+    members[f"{dist_info}/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+    members[f"{dist_info}/entry_points.txt"] = b"[console_scripts]\nagrein = agrein.cli:main\n"
+    members[f"{dist_info}/RECORD"] = "".join(f"{name},,\n" for name in (*members, f"{dist_info}/RECORD")).encode()
+    wheel = directory / f"agrein-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return wheel
+
+
+def test_wheel_smoke_test_passes_canonical_roots_under_symlinked_tmpdir(tmp_path, symlinked_tmpdir):
+    verifier = verifier_module()
+    version = verifier.read_checkout_version()
+    # agrein fail-closes on symlinks in capture_root/state_root, so the smoke test must hand it real paths.
+    verifier.smoke_test_installed_wheel(disposable_wheel(tmp_path, version), version)
+    assert list(symlinked_tmpdir.iterdir()) == []
+
+
+def test_unpacked_sdist_suite_runs_from_canonical_path_under_symlinked_tmpdir(tmp_path, symlinked_tmpdir):
+    import io
+    import tarfile
+
+    verifier = verifier_module()
+    version = verifier.read_checkout_version()
+    probe = b"""import os
+from pathlib import Path
+
+
+def test_source_root_has_no_symlink_component():
+    src = Path(os.environ["PYTHONPATH"])
+    linked = [str(path) for path in (src, *src.parents) if path.is_symlink()]
+    assert not linked, f"refusing symlink at {linked}"
+"""
+    sdist = tmp_path / "probe.tar.gz"
+    with tarfile.open(sdist, "w:gz") as archive:
+        for name, data in (("CLAUDE.md", b"same\n"), ("AGENTS.md", b"same\n"), ("tests/test_probe.py", probe)):
+            member = tarfile.TarInfo(f"agrein-{version}/{name}")
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    verifier.test_unpacked_sdist(sdist, version)
+    assert list(symlinked_tmpdir.iterdir()) == []
+
+
 def test_check_executes_every_required_stage(tmp_path):
     python = tmp_path / "python"
     python.write_text(f"#!{sys.executable}\nimport json, os, sys\nwith open(os.environ['CHECK_CALLS'], 'a') as log:\n    log.write(json.dumps(sys.argv[1:]) + '\\n')\n")
