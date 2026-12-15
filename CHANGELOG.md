@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Clarify `handoff` mode wording (detach field list, owner wording mapping,
+  explicit ask-once options, and unsafe-midway session-bound warning offering
+  **finish** mode) and align the worked-handoff closing message, `agc run`
+  rerun example, and finish-mode ticket comments (`#70`).
 - Add a **detach** mode to the `handoff` skill and make it the default when the
   owner names no mode: external jobs keep running, the session stops tracking
   them, each owning ticket records how to follow up, and the handoff ends at once.

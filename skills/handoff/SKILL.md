@@ -17,16 +17,22 @@ handoff: answer it directly from what the session is tracking.
 
 ## Choose detach, finish, or stop
 
-Use **detach** when the owner asks for a handoff without naming a mode. Do not
-ask for confirmation: detaching cancels nothing.
+Use **detach** when the owner asks for a handoff without naming a mode
+(including plain wording such as "hand off", "wrap up", or "let the running work
+finish"). Requests to keep watching or report updates ("keep tracking", "report
+results", "wait for them") select **finish**; explicit requests to cancel
+running work ("stop", "cancel", "abort") select **stop**. Do not ask for
+confirmation to detach unless an exception below applies: detaching cancels no
+external work.
 
 - **detach (default):** keep external processes and jobs running (queued and
   running checks, gates, landings, and detached external workers) and stop
   tracking them in this session. Drop only this session's local waiters, timers,
   and polling monitors; never cancel the external work itself or touch another
-  session's work. Record each running item on its owning ticket, give the
-  successor prompt, and finish the handoff immediately, without staying awake to
-  report later updates.
+  session's work. Record each running or queued item on its owning ticket (ID,
+  output or log path, expected finish, and follow-up command, matching the
+  ticket-comment checklist below), give the successor prompt, and finish the
+  handoff immediately, without staying awake to report later updates.
 - **finish (track):** leave every running and queued item alone, keep tracking
   it, append each result to its ticket, and report it in one line until the
   session ends.
@@ -37,19 +43,30 @@ ask for confirmation: detaching cancels nothing.
 
 Ask once, as a single choice, before acting only when:
 
-- the owner's wording leaves unclear whether to cancel work ("shut this down and
-  hand off"); or
-- in **stop** mode, stopping an operation midway is unsafe (a host upgrade or a
-  data migration past its point of no return). Say so and let the owner confirm
-  before stopping it.
+- the owner's wording leaves unclear whether to cancel work (such as "shut this
+  down and hand off"): offer **detach** (leave external work running and stop
+  tracking), **finish** (keep tracking and report results), or **stop** (cancel
+  this session's work);
+- in **stop** mode, stopping an operation midway is unsafe (such as a host
+  upgrade, package upload, or data migration past its point of no return): warn
+  the owner and ask to confirm stopping it, or switch to **finish** (or
+  **detach** if the job survives the session); or
+- in **detach** mode, a session-bound command (one that ends with this session)
+  would be unsafe to cut off midway (such as a data migration or package
+  upload): warn the owner before ending the session and ask whether to switch to
+  **finish** mode until it completes or proceed with **detach** anyway.
 
 Before dropping a waiter in **detach** mode, check that ending it does not cancel
 the job it watches: interrupting a client that submitted a job can cancel that
 job. If it would, leave the client running and stop following it; if the client
 itself ends with the session, treat its job as session-bound. Session-bound work
 (a background shell command or subagent that ends with the session) cannot
-survive detached. Leave it running, and say plainly on its ticket and to the
-owner that it may end with the session, with the command to rerun it.
+survive detached. If cutting it off midway is safe (for example, a read-only
+check or build), leave it running and say plainly on its ticket and to the owner
+that it may end with the session, with the command to rerun it. If cutting it
+off midway is unsafe (such as a migration or upload), warn the owner before
+ending the session and offer **finish** mode as above rather than only noting it
+after the fact.
 
 ## Inventory in-flight work first
 
