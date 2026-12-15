@@ -297,7 +297,7 @@ def test_baton_lifecycle_reattach_force_new_release_and_status(tmp_path: Path) -
     assert created["baton"]["host"] == "agy"
     assert created["baton"]["status"] == "pending_launch"
     assert created["baton"]["pending_prompt"] == "Coordinate sprint."
-    assert created["attach_plan"]["argv"] == ["agy", "-i", "Coordinate sprint."]
+    assert created["attach_plan"]["argv"] == ["agy", "-i=Coordinate sprint."]
 
     # Status exposes coordinator_batons additively without breaking sessions.
     code, out, err = run_cli(["status", "--json"], cwd=repo)
@@ -984,7 +984,7 @@ with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
 
     calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
     assert [(c["host"], c["argv"]) for c in calls] == [
-        ("agy", ["-i", "Start #66."]),
+        ("agy", ["-i=Start #66."]),
         ("claude", ["--bg", "Take over #66.\nCheck ticket comment first."]),
         ("claude", ["agents", "--json"]),
         ("claude", ["attach", "bg8f12ab"]),
@@ -1197,7 +1197,7 @@ def test_agy_optional_conversation_service_precreate_and_fallback(tmp_path: Path
     fallback = json.loads(out)
     assert fallback["pre_created"] is False
     assert fallback["baton"]["launch_mode"] == "interactive"
-    assert fallback["attach_plan"]["argv"] == ["agy", "-i", "Plain terminal handoff"]
+    assert fallback["attach_plan"]["argv"] == ["agy", "-i=Plain terminal handoff"]
 
     # With local ConversationService HTTP server, --pre-create calls CreateConversation via urllib.
     received: list[dict[str, object]] = []
@@ -1721,6 +1721,46 @@ elif {host!r} == "claude" and args[:2] == ["agents", "--json"]:
     code, _, err = run_cli(["attach", "--workstream", "ci"], cwd=repo, env=env)
     assert code == 0, err
 
+    # Agy fresh attach with hyphen-leading bullet prompt uses `-i=<prompt>`.
+    code, out, err = run_cli(
+        ["handoff", "--to", "agy", f"--prompt={bullet_prompt}", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    assert json.loads(out)["attach_plan"]["argv"] == ["agy", f"-i={bullet_prompt}"]
+    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    assert code == 0, err
+
+    # Agy exact `-h` (fresh) and `--help` (resume) prompts use `-i=<prompt>` so agy never prints help.
+    code, out, err = run_cli(
+        ["handoff", "--to", "agy", "--prompt=-h", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    assert json.loads(out)["attach_plan"]["argv"] == ["agy", "-i=-h"]
+    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    assert code == 0, err
+
+    code, out, err = run_cli(
+        [
+            "handoff",
+            "--to",
+            "agy",
+            "--resume-session-id",
+            "existing-agy-1",
+            "--prompt=--help",
+            "--json",
+        ],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    assert json.loads(out)["attach_plan"]["argv"] == ["agy", "-r", "existing-agy-1", "-i=--help"]
+    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    assert code == 0, err
+
     calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
     assert ["codex", "queue", "--thread", "thread-1", f"--message={bullet_prompt}", "--resume"] in calls
     assert ["codex", "--", bullet_prompt] in calls
@@ -1728,6 +1768,9 @@ elif {host!r} == "claude" and args[:2] == ["agents", "--json"]:
     claude_interactive_calls = [c for c in calls if c[:2] == ["claude", "--session-id"]]
     assert len(claude_interactive_calls) == 1
     assert claude_interactive_calls[0][3:] == ["--", bullet_prompt]
+    assert ["agy", f"-i={bullet_prompt}"] in calls
+    assert ["agy", "-i=-h"] in calls
+    assert ["agy", "-r", "existing-agy-1", "-i=--help"] in calls
 
 
 def test_agy_resume_with_precreate_ls_address_validation_subdir_quota_cooldown_and_stale_check(
@@ -1825,10 +1868,19 @@ def test_agy_resume_with_precreate_ls_address_validation_subdir_quota_cooldown_a
     assert res["pre_created"] is False
     assert res["baton"]["session_id"] == "existing-conv-42"
     assert res["baton"]["launch_mode"] == "interactive"
-    assert res["attach_plan"]["argv"] == ["agy", "-r", "existing-conv-42", "-i", "Resume existing conv"]
+    assert res["attach_plan"]["argv"] == ["agy", "-r", "existing-conv-42", "-i=Resume existing conv"]
 
-    # 3) ANTIGRAVITY_LS_ADDRESS rejects userinfo '@' and invalid ports fail-closed.
-    for bad_addr in ("user@127.0.0.1:9000", "127.0.0.1:notaport", "127.0.0.1:99999", "127.0.0.1:0"):
+    # 3) ANTIGRAVITY_LS_ADDRESS rejects userinfo '@', unmatched IPv6 brackets, and invalid ports fail-closed.
+    for bad_addr in (
+        "user@127.0.0.1:9000",
+        "127.0.0.1:notaport",
+        "127.0.0.1:99999",
+        "127.0.0.1:0",
+        "[::1",
+        "127.0.0.1:80]",
+        "[[::1]]:80",
+        "[]:8080",
+    ):
         code, _, err = run_cli(
             ["handoff", "--to", "agy", "--prompt", "hi", "--pre-create"],
             cwd=subdir,
@@ -1836,6 +1888,15 @@ def test_agy_resume_with_precreate_ls_address_validation_subdir_quota_cooldown_a
         )
         assert code == 1, f"expected invalid ANTIGRAVITY_LS_ADDRESS rejection for {bad_addr}"
         assert "invalid ANTIGRAVITY_LS_ADDRESS" in err
+
+    # Valid bracketed IPv6 host:port passes address validation (reaches CSRF validation without error).
+    code, _, err = run_cli(
+        ["handoff", "--to", "agy", "--prompt", "hi", "--pre-create"],
+        cwd=subdir,
+        env={"ANTIGRAVITY_LS_ADDRESS": "[::1]:8080", "ANTIGRAVITY_CSRF_TOKEN": "bad\ntoken"},
+    )
+    assert code == 1
+    assert "invalid ANTIGRAVITY_CSRF_TOKEN" in err
 
     # 4) handoff --check honors AGREIN_BATON_GENERATION from managed env (fails closed if stale).
     code, _, err = run_cli(

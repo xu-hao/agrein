@@ -129,8 +129,9 @@ Spawned coordinator TUIs receive `AGREIN_COORD_MANAGED=1`,
   session via `codex resume <session_id> [prompt]`. With `--pre-create` and
   `--resume-session-id`, wakes the existing thread with
   `codex queue --thread <session_id> --message <prompt> --resume`.
-- **Antigravity (`agy`):** launches interactively via `agy -i <prompt>` (or
-  `agy`) and re-attaches via `agy -r <session_id>`. With `--pre-create` when
+- **Antigravity (`agy`):** launches interactively via `agy -i=<prompt>` (or
+  `agy`) and re-attaches via `agy -r <session_id>` (appending `-i=<prompt>`
+  when delivering a pending prompt). With `--pre-create` when
   `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are set in the
   environment, creates the conversation over local HTTP using stdlib
   `urllib.request` (`ConversationService.CreateConversation`).

@@ -171,6 +171,16 @@ def build_codex_queue_argv(*, thread_id: str, prompt: str) -> list[str]:
     return ["codex", "queue", "--thread", thread_id, "--message", prompt, "--resume"]
 
 
+def _build_agy_argv(*, session_id: str | None, prompt: str | None) -> list[str]:
+    """Build the ``agy`` interactive launch/attach argv using ``-i=<prompt>`` quoting."""
+    argv = ["agy"]
+    if session_id:
+        argv.extend(["-r", session_id])
+    if prompt:
+        argv.append(f"-i={prompt}")
+    return argv
+
+
 def build_attach_plan(
     baton: Mapping[str, object],
     *,
@@ -207,12 +217,10 @@ def build_attach_plan(
             argv = ["codex"]
         argv = _append_positional_prompt(argv, prompt)
     elif host == "agy":
-        if session_id:
-            argv = ["agy", "-r", str(session_id)]
-            if prompt:
-                argv.extend(["-i", prompt])
-        else:
-            argv = ["agy", "-i", prompt] if prompt else ["agy"]
+        argv = _build_agy_argv(
+            session_id=str(session_id) if session_id else None,
+            prompt=prompt,
+        )
     else:
         raise AgReinError(f"attach: unsupported host {host!r}")
 
@@ -413,17 +421,18 @@ def _validate_ls_address(ls_address: str) -> str:
         raise AgReinError(
             f"agy pre-create: invalid ANTIGRAVITY_LS_ADDRESS {ls_address!r} (expected host:port)"
         )
-    parsed = urllib.parse.urlsplit(f"http://{addr}")
     try:
+        parsed = urllib.parse.urlsplit(f"http://{addr}")
+        hostname = parsed.hostname
         port = parsed.port
     except ValueError as exc:
         raise AgReinError(
-            f"agy pre-create: invalid ANTIGRAVITY_LS_ADDRESS {ls_address!r} (invalid port)"
+            f"agy pre-create: invalid ANTIGRAVITY_LS_ADDRESS {ls_address!r} (expected host:port)"
         ) from exc
     if (
         parsed.username is not None
         or parsed.password is not None
-        or not parsed.hostname
+        or not hostname
         or port is None
         or not (1 <= port <= 65535)
         or parsed.path
@@ -650,12 +659,12 @@ def run_attach_loop(
                         clear_pending_prompt=True,
                         now=now,
                     )
-                if baton["session_id"] is not None:
-                    attach_argv = ["agy", "-r", str(baton["session_id"])]
-                    if prompt_to_send:
-                        attach_argv.extend(["-i", prompt_to_send])
-                else:
-                    attach_argv = ["agy", "-i", prompt_to_send] if prompt_to_send else ["agy"]
+                attach_argv = _build_agy_argv(
+                    session_id=(
+                        str(baton["session_id"]) if baton["session_id"] is not None else None
+                    ),
+                    prompt=prompt_to_send,
+                )
         except AgReinError as exc:
             if loop and "generation conflict" in str(exc):
                 latest = store.get_baton(norm_ws)
