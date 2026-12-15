@@ -2,10 +2,11 @@
 name: handoff
 description: >-
   Use when the owner asks for a handoff: to hand off, wrap up, or pass a
-  session's unfinished work to another agent. Inventory in-flight work, let it
-  finish under tracking or stop it as the owner chooses, write the full state on
-  each owning ticket, give a short successor prompt, and keep reporting results
-  until the session ends. Not for a plain status question.
+  session's unfinished work to another agent. Inventory in-flight work, write the
+  full state on each owning ticket, and give a short successor prompt. By default
+  detach: leave external work running and stop tracking it. When the owner asks,
+  finish (keep tracking and reporting results) or stop (cancel this session's
+  work) instead. Not for a plain status question.
 ---
 
 # Handoff
@@ -14,19 +15,41 @@ Apply when the owner asks to hand off, wrap up, or move the session's work to
 another agent. A plain status question ("is the work done?") does not start a
 handoff: answer it directly from what the session is tracking.
 
-## Choose finish or stop
+## Choose detach, finish, or stop
 
-The owner says whether in-flight work runs to completion or stops now. If the
-request does not say, ask once, as a single choice, before touching anything:
-stopping cancels work.
+Use **detach** when the owner asks for a handoff without naming a mode. Do not
+ask for confirmation: detaching cancels nothing.
 
-- **finish:** leave every running and queued item alone, keep tracking it, and
-  report each result.
+- **detach (default):** keep external processes and jobs running (queued and
+  running checks, gates, landings, and detached external workers) and stop
+  tracking them in this session. Drop only this session's local waiters, timers,
+  and polling monitors; never cancel the external work itself or touch another
+  session's work. Record each running item on its owning ticket, give the
+  successor prompt, and finish the handoff immediately, without staying awake to
+  report later updates.
+- **finish (track):** leave every running and queued item alone, keep tracking
+  it, append each result to its ticket, and report it in one line until the
+  session ends.
 - **stop:** stop everything this session owns at once: cancel its queued and
   running jobs and stop its background commands and waiters. Never stop another
-  session's work. If stopping an operation midway is unsafe (a host upgrade or a
-  data migration past its point of no return), say so and let the owner confirm
+  session's work. Record partial effects and the exact command to resume or
+  rerun each item.
+
+Ask once, as a single choice, before acting only when:
+
+- the owner's wording leaves unclear whether to cancel work ("shut this down and
+  hand off"); or
+- in **stop** mode, stopping an operation midway is unsafe (a host upgrade or a
+  data migration past its point of no return). Say so and let the owner confirm
   before stopping it.
+
+Before dropping a waiter in **detach** mode, check that ending it does not cancel
+the job it watches: interrupting a client that submitted a job can cancel that
+job. If it would, leave the client running and stop following it; if the client
+itself ends with the session, treat its job as session-bound. Session-bound work
+(a background shell command or subagent that ends with the session) cannot
+survive detached. Leave it running, and say plainly on its ticket and to the
+owner that it may end with the session, with the command to rerun it.
 
 ## Inventory in-flight work first
 
@@ -41,7 +64,8 @@ closed:
 - requests sent to other sessions or people that await a reply.
 
 For each item record its owning ticket, its identifier, where its output goes,
-and when it should finish (in **stop** mode: how far it got).
+and when it should finish (in **stop** mode: how far it got). In **detach** mode,
+also record whether it survives the end of this session.
 
 ## Write the full state on each owning ticket
 
@@ -52,10 +76,16 @@ able to continue from the comment alone:
 1. **State:** branch, head, change review, environment, and log locations.
 2. **Findings with evidence:** job IDs, timestamps, and commit SHAs, marking
    what is verified and what is inferred.
-3. **In-flight items:** in **finish** mode, where each result will appear; in
-   **stop** mode, what was stopped, how far it got, any partial effects it left
-   (pushed commits, uploaded artifacts, half-applied live changes), and the
-   exact command to resume or rerun it.
+3. **In-flight items:**
+   - in **detach** mode, each running or queued item's ID, output or log path,
+     expected finish, and the exact follow-up command that reads its result;
+     state that this session no longer tracks it, and name any session-bound
+     command that cannot survive, with its rerun command;
+   - in **finish** mode, each item's ID, expected finish, and where its result
+     will appear;
+   - in **stop** mode, what was stopped, how far it got, any partial effects it
+     left (pushed commits, uploaded artifacts, half-applied live changes), and
+     the exact command to resume or rerun it.
 4. **Blocked items:** what blocks each one (a missing permission, an owner
    decision, an outage).
 5. **Next steps:** in order, with exact commands.
@@ -72,9 +102,15 @@ credentials, or tokens in a ticket comment.
 Give the owner a prompt of a few lines for the next agent: which tickets to take
 over, a pointer to the handoff comments instead of a copy of them, the immediate
 next step, and the rules that govern the work (repository instructions, the
-landing path, approval boundaries).
+landing path, approval boundaries). In **detach** mode, the immediate next step
+includes checking the items left running, because nobody else is watching them.
 
-## Keep tracking until the session ends
+## End or keep tracking, by mode
+
+In **detach** mode, the handoff ends once the ticket comments and successor
+prompt are delivered. Start no new waiter or timer, and do not stay awake for
+results or post later updates; the successor reads them with the recorded
+follow-up commands.
 
 In **finish** mode, keep watching tracked items through the host's background
 notifications or a bounded waiter, never an in-turn polling loop. When an item
@@ -82,11 +118,16 @@ finishes, append its result to the ticket and tell the owner in one line. If
 the session must end first, tell the owner which items are still running and
 where the successor reads their output.
 
-After a handoff, answer a status question plainly: what is finished, what is
-still running (IDs and expected finish), and what now belongs to the successor.
+In **stop** mode, confirm that each item this session owned has stopped, correct
+the ticket if one finished first, and end the handoff. Nothing remains to track.
+
+After a handoff in any mode, answer a status question plainly: what is finished,
+what is still running (IDs and expected finish), and what now belongs to the
+successor. In **detach** mode, check once to answer; do not resume tracking.
 
 Close the exchange with the handoff sections in
 [ticket-delivery](../ticket-delivery/SKILL.md), adding the decision sections
 from [owner-escalation](../owner-escalation/SKILL.md) when rulings or approvals
 remain open, and link the ticket comments. See the
-[worked handoff](references/worked-handoff.md) for both modes.
+[worked handoff](references/worked-handoff.md) for a detach (default), a finish,
+and a stop example.
