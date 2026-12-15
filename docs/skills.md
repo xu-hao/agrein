@@ -48,17 +48,24 @@ adapter, not a prerequisite:
   handoff examples.
 - [handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/SKILL.md)
   hands a session's unfinished work to another agent when the owner asks to hand
-  off or wrap up: it inventories in-flight work, writes the full state on each
-  owning ticket, and gives a short successor prompt. It has three modes:
-  **detach**, the default when the owner names none, leaves external work running,
+  off or wrap up—or at clean turn boundaries inside an opt-in `agrein coord`
+  session for automatic low-credit coordinator handoff: it inventories in-flight
+  work, writes the full state on each owning ticket, and gives a short successor
+  prompt. It has three modes: **detach**, the default when the owner names none
+  (and reused by automatic low-credit handoff), leaves external work running,
   stops tracking it, and ends the handoff at once; **finish** keeps tracking that
   work and reports each result until the session ends; **stop** cancels this
   session's own work and records how to resume it. It asks first only when the
   wording is unclear about cancelling work or when stopping or cutting off work
-  midway is unsafe. A plain status question does not start a handoff.
+  midway is unsafe, and never auto-hands off across open owner rulings or live
+  approvals. A plain status question does not start a handoff.
 - [Worked handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/references/worked-handoff.md)
   shows a default detach handoff (inventory, ticket comments, successor prompt,
   and closing message), a finish-mode result update, and a stop-mode record.
+- [Automatic low-credit handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/references/automatic-handoff.md)
+  covers the opt-in `agrein coord` / `agrein attach` / `agrein handoff`
+  single-baton protocol, turn-boundary quota checks, hysteresis and cooldown,
+  owner-gate safety, host launch/exit mechanics, and a worked cross-host example.
 - [workstream-coordinator](https://github.com/xu-hao/agrein/blob/main/skills/workstream-coordinator/SKILL.md)
   is the default for top-level implementation intake when a project adopts the
   agrein instructions, including the first ordinary request and later arrivals

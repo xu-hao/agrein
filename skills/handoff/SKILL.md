@@ -1,12 +1,14 @@
 ---
 name: handoff
 description: >-
-  Use when the owner asks for a handoff: to hand off, wrap up, or pass a
-  session's unfinished work to another agent. Inventory in-flight work, write the
-  full state on each owning ticket, and give a short successor prompt. By default
-  detach: leave external work running and stop tracking it. When the owner asks,
-  finish (keep tracking and reporting results) or stop (cancel this session's
-  work) instead. Not for a plain status question.
+  Use when the owner asks for a handoff—to hand off, wrap up, or pass a
+  session's unfinished work to another agent—or at clean turn boundaries inside
+  an opt-in `agrein coord` session for automatic low-credit coordinator handoff.
+  Inventory in-flight work, write the full state on each owning ticket, and give
+  a short successor prompt. By default detach: leave external work running and
+  stop tracking it. When the owner asks, finish (keep tracking and reporting
+  results) or stop (cancel this session's work) instead. Not for a plain status
+  question.
 ---
 
 # Handoff
@@ -141,6 +143,43 @@ the ticket if one finished first, and end the handoff. Nothing remains to track.
 After a handoff in any mode, answer a status question plainly: what is finished,
 what is still running (IDs and expected finish), and what now belongs to the
 successor. In **detach** mode, check once to answer; do not resume tracking.
+
+## Automatic low-credit coordinator handoff
+
+Running `claude`, `codex`, or `agy` directly keeps manual handoffs unchanged.
+Automatic cross-host coordinator handoff is opt-in and activates only inside a
+single-baton `agrein coord` session (`AGREIN_COORD_MANAGED=1`).
+
+1. **Check only at clean turn boundaries:** between tasks or completed steps
+   (never mid-edit or mid-tool sequence), run `agrein handoff --check --json`.
+   This evaluates active host headroom, hysteresis (`low_headroom_pct` and
+   `min_target_headroom_pct`), and cooldown (`cooldown_seconds`) without
+   mutating state.
+2. **Respect owner gates and unsafe session-bound work:** never auto-handoff
+   while waiting on an unsettled product/policy ruling or a per-operation live
+   approval under [owner-escalation](../owner-escalation/SKILL.md), or while a
+   session-bound command unsafe to cut off midway is running. Resolve the gate
+   or operation first; hand off manually only if the owner asks.
+3. **Reuse detach mode and transfer the single baton:** when `should_handoff` is
+   `true` and no gate blocks handoff:
+   - inventory in-flight work and post full state on every owning ticket in
+     **detach** mode so external jobs survive and the successor continues from
+     the ticket comments alone;
+   - write only the short successor prompt (referencing those ticket comments,
+     immediate next checks, and governing rules) and run
+     `agrein handoff --auto --prompt-file <path> --reason "<summary>"` (adding
+     `--pre-create` when pre-warming a supported target session);
+   - if `--auto` reports `no_eligible_target` or `cooldown_active`, the active
+     baton is preserved—continue working or report low credit to the owner
+     without releasing it.
+4. **Report the new holder and exit cleanly:** state which host and baton
+   generation/session now hold the workstream, then exit the outgoing TUI
+   cleanly (`/exit`, `Ctrl+D`, or `Ctrl+Z` on `claude attach`) so `agrein coord`
+   switches the same terminal directly to the successor host. Never call
+   `claude stop <own-id>` synchronously from inside Claude's own tool call.
+
+See [automatic low-credit handoff](references/automatic-handoff.md) for the
+baton lifecycle, host launch/exit mechanics, and a worked cross-host example.
 
 Close the exchange with the handoff sections in
 [ticket-delivery](../ticket-delivery/SKILL.md), adding the decision sections
