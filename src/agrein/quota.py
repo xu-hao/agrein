@@ -25,6 +25,7 @@ DEFAULT_QUOTA_CMD: tuple[str, ...] = ("agr", "usage", "show", "--json")
 def resolve_quota_cmd(
     coord: CoordConfig,
     *,
+    config_dir: Path | None = None,
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> list[str]:
@@ -40,9 +41,11 @@ def resolve_quota_cmd(
             )
         exe = coord.quota_cmd[0]
         if os.path.sep in exe or (os.path.altsep and os.path.altsep in exe):
-            candidate = Path(exe)
-            if not candidate.is_absolute() and cwd is not None:
-                candidate = cwd / candidate
+            candidate = Path(exe).expanduser()
+            if not candidate.is_absolute():
+                base_dir = config_dir if config_dir is not None else cwd
+                if base_dir is not None:
+                    candidate = base_dir / candidate
             if not candidate.exists():
                 raise AgReinError(f"quota: configured quota_cmd executable not found: {exe}")
             return [str(candidate), *coord.quota_cmd[1:]]
@@ -163,12 +166,13 @@ def parse_usage_snapshot(raw: object) -> dict[str, object]:
 def fetch_usage_snapshot(
     coord: CoordConfig,
     *,
+    config_dir: Path | None = None,
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
     timeout: float = 30.0,
 ) -> dict[str, object]:
     """Execute the configured/auto-detected quota command and parse its snapshot."""
-    argv = resolve_quota_cmd(coord, cwd=cwd, env=env)
+    argv = resolve_quota_cmd(coord, config_dir=config_dir, cwd=cwd, env=env)
     run_env = dict(os.environ if env is None else env)
     try:
         proc = subprocess.run(
@@ -260,12 +264,14 @@ def evaluate_handoff(
             active_reasons.append("eligible_as_host_native is true (no reported window percentages)")
 
     cooldown_remaining_seconds = 0.0
+    cooldown_active = False
     if last_handoff_at is not None:
         last_dt = parse_iso_datetime(last_handoff_at, field="last_handoff_at")
         elapsed = (now_dt - last_dt).total_seconds()
         if elapsed < float(coord.cooldown_seconds):
-            cooldown_remaining_seconds = round(float(coord.cooldown_seconds) - elapsed, 3)
-    cooldown_active = cooldown_remaining_seconds > 0.0
+            cooldown_active = True
+            remaining = float(coord.cooldown_seconds) - elapsed
+            cooldown_remaining_seconds = math.ceil(round(remaining, 9) * 1000.0) / 1000.0
 
     hosts_report: dict[str, dict[str, object]] = {}
     strict_candidates: list[tuple[float, int, str]] = []

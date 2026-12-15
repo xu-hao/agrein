@@ -105,6 +105,16 @@ def normalize_identifier(value: object, *, field: str, max_len: int = 512) -> st
     return text
 
 
+def normalize_host_session_id(value: object, *, field: str, max_len: int = 512) -> str:
+    """Validate a host session or attach ID passed to host CLIs (no leading ``-`` or whitespace)."""
+    text = normalize_identifier(value, field=field, max_len=max_len)
+    if text.startswith("-"):
+        raise AgReinError(f"{field}: must not start with '-' (got {value!r})")
+    if any(ch.isspace() for ch in text):
+        raise AgReinError(f"{field}: must not contain whitespace (got {value!r})")
+    return text
+
+
 def normalize_profile_name(value: object, *, field: str = "profile") -> str:
     """Validate a routing profile name matching ``[A-Za-z0-9_-]+``."""
     if not isinstance(value, str):

@@ -20,6 +20,7 @@ from .validation import (
     normalize_generation,
     normalize_handoff_trigger,
     normalize_host,
+    normalize_host_session_id,
     normalize_identifier,
     normalize_launch_mode,
     normalize_prompt,
@@ -834,6 +835,7 @@ class TopologyStore:
 
     @staticmethod
     def _validate_baton_caller(
+        conn: sqlite3.Connection,
         existing: sqlite3.Row,
         *,
         workstream: str,
@@ -841,6 +843,7 @@ class TopologyStore:
         expected_generation: int | None,
         caller_host: str | None,
         caller_session_id: str | None,
+        caller_role: str | None = None,
     ) -> None:
         if expected_generation is not None and int(existing["generation"]) != expected_generation:
             raise AgReinError(
@@ -848,22 +851,53 @@ class TopologyStore:
                 f"expected {expected_generation}, found {existing['generation']} "
                 f"(held by {existing['host']})"
             )
+        if caller_role is not None and caller_role != "workstream-coordinator":
+            raise AgReinError(
+                f"{action}: caller role {caller_role!r} cannot transfer or release "
+                f"coordinator baton for workstream {workstream!r}"
+            )
         if caller_host is not None and caller_host != existing["host"]:
             raise AgReinError(
                 f"{action}: caller host {caller_host!r} does not hold the baton for "
                 f"workstream {workstream!r} (held by {existing['host']!r})"
             )
         if (
-            caller_host == existing["host"]
-            and existing["session_id"] is not None
+            existing["session_id"] is not None
             and caller_session_id is not None
             and caller_session_id != existing["session_id"]
         ):
+            caller_label = (
+                f"{caller_host}:{caller_session_id}"
+                if caller_host is not None
+                else repr(caller_session_id)
+            )
             raise AgReinError(
-                f"{action}: caller session {caller_host}:{caller_session_id} does not hold "
+                f"{action}: caller session {caller_label} does not hold "
                 f"the baton for workstream {workstream!r} "
                 f"(held by {existing['host']}:{existing['session_id']})"
             )
+        if caller_session_id is not None:
+            same_host_row = conn.execute(
+                "SELECT role FROM sessions WHERE host = ? AND session_id = ?",
+                (existing["host"], caller_session_id),
+            ).fetchone()
+            if same_host_row is not None and same_host_row["role"] != "workstream-coordinator":
+                raise AgReinError(
+                    f"{action}: caller session {existing['host']}:{caller_session_id} has "
+                    f"delegated role {same_host_row['role']!r} and cannot transfer or release "
+                    f"coordinator baton for workstream {workstream!r}"
+                )
+            if same_host_row is None and caller_host is None:
+                other_host_row = conn.execute(
+                    "SELECT host, role FROM sessions WHERE session_id = ? LIMIT 1",
+                    (caller_session_id,),
+                ).fetchone()
+                if other_host_row is not None:
+                    raise AgReinError(
+                        f"{action}: caller session {other_host_row['host']}:{caller_session_id} "
+                        f"does not hold the baton for workstream {workstream!r} "
+                        f"(held by {existing['host']!r})"
+                    )
 
     @staticmethod
     def _release_outgoing_sessions_in_tx(
@@ -880,10 +914,14 @@ class TopologyStore:
                 continue
             seen.add(sid)
             existing = conn.execute(
-                "SELECT status FROM sessions WHERE host = ? AND session_id = ?",
+                "SELECT role, status FROM sessions WHERE host = ? AND session_id = ?",
                 (host, sid),
             ).fetchone()
-            if existing is not None and existing["status"] == "active":
+            if (
+                existing is not None
+                and existing["status"] == "active"
+                and existing["role"] == "workstream-coordinator"
+            ):
                 _release_session_row_in_tx(
                     conn,
                     host=host,
@@ -911,8 +949,16 @@ class TopologyStore:
         """Create or override a single-baton coordinator record and append an audit row."""
         norm_ws = normalize_workstream(workstream)
         norm_host = normalize_host(host)
-        norm_sid = normalize_identifier(session_id, field="session_id") if session_id is not None else None
-        norm_attach = normalize_identifier(attach_id, field="attach_id") if attach_id is not None else None
+        norm_sid = (
+            normalize_host_session_id(session_id, field="session_id")
+            if session_id is not None
+            else None
+        )
+        norm_attach = (
+            normalize_host_session_id(attach_id, field="attach_id")
+            if attach_id is not None
+            else None
+        )
         norm_mode = normalize_launch_mode(launch_mode)
         if status not in ("pending_launch", "active"):
             raise AgReinError(
@@ -1055,8 +1101,16 @@ class TopologyStore:
         """Atomically transition a baton to ``active`` (CAS on *expected_generation*)."""
         norm_ws = normalize_workstream(workstream)
         norm_gen = normalize_generation(expected_generation)
-        norm_sid = normalize_identifier(session_id, field="session_id") if session_id is not None else None
-        norm_attach = normalize_identifier(attach_id, field="attach_id") if attach_id is not None else None
+        norm_sid = (
+            normalize_host_session_id(session_id, field="session_id")
+            if session_id is not None
+            else None
+        )
+        norm_attach = (
+            normalize_host_session_id(attach_id, field="attach_id")
+            if attach_id is not None
+            else None
+        )
         norm_mode = normalize_launch_mode(launch_mode) if launch_mode is not None else None
         timestamp = utc_now(now)
 
@@ -1116,18 +1170,19 @@ class TopologyStore:
         expected_generation: int | None = None,
         caller_host: str | None = None,
         caller_session_id: str | None = None,
+        caller_role: str | None = None,
         now: str | None = None,
     ) -> tuple[dict[str, object], dict[str, object], list[str]]:
         """Atomically transfer a coordinator baton using CAS and append an audit record."""
         norm_ws = normalize_workstream(workstream)
         norm_to_host = normalize_host(to_host, field="to_host")
         norm_to_sid = (
-            normalize_identifier(to_session_id, field="to_session_id")
+            normalize_host_session_id(to_session_id, field="to_session_id")
             if to_session_id is not None
             else None
         )
         norm_to_attach = (
-            normalize_identifier(to_attach_id, field="to_attach_id")
+            normalize_host_session_id(to_attach_id, field="to_attach_id")
             if to_attach_id is not None
             else None
         )
@@ -1154,6 +1209,9 @@ class TopologyStore:
             if caller_session_id is not None
             else None
         )
+        norm_caller_role = (
+            normalize_role(caller_role, field="caller_role") if caller_role is not None else None
+        )
         timestamp = utc_now(now)
 
         with self.write_transaction() as conn:
@@ -1165,12 +1223,14 @@ class TopologyStore:
                 raise AgReinError(f"handoff: no active coordinator baton for workstream {norm_ws!r}")
 
             self._validate_baton_caller(
+                conn,
                 existing,
                 workstream=norm_ws,
                 action="handoff",
                 expected_generation=norm_expected_gen,
                 caller_host=norm_caller_host,
                 caller_session_id=norm_caller_sid,
+                caller_role=norm_caller_role,
             )
 
             old_gen = int(existing["generation"])
@@ -1263,6 +1323,7 @@ class TopologyStore:
         expected_generation: int | None = None,
         caller_host: str | None = None,
         caller_session_id: str | None = None,
+        caller_role: str | None = None,
         reason: str | None = None,
         now: str | None = None,
     ) -> tuple[dict[str, object], list[str]]:
@@ -1279,6 +1340,9 @@ class TopologyStore:
             if caller_session_id is not None
             else None
         )
+        norm_caller_role = (
+            normalize_role(caller_role, field="caller_role") if caller_role is not None else None
+        )
         norm_reason = normalize_reason(reason) if reason is not None else None
         timestamp = utc_now(now)
 
@@ -1291,12 +1355,14 @@ class TopologyStore:
                 raise AgReinError(f"handoff: no active coordinator baton for workstream {norm_ws!r}")
 
             self._validate_baton_caller(
+                conn,
                 existing,
                 workstream=norm_ws,
                 action="handoff",
                 expected_generation=norm_expected_gen,
                 caller_host=norm_caller_host,
                 caller_session_id=norm_caller_sid,
+                caller_role=norm_caller_role,
             )
 
             old_gen = int(existing["generation"])

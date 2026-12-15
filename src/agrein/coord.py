@@ -10,6 +10,7 @@ import shutil
 import subprocess
 from typing import TextIO
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -23,9 +24,11 @@ from .validation import (
     normalize_claude_launch_mode,
     normalize_generation,
     normalize_host,
+    normalize_host_session_id,
     normalize_identifier,
     normalize_prompt,
     normalize_reason,
+    normalize_role,
     normalize_workstream,
 )
 
@@ -132,6 +135,23 @@ def build_child_env(
     return child
 
 
+def detect_caller_role(env: Mapping[str, str]) -> str | None:
+    """Return normalized ``AGREIN_ROLE`` from *env*, or ``None`` if unset."""
+    raw_role = env.get("AGREIN_ROLE")
+    if raw_role and raw_role.strip():
+        return normalize_role(raw_role, field="AGREIN_ROLE")
+    return None
+
+
+def _append_positional_prompt(argv: list[str], prompt: str | None) -> list[str]:
+    """Append a positional prompt safely, inserting ``--`` if *prompt* starts with ``-``."""
+    if not prompt:
+        return argv
+    if prompt.startswith("-"):
+        return [*argv, "--", prompt]
+    return [*argv, prompt]
+
+
 def build_claude_bg_argv(
     *,
     prompt: str | None = None,
@@ -141,13 +161,13 @@ def build_claude_bg_argv(
     argv = ["claude", "--bg"]
     if resume_session_id:
         argv.extend(["--resume", resume_session_id])
-    if prompt:
-        argv.append(prompt)
-    return argv
+    return _append_positional_prompt(argv, prompt)
 
 
 def build_codex_queue_argv(*, thread_id: str, prompt: str) -> list[str]:
     """Build the ``codex queue`` argv for waking an existing Codex coordinator thread."""
+    if prompt.startswith("-"):
+        return ["codex", "queue", "--thread", thread_id, f"--message={prompt}", "--resume"]
     return ["codex", "queue", "--thread", thread_id, "--message", prompt, "--resume"]
 
 
@@ -161,7 +181,7 @@ def build_attach_plan(
     launch_mode = str(baton["launch_mode"])
     session_id = baton["session_id"]
     attach_id = baton["attach_id"]
-    prompt = baton["pending_prompt"]
+    prompt = str(baton["pending_prompt"]) if baton["pending_prompt"] is not None else None
 
     pre_launch_argv: list[str] | None = None
     if host == "claude":
@@ -170,7 +190,7 @@ def build_attach_plan(
                 argv = ["claude", "attach", str(attach_id)]
             else:
                 pre_launch_argv = build_claude_bg_argv(
-                    prompt=str(prompt) if prompt is not None else None,
+                    prompt=prompt,
                     resume_session_id=str(session_id) if session_id is not None else None,
                 )
                 argv = ["claude", "attach", "<attach_id>"]
@@ -179,22 +199,20 @@ def build_attach_plan(
                 argv = ["claude", "--resume", str(session_id)]
             else:
                 argv = ["claude", "--session-id", "<session_uuid>"]
-            if prompt:
-                argv.append(str(prompt))
+            argv = _append_positional_prompt(argv, prompt)
     elif host == "codex":
         if session_id:
             argv = ["codex", "resume", str(session_id)]
         else:
             argv = ["codex"]
-        if prompt:
-            argv.append(str(prompt))
+        argv = _append_positional_prompt(argv, prompt)
     elif host == "agy":
         if session_id:
             argv = ["agy", "-r", str(session_id)]
             if prompt:
-                argv.extend(["-i", str(prompt)])
+                argv.extend(["-i", prompt])
         else:
-            argv = ["agy", "-i", str(prompt)] if prompt else ["agy"]
+            argv = ["agy", "-i", prompt] if prompt else ["agy"]
     else:
         raise AgReinError(f"attach: unsupported host {host!r}")
 
@@ -311,7 +329,7 @@ def resolve_claude_session_id(
         if attach_id in short_candidates or (full_sid is not None and full_sid.startswith(attach_id)):
             if full_sid is not None:
                 try:
-                    return normalize_identifier(full_sid, field="session_id")
+                    return normalize_host_session_id(full_sid, field="session_id")
                 except AgReinError:
                     return None
     return None
@@ -384,6 +402,40 @@ def precreate_codex_queue(
         raise AgReinError(f"codex queue failed (exit {proc.returncode}): {detail}")
 
 
+def _validate_ls_address(ls_address: str) -> str:
+    addr = ls_address.strip()
+    if (
+        not addr
+        or has_control_chars(addr)
+        or any(ch.isspace() or ch in "/?#@\\" for ch in addr)
+        or ":" not in addr
+    ):
+        raise AgReinError(
+            f"agy pre-create: invalid ANTIGRAVITY_LS_ADDRESS {ls_address!r} (expected host:port)"
+        )
+    parsed = urllib.parse.urlsplit(f"http://{addr}")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise AgReinError(
+            f"agy pre-create: invalid ANTIGRAVITY_LS_ADDRESS {ls_address!r} (invalid port)"
+        ) from exc
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or not parsed.hostname
+        or port is None
+        or not (1 <= port <= 65535)
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise AgReinError(
+            f"agy pre-create: invalid ANTIGRAVITY_LS_ADDRESS {ls_address!r} (expected host:port)"
+        )
+    return addr
+
+
 def precreate_agy_conversation(
     *,
     ls_address: str,
@@ -394,16 +446,7 @@ def precreate_agy_conversation(
     timeout: float = 15.0,
 ) -> str:
     """Create an Antigravity conversation via local ``ConversationService.CreateConversation``."""
-    addr = ls_address.strip()
-    if (
-        not addr
-        or has_control_chars(addr)
-        or any(ch.isspace() or ch in "/?#" for ch in addr)
-        or ":" not in addr
-    ):
-        raise AgReinError(
-            f"agy pre-create: invalid ANTIGRAVITY_LS_ADDRESS {ls_address!r} (expected host:port)"
-        )
+    addr = _validate_ls_address(ls_address)
     token = csrf_token.strip()
     if not token or has_control_chars(token):
         raise AgReinError("agy pre-create: invalid ANTIGRAVITY_CSRF_TOKEN")
@@ -451,7 +494,7 @@ def precreate_agy_conversation(
         raise AgReinError(
             "agy pre-create: CreateConversation response missing conversation.id"
         )
-    return normalize_identifier(conv_id, field="conversation.id")
+    return normalize_host_session_id(conv_id, field="conversation.id")
 
 
 def _attach_hint(workstream: str) -> str:
@@ -520,6 +563,11 @@ def run_attach_loop(
         prompt_to_send = str(baton["pending_prompt"]) if baton["pending_prompt"] is not None else None
         child_env = build_child_env(baton, state_root=config.roots.state_root, base_env=env)
 
+        if host not in ("claude", "codex", "agy"):
+            raise AgReinError(f"attach: unsupported host {host!r}")
+        # Resolve executable BEFORE mutating baton status, clearing pending_prompt, or minting a UUID.
+        exe = _resolve_executable(host, child_env, action="attach")
+
         try:
             if host == "claude" and launch_mode == "claude-bg":
                 if baton["attach_id"] is None:
@@ -552,7 +600,7 @@ def run_attach_loop(
                 attach_argv = ["claude", "attach", str(baton["attach_id"])]
 
             elif host == "claude":
-                if baton["status"] == "pending_launch" and baton["session_id"] is None:
+                if baton["session_id"] is None:
                     new_sid = str(uuid.uuid4())
                     baton = store.activate_baton(
                         workstream=norm_ws,
@@ -564,7 +612,9 @@ def run_attach_loop(
                     child_env = build_child_env(
                         baton, state_root=config.roots.state_root, base_env=env
                     )
-                    attach_argv = ["claude", "--session-id", new_sid]
+                    attach_argv = _append_positional_prompt(
+                        ["claude", "--session-id", new_sid], prompt_to_send
+                    )
                 else:
                     if baton["status"] == "pending_launch" or baton["pending_prompt"] is not None:
                         baton = store.activate_baton(
@@ -573,9 +623,9 @@ def run_attach_loop(
                             clear_pending_prompt=True,
                             now=now,
                         )
-                    attach_argv = ["claude", "--resume", str(baton["session_id"])]
-                if prompt_to_send:
-                    attach_argv.append(prompt_to_send)
+                    attach_argv = _append_positional_prompt(
+                        ["claude", "--resume", str(baton["session_id"])], prompt_to_send
+                    )
 
             elif host == "codex":
                 if baton["status"] == "pending_launch" or baton["pending_prompt"] is not None:
@@ -585,14 +635,14 @@ def run_attach_loop(
                         clear_pending_prompt=True,
                         now=now,
                     )
-                if baton["session_id"] is not None:
-                    attach_argv = ["codex", "resume", str(baton["session_id"])]
-                else:
-                    attach_argv = ["codex"]
-                if prompt_to_send:
-                    attach_argv.append(prompt_to_send)
+                base_argv = (
+                    ["codex", "resume", str(baton["session_id"])]
+                    if baton["session_id"] is not None
+                    else ["codex"]
+                )
+                attach_argv = _append_positional_prompt(base_argv, prompt_to_send)
 
-            elif host == "agy":
+            else:
                 if baton["status"] == "pending_launch" or baton["pending_prompt"] is not None:
                     baton = store.activate_baton(
                         workstream=norm_ws,
@@ -606,8 +656,6 @@ def run_attach_loop(
                         attach_argv.extend(["-i", prompt_to_send])
                 else:
                     attach_argv = ["agy", "-i", prompt_to_send] if prompt_to_send else ["agy"]
-            else:
-                raise AgReinError(f"attach: unsupported host {host!r}")
         except AgReinError as exc:
             if loop and "generation conflict" in str(exc):
                 latest = store.get_baton(norm_ws)
@@ -619,7 +667,6 @@ def run_attach_loop(
                     continue
             raise
 
-        exe = _resolve_executable(attach_argv[0], child_env, action="attach")
         run_argv = [exe, *attach_argv[1:]]
         try:
             proc = subprocess.run(run_argv, cwd=cwd, env=child_env, check=False)
@@ -733,7 +780,10 @@ def coord_start(
         if norm_host is not None:
             selected_host = norm_host
         else:
-            snapshot = fetch_usage_snapshot(config.coord, cwd=cwd, env=env)
+            config_dir = config.config_path.parent if config.config_path is not None else None
+            snapshot = fetch_usage_snapshot(
+                config.coord, config_dir=config_dir, cwd=cwd, env=env
+            )
             selected_host, quota_selection = select_initial_host(snapshot, coord=config.coord)
 
         launch_mode = (
@@ -805,13 +855,16 @@ def handoff_check(
         raise AgReinError(
             f"handoff --check: no active coordinator baton for workstream {norm_ws!r}"
         )
-    if norm_gen is not None and int(baton["generation"]) != norm_gen:
+    _, _, managed_gen = detect_caller_identity(env, workstream=norm_ws)
+    effective_gen = norm_gen if norm_gen is not None else managed_gen
+    if effective_gen is not None and int(baton["generation"]) != effective_gen:
         raise AgReinError(
             f"handoff --check: generation conflict for workstream {norm_ws!r}: "
-            f"expected {norm_gen}, found {baton['generation']} (held by {baton['host']})"
+            f"expected {effective_gen}, found {baton['generation']} (held by {baton['host']})"
         )
 
-    snapshot = fetch_usage_snapshot(config.coord, cwd=cwd, env=env)
+    config_dir = config.config_path.parent if config.config_path is not None else None
+    snapshot = fetch_usage_snapshot(config.coord, config_dir=config_dir, cwd=cwd, env=env)
     evaluation = evaluate_handoff(
         snapshot,
         active_host=str(baton["host"]),
@@ -855,7 +908,7 @@ def handoff_execute(
     norm_prompt = normalize_prompt(prompt, field="--prompt") if prompt is not None else None
     norm_reason = normalize_reason(reason, field="--reason") if reason is not None else None
     norm_resume = (
-        normalize_identifier(resume_session_id, field="--resume-session-id")
+        normalize_host_session_id(resume_session_id, field="--resume-session-id")
         if resume_session_id is not None
         else None
     )
@@ -868,6 +921,7 @@ def handoff_execute(
         raise AgReinError(f"handoff: no active coordinator baton for workstream {norm_ws!r}")
 
     caller_host, caller_sid, managed_gen = detect_caller_identity(env, workstream=norm_ws)
+    caller_role = detect_caller_role(env)
     cas_generation = (
         norm_expected
         if norm_expected is not None
@@ -879,25 +933,47 @@ def handoff_execute(
             f"handoff: generation conflict for workstream {norm_ws!r}: "
             f"expected {cas_generation}, found {baton['generation']} (held by {baton['host']})"
         )
+    if caller_role is not None and caller_role != "workstream-coordinator":
+        raise AgReinError(
+            f"handoff: caller role {caller_role!r} cannot transfer or release "
+            f"coordinator baton for workstream {norm_ws!r}"
+        )
     if caller_host is not None and caller_host != baton["host"]:
         raise AgReinError(
             f"handoff: caller host {caller_host!r} does not hold the baton for "
             f"workstream {norm_ws!r} (held by {baton['host']!r})"
         )
     if (
-        caller_host == baton["host"]
-        and baton["session_id"] is not None
+        baton["session_id"] is not None
         and caller_sid is not None
         and caller_sid != baton["session_id"]
     ):
+        caller_label = f"{caller_host}:{caller_sid}" if caller_host is not None else repr(caller_sid)
         raise AgReinError(
-            f"handoff: caller session {caller_host}:{caller_sid} does not hold "
+            f"handoff: caller session {caller_label} does not hold "
             f"the baton for workstream {norm_ws!r} (held by {baton['host']}:{baton['session_id']})"
         )
+    if caller_sid is not None:
+        same_host_session = store.get_session(host=str(baton["host"]), session_id=caller_sid)
+        if same_host_session is not None and same_host_session["role"] != "workstream-coordinator":
+            raise AgReinError(
+                f"handoff: caller session {baton['host']}:{caller_sid} has delegated role "
+                f"{same_host_session['role']!r} and cannot transfer or release coordinator baton "
+                f"for workstream {norm_ws!r}"
+            )
+        if same_host_session is None and caller_host is None:
+            snap = store.snapshot()
+            for row in snap.sessions:
+                if row["session_id"] == caller_sid and row["host"] != baton["host"]:
+                    raise AgReinError(
+                        f"handoff: caller session {row['host']}:{caller_sid} does not hold "
+                        f"the baton for workstream {norm_ws!r} (held by {baton['host']!r})"
+                    )
 
     check_result: dict[str, object] | None = None
     if auto:
-        snapshot = fetch_usage_snapshot(config.coord, cwd=cwd, env=env)
+        config_dir = config.config_path.parent if config.config_path is not None else None
+        snapshot = fetch_usage_snapshot(config.coord, config_dir=config_dir, cwd=cwd, env=env)
         check_result = evaluate_handoff(
             snapshot,
             active_host=str(baton["host"]),
@@ -984,25 +1060,32 @@ def handoff_execute(
             launch_mode = "interactive"
     elif target_host == "agy":
         if pre_create:
-            ls_addr = env.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
-            csrf = env.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
-            if ls_addr and csrf:
-                to_session_id = precreate_agy_conversation(
-                    ls_address=ls_addr,
-                    csrf_token=csrf,
-                    workstream=norm_ws,
-                    prompt=norm_prompt,
-                    project_id=env.get("ANTIGRAVITY_PROJECT_ID"),
-                )
-                launch_mode = "agy-ls"
-                pending_prompt = None
-                pre_created = True
-            else:
+            if norm_resume is not None:
                 launch_mode = "interactive"
                 pre_create_skipped_reason = (
-                    "ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are not set; "
-                    "successor launches via agy -i on attach"
+                    "--resume-session-id was specified; preserving existing conversation for "
+                    "`agy -r` instead of creating a new conversation"
                 )
+            else:
+                ls_addr = env.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+                csrf = env.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+                if ls_addr and csrf:
+                    to_session_id = precreate_agy_conversation(
+                        ls_address=ls_addr,
+                        csrf_token=csrf,
+                        workstream=norm_ws,
+                        prompt=norm_prompt,
+                        project_id=env.get("ANTIGRAVITY_PROJECT_ID"),
+                    )
+                    launch_mode = "agy-ls"
+                    pending_prompt = None
+                    pre_created = True
+                else:
+                    launch_mode = "interactive"
+                    pre_create_skipped_reason = (
+                        "ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are not set; "
+                        "successor launches via agy -i on attach"
+                    )
         else:
             launch_mode = "interactive"
     else:
@@ -1020,6 +1103,7 @@ def handoff_execute(
         expected_generation=cas_generation,
         caller_host=caller_host,
         caller_session_id=caller_sid,
+        caller_role=caller_role,
         now=now,
     )
 
@@ -1065,12 +1149,14 @@ def handoff_release(
     """Release an active coordinator baton cleanly when finishing a workstream."""
     norm_ws = normalize_workstream(workstream)
     caller_host, caller_sid, managed_gen = detect_caller_identity(env, workstream=norm_ws)
+    caller_role = detect_caller_role(env)
     cas_generation = expected_generation if expected_generation is not None else managed_gen
     baton, released_sessions = store.release_baton(
         workstream=norm_ws,
         expected_generation=cas_generation,
         caller_host=caller_host,
         caller_session_id=caller_sid,
+        caller_role=caller_role,
         reason=reason,
         now=now,
     )
@@ -1091,6 +1177,7 @@ __all__ = [
     "build_codex_queue_argv",
     "coord_start",
     "detect_caller_identity",
+    "detect_caller_role",
     "handoff_check",
     "handoff_execute",
     "handoff_release",

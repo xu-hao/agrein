@@ -44,7 +44,8 @@ require_routed_spawns = false
 epic_coordinator = "coordinator"
 
 [coord]
-# Optional quota command (omit to auto-detect `agr usage show --json`; set `[]` to disable).
+# Optional quota command (omit to auto-detect `agr usage show --json`; set `[]` to disable;
+# relative paths resolve from agrein.toml's directory).
 # quota_cmd = ["agr", "usage", "show", "--json"]
 host_priority = ["agy", "claude", "codex"]
 low_headroom_pct = 10.0
