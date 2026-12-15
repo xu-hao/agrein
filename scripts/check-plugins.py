@@ -9,6 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_COUNT = 6
+HOOK_COUNT = 1
 
 
 def run(*command):
@@ -34,6 +35,9 @@ def validate_agy(path, *, strict=False):
     count = report["components"]["skills"]
     if type(count) is not int or count != SKILL_COUNT:
         raise ValueError(f"Expected {SKILL_COUNT} skills in {path}, got {count!r}")
+    hooks = report["components"]["hooks"]
+    if type(hooks) is not int or hooks != HOOK_COUNT:
+        raise ValueError(f"Expected {HOOK_COUNT} hook manifest in {path}, got {hooks!r}")
 
 
 def main():
@@ -49,6 +53,7 @@ def main():
         shutil.copytree(ROOT / ".antigravity-plugin", payload / ".antigravity-plugin")
         shutil.copytree(ROOT / "skills", payload / "skills")
         shutil.copy2(ROOT / "AGENTS.snippet.md", payload / "AGENTS.snippet.md")
+        shutil.copy2(ROOT / "hooks.json", payload / "hooks.json")
         validate_agy(payload, strict=True)
     print("Verified Claude manifests and Antigravity checkout/exact payload; no installs")
 

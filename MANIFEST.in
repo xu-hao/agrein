@@ -3,10 +3,11 @@ include AGENTS.snippet.md
 include .readthedocs.yaml
 include .howhard-description
 include agcoord.toml gardenia.toml
-include plugin.json
+include plugin.json hooks.json
 recursive-include .agents *
 recursive-include .claude-plugin *
 recursive-include .antigravity-plugin *
+recursive-include hooks *
 recursive-include skills *
 recursive-include docs *
 prune docs/_build

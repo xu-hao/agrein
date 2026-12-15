@@ -22,11 +22,11 @@ SKILLS = (
     "workstream-coordinator",
 )
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json")
-PACKAGE_DIRS = ("src", "skills", "docs", "scripts", "tests", ".agents", ".claude-plugin", ".antigravity-plugin")
+PACKAGE_DIRS = ("src", "skills", "hooks", "docs", "scripts", "tests", ".agents", ".claude-plugin", ".antigravity-plugin")
 PACKAGE_FILES = (
     "CLAUDE.md", "AGENTS.md", "AGENTS.snippet.md", "README.md", "CHANGELOG.md", "LICENSE",
     "pyproject.toml", "MANIFEST.in", ".howhard-description", ".readthedocs.yaml", "plugin.json",
-    "agcoord.toml", "gardenia.toml",
+    "hooks.json", "agcoord.toml", "gardenia.toml",
 )
 
 
@@ -93,6 +93,7 @@ def check_wheel(wheel: Path, expected: str) -> None:
             "agrein/config.py",
             "agrein/coord.py",
             "agrein/files.py",
+            "agrein/hooks.py",
             "agrein/pre_plan.py",
             "agrein/quota.py",
             "agrein/state.py",
@@ -146,6 +147,12 @@ def check_sdist(sdist: Path, expected: str) -> None:
             parsed = json.load(member)
             assert parsed["name"] == "agrein"
             assert [p["name"] for p in parsed["plugins"]] == ["agrein"]
+        for hook_manifest in ("hooks.json", "hooks/hooks.json"):
+            assert f"{prefix}/{hook_manifest}" in names, f"Missing {hook_manifest} in sdist"
+            member = archive.extractfile(f"{prefix}/{hook_manifest}")
+            assert member is not None, f"Missing {hook_manifest} in sdist"
+            parsed = json.load(member)
+            assert isinstance(parsed, dict) and parsed
         for expected_path in (
             "docs/index.md",
             "docs/contributing.md",
@@ -153,7 +160,9 @@ def check_sdist(sdist: Path, expected: str) -> None:
             "scripts/check",
             "scripts/check-plugins.py",
             "scripts/verify-wheel.py",
+            "src/agrein/hooks.py",
             "tests/test_coord_handoff.py",
+            "tests/test_hooks_cross_host.py",
             "tests/test_plugin_package.py",
             "tests/test_topology_and_pre_plan.py",
         ):
@@ -405,6 +414,59 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
         assert rel_out["format"] == "agrein-handoff-release-v1"
         assert rel_out["released"] is True
         assert rel_out["baton"]["status"] == "released"
+
+        # Layer 2 hook smoke checks in the clean stdlib-only wheel venv.
+        hook_start = subprocess.run(
+            [str(agrein), "hook", "session-start", "--host", "claude"],
+            input=json.dumps({"session_id": "wheel-hook-top", "cwd": str(work_dir)}),
+            cwd=work_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert hook_start.returncode == 0, hook_start.stdout + hook_start.stderr
+        assert json.loads(hook_start.stdout)["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+
+        subprocess.run(
+            [
+                str(agrein),
+                "session",
+                "register",
+                "--host",
+                "agy",
+                "--session-id",
+                "wheel-leaf",
+                "--role",
+                "leaf-worker",
+                "--ticket",
+                "#60",
+            ],
+            cwd=work_dir,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        hook_deny = subprocess.run(
+            [str(agrein), "hook", "pre-tool", "--host", "agy"],
+            input=json.dumps(
+                {
+                    "conversationId": "wheel-leaf",
+                    "cwd": str(work_dir),
+                    "toolCall": {"name": "swarm", "args": {"action": "add", "name": "sub"}},
+                }
+            ),
+            cwd=work_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert hook_deny.returncode == 0, hook_deny.stdout + hook_deny.stderr
+        deny_payload_out = json.loads(hook_deny.stdout)
+        assert deny_payload_out["decision"] == "deny"
+        assert "leaf-worker" in deny_payload_out["reason"]
 
 
 def main() -> None:

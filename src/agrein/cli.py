@@ -19,6 +19,7 @@ from .coord import (
     run_attach_loop,
 )
 from .files import refuse_symlink
+from .hooks import HOOK_EVENTS, run_hook
 from .pre_plan import (
     PrePlanError,
     choose_pre_plan_start_dir,
@@ -67,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = _make_common_parent()
     parser = argparse.ArgumentParser(
         prog="agrein",
-        description="Manage agrein delegation topology state and Layer 1 pre-plan admission.",
+        description="Manage agrein delegation topology state, Layer 1 pre-plan admission, and Layer 2 hooks.",
     )
     parser.add_argument(
         "--version",
@@ -342,6 +343,25 @@ def build_parser() -> argparse.ArgumentParser:
         "pre-plan",
         parents=[common],
         help="Read agroute-pre-plan-v1 JSON from stdin and enforce delegation topology.",
+    )
+
+    # agrein hook
+    hook_parser = subparsers.add_parser(
+        "hook",
+        parents=[common],
+        help="Read host lifecycle hook JSON from stdin and emit host-native JSON on stdout.",
+    )
+    hook_parser.add_argument(
+        "hook_event",
+        choices=HOOK_EVENTS,
+        metavar="EVENT",
+        help="Lifecycle hook event (" + ", ".join(HOOK_EVENTS) + ").",
+    )
+    hook_parser.add_argument(
+        "--host",
+        choices=HOSTS,
+        default=None,
+        help="Host agent identifier (inferred from payload when omitted).",
     )
 
     return parser
@@ -651,6 +671,21 @@ def main(
             store = TopologyStore(config.roots)
             result = evaluate_pre_plan(payload, config, store, env=env_map, now=args.now)
             _write_json(out_stream, result)
+            return 0
+
+        if args.command == "hook":
+            raw_stdin = in_stream.read()
+            out_payload = run_hook(
+                args.hook_event,
+                raw_stdin,
+                host=args.host,
+                config_path=args.config,
+                state_dir=args.state_dir,
+                now=args.now,
+                cwd=start_dir,
+                env=env_map,
+            )
+            _write_json(out_stream, out_payload)
             return 0
 
         config = load_config(

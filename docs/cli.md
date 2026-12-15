@@ -1,8 +1,10 @@
-# CLI and pre-plan enforcement
+# CLI and lifecycle hooks
 
 In addition to the six shared Agent Skills, `agrein` ships a stdlib-only Python 3.11+
-CLI package (`agrein`, zero third-party runtime dependencies) that tracks delegation
-session ownership across worktrees and enforces Layer 1 pre-plan admission rules.
+CLI package (`agrein`, zero third-party runtime dependencies) and native plugin hook
+manifests (`hooks.json` and `hooks/hooks.json`) that track delegation session ownership
+across worktrees, enforce Layer 1 pre-plan admission rules, and enforce Layer 2
+cross-host lifecycle hooks.
 
 ## Durable topology state
 
@@ -84,6 +86,15 @@ All commands accept `--config PATH`, `--state-dir PATH`, `--now ISO_UTC`, and `-
 - `agrein dispatch release (--dispatch-id <id> | --decision-id <id> | --route-id <id>) [--json]` — explicitly release a claim when planning failed or an unseen route closed and no router event store is available.
 - `agrein status [--json]` — emit `agrein-status-v1` with active and historical sessions,
   admitted and released dispatches, registered epics, and `coordinator_batons`.
+- `agrein pre-plan` — enforce Layer 1 `agroute-pre-plan-v1` admission rules from `stdin`.
+- `agrein hook <event> [--host {agy,claude,codex}]` — process Layer 2 host lifecycle
+  hooks (`session-start`, `pre-tool`, `post-tool`, `pre-invocation`, `stop`,
+  `session-end`) reading host JSON from `stdin` (inferring `--host` when omitted:
+  Antigravity keys -> `agy`; Codex signals such as `turn_id`/`workspace_roots`/`thread_id`,
+  `spawn_agent`/`close_agent`, `/.codex/` or `null` `transcript_path`, OpenAI `model`,
+  Codex session/plugin env, or an existing `codex` session row -> `codex`; otherwise
+  `claude`) and failing open (`{}` on stdout, exit `0`) on malformed or non-policy I/O
+  errors.
 - `agrein coord [--host {agy,claude,codex}] [--workstream NAME] [--prompt TEXT] [--claude-bg | --claude-interactive] [--no-attach] [--force-new] [--json]` —
   start or re-attach a single-baton coordinator session for `workstream` (default
   `default`). Re-attaches when an active or pending baton exists (refusing a
@@ -225,3 +236,70 @@ admission is refused. Unevidenced unbound claims remain active until explicit re
 preserving ownership during concurrent hooks. A replacement affects its exact route
 or decision; sparse snapshots can supersede at most one unambiguous unbound claim
 from the same caller. Independent handoff claims remain active.
+
+Workflow example with `agr plan` structured metadata:
+
+```sh
+# Dispatch an epic coordinator first for a multi-ticket epic:
+agr plan --host agy --decision <decision-id> --meta role=epic-coordinator --meta 'epic=#58'
+
+# Dispatch a leaf worker or reviewer under an epic or standalone ticket:
+agr plan --host agy --decision <decision-id> --meta role=leaf-worker --meta 'epic=#58' --meta 'ticket=#60'
+agr plan --host agy --decision <decision-id> --meta role=reviewer --meta 'ticket=#60'
+```
+
+## Layer 2 `agrein hook` lifecycle enforcement
+
+The plugin bundles root `hooks.json` (`--host agy`) for Antigravity and
+`hooks/hooks.json` (omitting `--host` so `agrein hook` infers `codex` vs `claude` from
+the payload) for Claude Code and Codex, invoking `agrein hook <event>` on host lifecycle
+events. All `agrein hook` commands resolve project state from payload `cwd` or
+`workspacePaths` (anchoring relative `CLAUDE_ENV_FILE` and `artifactDirectoryPath` paths
+to that start directory) when `--config` and `--state-dir` are omitted, refuse symlinks
+fail-open, and exit `0` with `{}` on empty/malformed stdin or unexpected non-policy I/O
+errors so broken payloads never block interactive sessions:
+
+- `session-start` — looks up `(host, session_id)` (`conversationId` on Antigravity,
+  `session_id`/`sessionId` on Claude Code and Codex, plus `thread_id`/`threadId`
+  fallback), binds child
+  sessions from `AGREIN_*` env variables or Antigravity runtime metadata matching
+  `planned_dispatches`, or registers top-level project sessions as
+  `workstream-coordinator` (without initializing `.agrein` in unrelated non-project
+  directories, and never promoting terminal `leaf-worker`/`reviewer` roles). On Claude
+  Code and Codex, exports `AGREIN_SESSION_ID` and `AGREIN_ROLE` to `$CLAUDE_ENV_FILE`
+  when set and emits `hookSpecificOutput.additionalContext`; on Antigravity, emits strict
+  `{"injectSteps": [{"systemMessage": {"systemMessage": "..."}}]}`.
+- `pre-invocation` — on Antigravity (`invocationNum == 0`), injects strict
+  `PreInvocationHookResult` protojson (`injectSteps` + `terminationBehavior: ""`) when
+  the session's state digest changes or post-compaction `initialNumSteps` shrinks,
+  debouncing unchanged turns via `<artifactDirectoryPath>/scratch/.agrein_hook_state.json`.
+- `pre-tool` — enforces hard delegation and routing boundaries (exit `0` with host-exact
+  denial JSON: `{"decision": "deny", "reason": "..."}` on Antigravity;
+  `hookSpecificOutput.permissionDecision = "deny"` on Claude Code and Codex):
+  1. **Non-delegation for `leaf-worker` and `reviewer`:** resolves active subagent
+     callers from top-level `agent_id`/`agentId` (pre-binding foreground synchronous
+     subagents against the parent session's admitted dispatch when needed, and never
+     defaulting unregistered subagents to `workstream-coordinator`) and denies native
+     spawns (`swarm` `action="add"`, `invoke_subagent`, `Agent`, `spawn_agent`) and CLI
+     worker/planning commands (`agr plan`, `agr exec`, `codex exec`, `claude -p`,
+     `agy -p`), including `"$(...)"` substitutions, `(( ... << ... ))` arithmetic scripts,
+     shell compound keywords, and `sh`/`bash` `-c` flag variants, while ignoring heredoc
+     bodies and allowing inspection/validation commands (`agy plugin validate`,
+     `claude plugin validate`, `agr list`, `agr show`, `pytest`, `git`, and non-spawn
+     `swarm` actions).
+  2. **Optional `[policy] require_routed_spawns = true`:** when enabled for
+     coordinators, allows `agr plan`, coordinator stateless baselines
+     (`agy --disable-slash-commands -p` or `AGREIN_STATELESS_BASELINE=1`), `agr exec` for
+     admitted dispatches (reconciling `routes.sqlite3` when needed), and native spawns
+     linked by an unbound (`admitted`) dispatch via `agroute-route: route-<12hex>` /
+     swarm `name` or a unique unlinked admitted dispatch (already-`bound` route tokens
+     cannot authorize a second spawn); unrouted native or raw CLI worker spawns are denied
+     with `agr candidates` -> `howhard` -> `agr plan --meta role=...` guidance.
+- `post-tool` — ignores errored tool calls, binds `decision_id -> route_id` on `agr plan`
+  and `routes.sqlite3`, binds spawned child IDs (`swarm` `action="add"` including
+  `members.json` fallback, `invoke_subagent` including `subagents/*.json` fallback,
+  `Agent` auto-releasing synchronous `completed` calls, `spawn_agent`, and `agr exec`),
+  and releases active child locks on `swarm` `action="kill"`, `manage_subagents`
+  `kill`/`kill_all`, `TaskStop`, and `close_agent`.
+- `stop` & `session-end` — `stop` returns `{}`; `session-end` releases active session
+  ownership locks while retaining historical `leaf-worker` and `reviewer` roles.

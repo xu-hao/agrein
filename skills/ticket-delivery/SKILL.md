@@ -50,8 +50,9 @@ search open tickets before filing duplicates.
      plan instead of claiming delegation occurred).
 2. **Assigned leaf-ticket worker:** execute the assigned leaf ticket end-to-end
    directly—worktree setup, behavioral verification, tracker updates, change review,
-   repository gates, landing, and cleanup—without recursively delegating that
-   ticket. When the ticket requires an
+   repository gates, landing, and cleanup; `agrein pre-plan` and `agrein hook`
+   enforce non-delegation for `leaf-worker` and `reviewer` sessions at the tool
+   boundary. When the ticket requires an
    [independent review](references/independent-review.md) under a coordinator,
    hand back the ready change review (stable reference, head commit SHA, and check log summary) so
    the coordinator dispatches a separate reviewer before landing.

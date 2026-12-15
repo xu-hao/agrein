@@ -425,15 +425,25 @@ def _extract_route_ownership(
     return route_id, role, epic, ticket
 
 
-def _read_router_records(parsed: ParsedPrePlan) -> tuple[list[dict[str, object]], set[str]]:
-    """Read the companion event log under the topology write transaction."""
-    if parsed.router_state_root is None:
+def read_router_records_at(
+    router_state_root: Path | None,
+    *,
+    repo_slug: str | None = None,
+    fail_open: bool = False,
+) -> tuple[list[dict[str, object]], set[str]]:
+    """Read the companion ``routes.sqlite3`` event log safely with symlink refusal."""
+    if router_state_root is None:
         return [], set()
-    database = parsed.router_state_root / "routes.sqlite3"
-    for component in (database, *database.parents):
-        refuse_symlink(component, label="router state")
-    for suffix in ("-wal", "-shm", "-journal"):
-        refuse_symlink(database.with_name(database.name + suffix), label="router state")
+    database = router_state_root / "routes.sqlite3"
+    try:
+        for component in (database, *database.parents):
+            refuse_symlink(component, label="router state")
+        for suffix in ("-wal", "-shm", "-journal"):
+            refuse_symlink(database.with_name(database.name + suffix), label="router state")
+    except AgReinError:
+        if fail_open:
+            return [], set()
+        raise
     if not database.is_file():
         return [], set()
     records: dict[str, dict[str, object]] = {}
@@ -451,7 +461,7 @@ def _read_router_records(parsed: ParsedPrePlan) -> tuple[list[dict[str, object]]
                 fmt = record.get("format")
                 if fmt == "agroute-route-v1":
                     if "meta" in record:
-                        record["meta"] = _validate_meta(record["meta"], field="router.meta", repo_slug=parsed.repo_slug)
+                        record["meta"] = _validate_meta(record["meta"], field="router.meta", repo_slug=repo_slug)
                     records[route_id] = record
                 elif fmt == "agroute-route-close-v1":
                     closed.add(route_id)
@@ -462,9 +472,18 @@ def _read_router_records(parsed: ParsedPrePlan) -> tuple[list[dict[str, object]]
                     stale.discard(route_id)
         finally:
             conn.close()
-    except (sqlite3.Error, ValueError, UnicodeError, OSError) as exc:
+    except (sqlite3.Error, ValueError, UnicodeError, OSError, PrePlanError) as exc:
+        if fail_open:
+            return [], set()
+        if isinstance(exc, PrePlanError):
+            raise
         raise PrePlanError(f"router state: cannot read route events: {exc}") from exc
     return list(records.values()), closed | stale
+
+
+def _read_router_records(parsed: ParsedPrePlan) -> tuple[list[dict[str, object]], set[str]]:
+    """Read the companion event log under the topology write transaction."""
+    return read_router_records_at(parsed.router_state_root, repo_slug=parsed.repo_slug, fail_open=False)
 
 
 def _route_matches_dispatch(entry: Mapping[str, object], dispatch: Mapping[str, object]) -> bool:
@@ -851,6 +870,70 @@ def _commit_admission(
     )
     assert cursor.lastrowid is not None
     return int(cursor.lastrowid)
+
+
+def _compute_router_reconciliation(
+    snapshot: TopologySnapshot,
+    records: list[dict[str, object]],
+    terminal: set[str],
+) -> tuple[dict[int, str], set[int]]:
+    session_routes = {row["route_id"] for row in snapshot.active_sessions() if row["route_id"]}
+    bindings: dict[int, str] = {}
+    released: set[int] = set()
+    for row in snapshot.dispatches:
+        if row["status"] not in ("admitted", "bound"):
+            continue
+        did = int(row["dispatch_id"])
+        route_id = row["route_id"]
+        if route_id is None:
+            matches = {
+                str(entry["route_id"])
+                for entry in records
+                if entry.get("route_id") and _route_matches_dispatch(entry, row)
+            }
+            if len(matches) == 1:
+                route_id = next(iter(matches))
+                bindings[did] = route_id
+        if (
+            row["status"] == "admitted"
+            and isinstance(route_id, str)
+            and route_id
+            and route_id not in session_routes
+            and route_id in terminal
+        ):
+            released.add(did)
+    return bindings, released
+
+
+def reconcile_dispatches_with_router(
+    store: TopologyStore,
+    router_state_root: Path | None,
+    *,
+    now: str | None = None,
+) -> TopologySnapshot:
+    """Reconcile open dispatches against ``routes.sqlite3`` (fail-open for hooks)."""
+    snap = store.snapshot()
+    if not store.db_path.exists() or router_state_root is None:
+        return snap
+    if not any(d["status"] in ("admitted", "bound") for d in snap.dispatches):
+        return snap
+    records, terminal = read_router_records_at(
+        router_state_root, repo_slug=store.roots.repo_slug, fail_open=True
+    )
+    if not records and not terminal:
+        return snap
+    bindings, released = _compute_router_reconciliation(snap, records, terminal)
+    if not bindings and not released:
+        return snap
+    timestamp = utc_now(now)
+    with store.write_transaction() as conn:
+        auth_snap = read_snapshot_from_conn(conn, store.roots.repo_slug)
+        records, terminal = read_router_records_at(
+            router_state_root, repo_slug=store.roots.repo_slug, fail_open=True
+        )
+        bindings, released = _compute_router_reconciliation(auth_snap, records, terminal)
+        _commit_reconciliation(conn, bindings, released, timestamp)
+        return read_snapshot_from_conn(conn, store.roots.repo_slug)
 
 
 def evaluate_pre_plan(

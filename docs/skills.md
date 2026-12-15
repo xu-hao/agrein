@@ -80,13 +80,17 @@ adapter, not a prerequisite:
 
 | Host | Metadata | Shared content |
 | --- | --- | --- |
-| Codex | `plugin.json` and `.agents/plugins/marketplace.json` | `skills/*/SKILL.md` |
-| Claude Code | `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` | `skills/*/SKILL.md` |
-| Antigravity | `.antigravity-plugin/plugin.json` | `skills/*/SKILL.md` |
+| Codex | `plugin.json`, `.agents/plugins/marketplace.json`, and `hooks/hooks.json` | `skills/*/SKILL.md` |
+| Claude Code | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, and `hooks/hooks.json` | `skills/*/SKILL.md` |
+| Antigravity | `.antigravity-plugin/plugin.json` and `hooks.json` | `skills/*/SKILL.md` |
 
 The marketplace source `./` resolves to the repository root. Default skill discovery
 loads the exact same six folders for every host; no per-host skill path override
-is needed. `CLAUDE.md` is a contributor-instruction symlink to `AGENTS.md`, not another
+is needed. Root `hooks.json` configures Antigravity (`SessionStart`, `PreInvocation`,
+`PreToolUse`, `PostToolUse`, `Stop`), and `hooks/hooks.json` configures Claude Code
+and Codex (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `SessionEnd`); all
+hook commands invoke `agrein hook <event>` when the `agrein` CLI is installed.
+`CLAUDE.md` is a contributor-instruction symlink to `AGENTS.md`, not another
 skill or plugin payload. Manifests share the plugin name and release version.
 
 The formats and native install paths follow the official
@@ -98,8 +102,14 @@ and [Antigravity plugin guide](https://antigravity.google/docs/build-plugins).
 
 Native clients own discovery and activation. Installation alone does not guarantee
 that an agent invokes a skill; use the project trigger in [Quickstart](quickstart.md).
-These instructions do not enforce actions at the host's tool boundary, create a
-scheduler, add a forge integration, or grant new permissions.
+The plugin ships native lifecycle hook manifests (`hooks.json` and
+`hooks/hooks.json`) that invoke `agrein hook` when the `agrein` CLI is installed
+(failing open cleanly if unconfigured) to persist role context across startup
+and compaction, bind spawned child sessions, and enforce non-delegation and
+optional `[policy] require_routed_spawns` checks at `PreToolUse` alongside
+`agroute` `[hooks] pre_plan = ["agrein", "pre-plan"]`. The instructions and
+hooks do not create a scheduler, add a forge integration, or grant new
+permissions.
 
 Tracker and review operations need access to the configured service. Native epic
 relationships depend on its capabilities and project requirements. Dedicated workers need a host with
