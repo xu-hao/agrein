@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- Serialize pre-plan router reads with topology writes and preserve claims when
-  older snapshots omit a live route. Reject symlinked Git roots and accept nullable
-  decision IDs on switched routes (`#59`).
+- Serialize pre-plan router reads with topology writes. Preserve microseconds
+  and retain claims when an older or equal-time snapshot omits a live route.
+  Reject symlinks in Git roots, linked-worktree metadata paths, and Git directory
+  overrides. Accept nullable decision IDs on switched routes (`#59`).
 - Serialize first-use state claiming and reject symlinked ancestors or unrelated
   identity files. Preserve terminal leaf/reviewer roles, canonicalize origin issue
   references, require registered single-ticket exceptions and owned coordinator

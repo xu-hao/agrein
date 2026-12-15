@@ -138,7 +138,7 @@ def load_config(
 ) -> Config:
     """Load optional ``agrein.toml`` and resolve validated project state roots."""
     caller_cwd = Path(start_dir) if start_dir is not None else Path.cwd()
-    capture_root, _ = find_project_roots(caller_cwd)
+    capture_root, _ = find_project_roots(caller_cwd, env=env)
 
     resolved_config_path: Path | None = None
     if config_path is not None:
@@ -170,10 +170,9 @@ def load_config(
         state_dir_raw, config_state_dir, policy, profiles = _parse_config_file(resolved_config_path)
 
     roots = resolve_roots(
-        start_dir=capture_root,
+        start_dir=caller_cwd,
         state_dir=state_dir,
         config_state_dir=config_state_dir,
-        caller_cwd=caller_cwd,
         env=env,
     )
     return Config(

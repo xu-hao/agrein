@@ -112,6 +112,16 @@ def normalize_profile_name(value: object, *, field: str = "profile") -> str:
     return text
 
 
+def format_timestamp(value: datetime) -> str:
+    """Format a UTC instant, retaining microseconds when present."""
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def later_timestamp(first: str, second: str) -> str:
+    """Compare instants, including whole-second timestamps from existing stores."""
+    return max(first, second, key=datetime.fromisoformat)
+
+
 def parse_iso_utc(value: object, *, field: str = "timestamp") -> str:
     """Parse an ISO-8601 timestamp with timezone and normalize to UTC ``...Z``."""
     if not isinstance(value, str) or not value.strip():
@@ -126,11 +136,11 @@ def parse_iso_utc(value: object, *, field: str = "timestamp") -> str:
         raise AgReinError(f"{field}: invalid ISO-8601 timestamp {value!r}") from exc
     if parsed.tzinfo is None:
         raise AgReinError(f"{field}: timestamp {value!r} must include a timezone offset or 'Z'")
-    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return format_timestamp(parsed)
 
 
 def utc_now(now_override: str | None = None) -> str:
     """Return the current UTC ISO-8601 timestamp, or validate *now_override*."""
     if now_override is not None:
         return parse_iso_utc(now_override, field="--now")
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return format_timestamp(datetime.now(timezone.utc))

@@ -49,7 +49,54 @@ class StateRoots:
         return self.state_root / DATABASE_NAME
 
 
-def git_path(root: Path, option: str) -> Path | None:
+def _check_non_symlink_path(raw_path: Path, *, label: str = "state") -> Path:
+    """Reject symlinks in lexical prefixes, including those traversed before `..`."""
+    abs_path = raw_path if raw_path.is_absolute() else Path.cwd() / raw_path
+    for component in (*reversed(abs_path.parents), abs_path):
+        refuse_symlink(component, label=label)
+    return abs_path.resolve()
+
+
+def _git_environment(root: Path, env: Mapping[str, str] | None) -> dict[str, str]:
+    git_env = dict(os.environ if env is None else env)
+    # Anchor relative overrides before Git changes directory during discovery.
+    for name in ("GIT_DIR", "GIT_COMMON_DIR"):
+        if raw := git_env.get(name):
+            git_env[name] = str(_check_non_symlink_path(root / raw))
+    return git_env
+
+
+def _git_pointer_target(path: Path, *, prefix: str = "") -> Path:
+    try:
+        line = os.fsdecode(path.read_bytes().rstrip(b"\r\n"))
+    except OSError as exc:
+        raise AgReinError(f"state: cannot read Git metadata at {path}: {exc}") from exc
+    target = line.removeprefix(prefix)
+    if not line.startswith(prefix) or not target or "\0" in target:
+        raise AgReinError(f"state: invalid Git metadata pointer at {path}")
+    return _check_non_symlink_path(path.parent / target)
+
+
+def _check_git_indirections(base: Path, git_env: Mapping[str, str]) -> None:
+    """Inspect the paths in Git's metadata files before rev-parse resolves them."""
+    if raw_gitdir := git_env.get("GIT_DIR"):
+        gitdir = Path(raw_gitdir)
+    else:
+        for ancestor in (base, *base.parents):
+            gitdir = _check_non_symlink_path(ancestor / ".git")
+            if gitdir.exists():
+                break
+        else:
+            return
+
+    if gitdir.is_file():
+        gitdir = _git_pointer_target(gitdir, prefix="gitdir: ")
+    commondir = _check_non_symlink_path(gitdir / "commondir")
+    if commondir.is_file():
+        _git_pointer_target(commondir)
+
+
+def git_path(root: Path, option: str, *, env: Mapping[str, str] | None = None) -> Path | None:
     """Resolve a path returned by ``git rev-parse <option>`` or return ``None``."""
     try:
         result = subprocess.run(
@@ -58,6 +105,7 @@ def git_path(root: Path, option: str) -> Path | None:
             text=True,
             timeout=5,
             check=False,
+            env=env,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -69,32 +117,29 @@ def git_path(root: Path, option: str) -> Path | None:
     return _check_non_symlink_path(root / output)
 
 
-def find_project_roots(start_dir: Path | str | None = None) -> tuple[Path, Path | None]:
+def find_project_roots(
+    start_dir: Path | str | None = None, *, env: Mapping[str, str] | None = None,
+) -> tuple[Path, Path | None]:
     """Return ``(capture_root, git_common_dir)`` for *start_dir* (default cwd)."""
     base = _check_non_symlink_path(Path(start_dir) if start_dir is not None else Path.cwd())
-    common = git_path(base, "--git-common-dir")
+    git_env = _git_environment(base, env)
+    _check_git_indirections(base, git_env)
+    common = git_path(base, "--git-common-dir", env=git_env)
     if common is not None:
-        toplevel = git_path(base, "--show-toplevel")
+        toplevel = git_path(base, "--show-toplevel", env=git_env)
         capture_root = toplevel if toplevel is not None else base
         refuse_symlink(capture_root / ".git", label="state")
         return capture_root, common
     return base, None
 
 
-def _check_non_symlink_path(raw_path: Path, *, label: str = "state") -> Path:
-    """Reject symlinks in every component before resolving a path."""
-    abs_path = raw_path if raw_path.is_absolute() else Path.cwd() / raw_path
-    for component in (*reversed(abs_path.parents), abs_path):
-        refuse_symlink(component, label=label)
-    return abs_path.resolve()
-
-
-def repository_slug(root: Path) -> str | None:
+def repository_slug(root: Path, *, env: Mapping[str, str] | None = None) -> str | None:
     """Identify GitHub's origin repository without consulting host configuration."""
     try:
         result = subprocess.run(
             ["git", "--no-optional-locks", "-C", str(root), "remote", "get-url", "origin"],
             capture_output=True, text=True, timeout=5, check=False,
+            env=_git_environment(root, env),
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -233,12 +278,9 @@ def resolve_roots(
 ) -> StateRoots:
     """Resolve and validate ``StateRoots`` without creating files on disk."""
     env_map = os.environ if env is None else env
-    capture_root, common = find_project_roots(start_dir)
-    base_cwd = (
-        caller_cwd.resolve()
-        if caller_cwd is not None
-        else (Path(start_dir).resolve() if start_dir is not None else Path.cwd().resolve())
-    )
+    start = Path(start_dir) if start_dir is not None else Path.cwd()
+    capture_root, common = find_project_roots(start, env=env_map)
+    base_cwd = (caller_cwd if caller_cwd is not None else start).resolve()
     if common is not None:
         identity_path = common / "agrein-project.json"
         default_store = common / "agrein"
@@ -273,7 +315,7 @@ def resolve_roots(
         identity_path=identity_path,
         project_identity="",
         git_common_dir=common,
-        repo_slug=repository_slug(capture_root) if common is not None else None,
+        repo_slug=repository_slug(start, env=env_map) if common is not None else None,
     )
     with store_locked(roots.state_root, capture_root):
         with identity_locked(roots, write=False):

@@ -16,8 +16,9 @@ Override the state root with `--state-dir PATH`, `AGREIN_STATE_DIR`, or `state_d
 `agrein.toml` (precedence: CLI flag > environment variable > `agrein.toml` > default).
 Symlinks, unrelated non-empty directories, unclaimed databases, and stores belonging to
 another project are rejected fail-closed.
-This includes symlinked Git metadata and ancestors of the Git-derived roots or
-state directory, as well as unrelated generic `project.json` files. First use and
+This includes symlinks in a linked worktree's `gitdir:` and `commondir` paths,
+in `GIT_DIR` or `GIT_COMMON_DIR` overrides, and in ancestors of the state
+directory. Unrelated generic `project.json` files are also rejected. First use and
 store claiming serialize on `store.lock` before the project
 identity lock, so concurrent initialization waits and foreign projects cannot share
 an override. Read-only inspection does not create a missing store.
@@ -123,8 +124,9 @@ topology write transaction. An open route in the log keeps its claim when omitte
 `active_routes`. Close and stale events release admitted claims without an active
 session on the route, including routes that closed before any hook observed them.
 Without a router record for the route, absence from `active_routes` can release
-such a claim only when the payload's `evaluated_at` is at least as recent as the
-dispatch's `updated_at`. Dispatch update timestamps advance monotonically.
+such a claim only when the payload's `evaluated_at` is strictly later than the
+dispatch's `updated_at`. An equal-time snapshot may have been taken before the
+binding. Dispatch timestamps retain microsecond precision and advance monotonically.
 Reconciliation persists even when a new
 admission is refused. Unevidenced unbound claims remain active until explicit release,
 preserving ownership during concurrent hooks. A replacement affects its exact route

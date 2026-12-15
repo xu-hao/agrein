@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ from .files import refuse_symlink
 from .store import TopologySnapshot, TopologyStore, read_snapshot_from_conn
 from .validation import (
     AgReinError,
+    later_timestamp,
     normalize_host,
     normalize_identifier,
     normalize_profile_name,
@@ -519,6 +521,7 @@ def _reconcile_dispatches(
     dispatches = [dict(row) for row in snapshot.dispatches]
     bindings: dict[int, str] = {}
     released: set[int] = set()
+    snapshot_time = datetime.fromisoformat(parsed.evaluated_at)
     for row in dispatches:
         if row["status"] not in ("admitted", "bound"):
             continue
@@ -534,12 +537,14 @@ def _reconcile_dispatches(
         route_id = row["route_id"]
         if not route_id:
             continue
-        missing_from_current_snapshot = (
-            route_id not in observed_route_ids and parsed.evaluated_at >= row["updated_at"]
+        # A snapshot at the binding time may have been captured before the bind.
+        missing_from_newer_snapshot = (
+            route_id not in observed_route_ids
+            and snapshot_time > datetime.fromisoformat(row["updated_at"])
         )
         if route_id == parsed.replaces or (
             row["status"] == "admitted" and route_id not in session_routes
-            and (route_id in terminal_route_ids or missing_from_current_snapshot)
+            and (route_id in terminal_route_ids or missing_from_newer_snapshot)
         ):
             row["status"] = "released"
             released.add(did)
@@ -586,11 +591,17 @@ def _reconcile_dispatches(
 
 def _commit_reconciliation(conn: sqlite3.Connection, bindings: dict[int, str], released: set[int], timestamp: str) -> None:
     for dispatch_id, route_id in bindings.items():
-        conn.execute("UPDATE planned_dispatches SET route_id = ?, updated_at = MAX(updated_at, ?) WHERE dispatch_id = ?",
-                     (route_id, timestamp, dispatch_id))
+        conn.execute(
+            """UPDATE planned_dispatches SET route_id = ?, updated_at = later_timestamp(updated_at, ?)
+               WHERE dispatch_id = ?""",
+            (route_id, timestamp, dispatch_id),
+        )
     for dispatch_id in released:
-        conn.execute("UPDATE planned_dispatches SET status = 'released', updated_at = MAX(updated_at, ?) WHERE dispatch_id = ?",
-                     (timestamp, dispatch_id))
+        conn.execute(
+            """UPDATE planned_dispatches SET status = 'released', updated_at = later_timestamp(updated_at, ?)
+               WHERE dispatch_id = ?""",
+            (timestamp, dispatch_id),
+        )
 
 
 def _find_active_owner(
@@ -864,7 +875,7 @@ def evaluate_pre_plan(
         authoritative_snapshot = read_snapshot_from_conn(conn, store.roots.repo_slug)
         records, terminal = _read_router_records(parsed)
         snapshot, bindings, released = _reconcile_dispatches(parsed, authoritative_snapshot, records, terminal)
-        _commit_reconciliation(conn, bindings, released, max(parsed.evaluated_at, parsed.timestamp))
+        _commit_reconciliation(conn, bindings, released, later_timestamp(parsed.evaluated_at, parsed.timestamp))
         if terminal:
             parsed = replace(parsed, active_routes=[
                 entry for entry in parsed.active_routes if entry.get("route_id") not in terminal

@@ -3,6 +3,7 @@
 import io
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 import fcntl
 import json
 import os
@@ -14,7 +15,7 @@ from threading import Event
 
 import pytest
 
-from agrein import pre_plan
+from agrein import pre_plan, validation
 from agrein.cli import main as cli_main
 from agrein.config import load_config
 from agrein.store import TopologyStore
@@ -1406,6 +1407,52 @@ def test_git_roots_refuse_symlinked_ancestors(tmp_path: Path, command: list[str]
     assert not (metadata / "agrein-project.json").exists()
 
 
+@pytest.mark.parametrize("command", [["paths"], ["epic", "register", "#42"]], ids=["paths", "register"])
+@pytest.mark.parametrize("source", ["gitfile", "commondir", "commondir-file", "GIT_DIR", "GIT_COMMON_DIR"])
+def test_linked_worktree_refuses_symlinked_git_indirections(
+    tmp_path: Path, source: str, command: list[str],
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    worktree = tmp_path / "worktree"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", str(worktree)],
+                   check=True, capture_output=True)
+    common = repo / ".git"
+    gitfile = worktree / ".git"
+    gitdir = Path(gitfile.read_text().removeprefix("gitdir: ").rstrip("\n"))
+    commondir = gitdir / "commondir"
+    cwd = worktree / "subdir"
+    cwd.mkdir()
+    env = {**subprocess_env(), "PWD": str(cwd)}
+
+    # Both Git and a lexical normalizer can erase this link from their output.
+    link = common / "objects-link"
+    link.symlink_to("objects", target_is_directory=True)
+    via_link = Path(link.name) / ".."
+    if source == "gitfile":
+        target = Path(os.path.relpath(common, worktree)) / via_link / gitdir.relative_to(common)
+        gitfile.write_text(f"gitdir: {target}\n")
+    elif source == "commondir":
+        commondir.write_text(f"{Path(os.path.relpath(common, gitdir)) / via_link}\n")
+    elif source == "commondir-file":
+        commondir.rename(gitdir / "common-target")
+        commondir.symlink_to("common-target")
+    elif source == "GIT_DIR":
+        env[source] = str(Path(os.path.relpath(common, cwd)) / via_link / gitdir.relative_to(common))
+    else:
+        env[source] = str(common / via_link)
+
+    discovered = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=cwd, env=env,
+                                check=True, capture_output=True, text=True)
+    assert (cwd / discovered.stdout.rstrip("\n")).samefile(common)
+    result = subprocess.run([sys.executable, "-m", "agrein", *command], cwd=cwd, env=env,
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "refusing symlink" in result.stderr
+    assert result.stdout == ""
+    assert list(tmp_path.rglob("*.sqlite3*")) == []
+    assert not (common / "agrein-project.json").exists()
+
+
 @pytest.mark.parametrize("filename,content", [
     ("store.json", '{"format":"unrelated","project":"' + "a" * 32 + '"}'),
     ("agrein-project.json", '{"format":"unrelated","id":"' + "a" * 32 + '"}'),
@@ -1504,13 +1551,28 @@ def test_dispatch_binds_to_seen_route_then_releases_when_route_closes(tmp_path: 
     assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
     route = route_for(first, "route-111")
     # Reconciliation persists even if this new duplicate dispatch is refused.
-    code, _, err = plan(repo, decision_id="duplicate", meta=first["meta"], active_routes=[route])
+    bound_at = "2026-12-15T08:00:01Z"
+    closed_at = "2026-12-15T08:00:01.000001Z"
+    code, _, err = plan(repo, decision_id="duplicate", evaluated_at=bound_at, meta=first["meta"], active_routes=[route])
     assert code == 1
     assert "already actively owned" in err
     assert status_rows(repo)["admitted_dispatches"][0]["route_id"] == "route-111"
-    code, _, err = plan(repo, decision_id="fresh", meta=first["meta"], active_routes=[])
+    code, _, err = plan(repo, decision_id="fresh", evaluated_at=closed_at, meta=first["meta"], active_routes=[])
     assert code == 0, err
-    assert status_rows(repo)["historical_dispatches"][0]["decision_id"] == "dec-1"
+    released, = status_rows(repo)["historical_dispatches"]
+    assert (released["decision_id"], released["updated_at"]) == ("dec-1", closed_at)
+
+
+def test_wall_clock_preserves_microseconds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 15, 8, 0, 1, 123456, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(validation, "datetime", Clock)
+    code, out, err = run_cli(["epic", "register", "#42", "--json"], cwd=tmp_path)
+    assert code == 0, err
+    assert json.loads(out)["created_at"] == "2026-12-15T08:00:01.123456Z"
 
 
 def write_router_events(root: Path, events: list[dict[str, object]]) -> Path:
@@ -1523,8 +1585,14 @@ def write_router_events(root: Path, events: list[dict[str, object]]) -> Path:
 
 
 @pytest.mark.parametrize("router_database", [False, True], ids=["stdin", "router-db"])
+@pytest.mark.parametrize(("older_time", "newer_time"), [
+    ("2026-12-15T08:00:01Z", "2026-12-15T08:00:02Z"),
+    ("2026-12-15T08:00:01.100000Z", "2026-12-15T08:00:01.900000Z"),
+    ("2026-12-15T08:00:01Z", "2026-12-15T08:00:01Z"),
+    ("2026-12-15T08:00:01Z", "2026-12-15T08:00:01.000001Z"),
+], ids=["whole-seconds", "subsecond", "equal", "one-microsecond"])
 def test_older_hook_cannot_release_concurrent_route_binding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, router_database: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, router_database: bool, older_time: str, newer_time: str,
 ) -> None:
     repo = init_git_repo(tmp_path / "repo")
     meta = {"role": "leaf-worker", "ticket": "#43"}
@@ -1536,8 +1604,6 @@ def test_older_hook_cannot_release_concurrent_route_binding(
     if router_database:
         write_router_events(router_root, [])
 
-    older_time = "2026-12-15T08:00:01Z"
-    newer_time = "2026-12-15T08:00:02Z"
     before_write = Event()
     resume = Event()
     write_transaction = TopologyStore.write_transaction
@@ -1561,8 +1627,9 @@ def test_older_hook_cannot_release_concurrent_route_binding(
             assert status_rows(repo)["admitted_dispatches"][0]["route_id"] is None
             if router_database:
                 write_router_events(router_root, [{**route, "format": "agroute-route-v1"}])
-            code, _, err = plan(repo, decision_id="newer-hook", evaluated_at=newer_time,
-                                meta=meta, active_routes=[route])
+            newer = make_pre_plan_payload(repo, decision_id="newer-hook", evaluated_at=newer_time,
+                                          meta=meta, active_routes=[route])
+            code, _, err = run_cli(["pre-plan", "--now", older_time], cwd=repo, stdin_text=json.dumps(newer))
             assert code == 1 and "already actively owned" in err
             newer_binding, = status_rows(repo)["admitted_dispatches"]
             assert (newer_binding["route_id"], newer_binding["updated_at"]) == ("route-1", newer_time)
@@ -1605,7 +1672,10 @@ def test_router_snapshot_is_read_inside_topology_write_transaction(tmp_path: Pat
     assert bound["route_id"] == "route-1"
 
 
-def test_router_lifecycle_overrides_stdin_and_keeps_dispatch_timestamp_monotonic(tmp_path: Path) -> None:
+@pytest.mark.parametrize("close_time", ["2026-12-15T08:00:01Z", "2026-12-15T08:00:02Z"], ids=["older", "equal"])
+def test_router_lifecycle_overrides_stdin_and_keeps_dispatch_timestamp_monotonic(
+    tmp_path: Path, close_time: str,
+) -> None:
     repo = init_git_repo(tmp_path / "repo")
     meta = {"role": "leaf-worker", "ticket": "#43"}
     first = make_pre_plan_payload(repo, meta=meta)
@@ -1627,8 +1697,7 @@ def test_router_lifecycle_overrides_stdin_and_keeps_dispatch_timestamp_monotonic
     write_router_events(router_root, [{
         "format": "agroute-route-close-v1", "route_id": "route-1", "close_status": "done",
     }])
-    code, _, err = plan(repo, decision_id="after-close", evaluated_at="2026-12-15T08:00:01Z",
-                        meta=meta, active_routes=[route])
+    code, _, err = plan(repo, decision_id="after-close", evaluated_at=close_time, meta=meta, active_routes=[route])
     assert code == 0, err
     released, = status_rows(repo)["historical_dispatches"]
     assert (released["route_id"], released["updated_at"]) == ("route-1", bound_at)
@@ -1713,10 +1782,14 @@ def test_dispatch_release_selectors(tmp_path: Path, selector: str, value: str) -
 
 
 @pytest.mark.parametrize("release", ["session", "dispatch"])
-def test_dispatch_updates_cannot_move_its_timestamp_backward(tmp_path: Path, release: str) -> None:
+@pytest.mark.parametrize(("admitted_at", "earlier"), [
+    ("2026-12-15T08:00:02Z", "2026-12-15T09:00:01+01:00"),
+    ("2026-12-15T08:00:02.000001Z", "2026-12-15T09:00:02+01:00"),
+], ids=["seconds", "one-microsecond"])
+def test_dispatch_updates_cannot_move_its_timestamp_backward(
+    tmp_path: Path, release: str, admitted_at: str, earlier: str,
+) -> None:
     repo = init_git_repo(tmp_path / "repo")
-    admitted_at = "2026-12-15T08:00:02Z"
-    earlier = "2026-12-15T09:00:01+01:00"
     code, _, err = plan(repo, evaluated_at=admitted_at, meta={"role": "leaf-worker", "ticket": "#43"})
     assert code == 0, err
     code, _, err = run_cli([
@@ -1852,6 +1925,23 @@ def test_two_parent_reviewers_bind_only_their_own_dispatch(tmp_path: Path) -> No
     assert {key: row[key] for key in expected} == expected
     row = next(s for s in status_rows(repo)["active_sessions"] if s["session_id"] == "child1")
     assert {key: row[key] for key in expected} == expected
+
+
+def test_session_binds_oldest_admission_within_a_second(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    whole = "2026-12-15T08:00:01Z"
+    for decision, timestamp in [("later", "2026-12-15T08:00:01.000001Z"), ("earlier", whole)]:
+        code, _, err = plan(repo, decision_id=decision, evaluated_at=timestamp, meta={"role": "reviewer", "ticket": "#43"},
+                            owner_session={"host": "agy", "session_id": "P1"})
+        assert code == 0, err
+    code, _, err = run_cli(["session", "register", "--host", "codex", "--session-id", "child", "--role", "reviewer",
+                            "--ticket", "#43", "--parent-session-id", "P1", "--route-id", "route-1", "--now", whole],
+                           cwd=repo)
+    assert code == 0, err
+    rows = status_rows(repo)
+    bound, = [row for row in rows["admitted_dispatches"] if row["route_id"] == "route-1"]
+    assert bound["decision_id"] == "earlier"
+    assert [row["session_id"] for row in rows["active_sessions"]] == ["child", "P1"]
 
 
 @pytest.mark.parametrize("extra", [["--parent-session-id", "P2"], ["--role", "leaf-worker"],
@@ -2004,11 +2094,12 @@ def test_inherited_epic_dispatch_correlates_with_router_meta(tmp_path: Path) -> 
     first = make_pre_plan_payload(repo, meta={"role": "leaf-worker", "ticket": "#43"},
                                   owner_session={"host": "agy", "session_id": "ec"})
     assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
-    assert plan(repo, decision_id="observe", meta={"role": "reviewer", "ticket": "#44"}, active_routes=[route_for(first, "route-43")])[0] == 0
+    assert plan(repo, decision_id="observe", evaluated_at="2026-12-15T08:00:01Z",
+                meta={"role": "reviewer", "ticket": "#44"}, active_routes=[route_for(first, "route-43")])[0] == 0
     row = next(d for d in status_rows(repo)["admitted_dispatches"] if d["decision_id"] == "dec-1")
     assert (row["epic"], row["route_id"]) == ("#42", "route-43")
-    code, _, err = plan(repo, decision_id="after-close", meta={"role": "leaf-worker", "ticket": "#43"},
-                        owner_session={"host": "agy", "session_id": "ec"})
+    code, _, err = plan(repo, decision_id="after-close", evaluated_at="2026-12-15T08:00:02Z",
+                        meta=first["meta"], owner_session=first["owner_session"])
     assert code == 0, err
 
 
@@ -2018,7 +2109,8 @@ def test_admitted_route_with_active_session_is_not_released(tmp_path: Path) -> N
     assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(first))[0] == 0
     assert run_cli(["session", "register", "--host", "codex", "--session-id", "attached", "--role", "workstream-coordinator", "--route-id", "route-43"], cwd=repo)[0] == 0
     assert plan(repo, decision_id="observe", meta={"role": "reviewer", "ticket": "#44"}, active_routes=[route_for(first, "route-43")])[0] == 0
-    code, _, err = plan(repo, decision_id="duplicate", meta=first["meta"], active_routes=[])
+    code, _, err = plan(repo, decision_id="duplicate", evaluated_at="2026-12-15T08:00:02Z",
+                        meta=first["meta"], active_routes=[])
     assert code == 1
     assert "already actively owned" in err
     assert status_rows(repo)["historical_dispatches"] == []

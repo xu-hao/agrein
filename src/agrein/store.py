@@ -12,6 +12,7 @@ from .validation import (
     DELEGATED_ROLES,
     SESSION_STATUSES,
     AgReinError,
+    later_timestamp,
     normalize_host,
     normalize_identifier,
     normalize_ref,
@@ -19,7 +20,6 @@ from .validation import (
     utc_now,
 )
 
-# Stored timestamps use normalized UTC strings, so SQL MAX keeps the later value.
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sessions (
     host TEXT NOT NULL CHECK (host IN ('codex', 'claude', 'agy')),
@@ -160,10 +160,11 @@ def read_snapshot_from_conn(conn: sqlite3.Connection | None, repo_slug: str | No
     """Load all sessions, planned dispatches, and epics from *conn* (or empty if ``None``)."""
     if conn is None:
         return TopologySnapshot(sessions=[], dispatches=[], epics={})
+    # A whole second sorts before its fractional part once the common UTC suffix is removed.
     sessions = [
         _session_dict(row)
         for row in conn.execute(
-            "SELECT * FROM sessions ORDER BY created_at ASC, host ASC, session_id ASC"
+            "SELECT * FROM sessions ORDER BY rtrim(created_at, 'Z'), host, session_id"
         ).fetchall()
     ]
     dispatches = [
@@ -234,6 +235,7 @@ class TopologyStore:
             try:
                 conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
                 conn.row_factory = sqlite3.Row
+                conn.create_function("later_timestamp", 2, later_timestamp, deterministic=True)
                 conn.execute("PRAGMA busy_timeout = 30000")
                 conn.execute("PRAGMA journal_mode = WAL")
                 conn.execute("PRAGMA foreign_keys = ON")
@@ -465,7 +467,8 @@ class TopologyStore:
             if route_id is not None:
                 clauses.append("route_id IS NULL")
             rows = conn.execute(
-                f"SELECT * FROM planned_dispatches WHERE {' AND '.join(clauses)} ORDER BY created_at, dispatch_id",
+                f"SELECT * FROM planned_dispatches WHERE {' AND '.join(clauses)} "
+                "ORDER BY rtrim(created_at, 'Z'), dispatch_id",
                 params,
             ).fetchall()
             if parent_session_id is None and len(rows) > 1:
@@ -476,7 +479,7 @@ class TopologyStore:
             conn.execute(
                 """UPDATE planned_dispatches SET status = 'bound',
                 route_id = COALESCE(route_id, ?), worker_name = COALESCE(worker_name, ?),
-                updated_at = MAX(updated_at, ?)
+                updated_at = later_timestamp(updated_at, ?)
                 WHERE dispatch_id = ?""",
                 (route_id, worker_name, timestamp, match["dispatch_id"]),
             )
@@ -528,7 +531,7 @@ class TopologyStore:
                 conn.execute(
                     """
                     UPDATE planned_dispatches
-                    SET status = 'released', updated_at = MAX(updated_at, ?)
+                    SET status = 'released', updated_at = later_timestamp(updated_at, ?)
                     WHERE route_id = ? AND status IN ('admitted', 'bound')
                     """,
                     (timestamp, existing["route_id"]),
@@ -537,7 +540,7 @@ class TopologyStore:
                 conn.execute(
                     """
                     UPDATE planned_dispatches
-                    SET status = 'released', updated_at = MAX(updated_at, ?)
+                    SET status = 'released', updated_at = later_timestamp(updated_at, ?)
                     WHERE worker_name = ? AND status IN ('admitted', 'bound')
                     """,
                     (timestamp, existing["worker_name"]),
@@ -557,7 +560,7 @@ class TopologyStore:
                     conn.execute(
                         """
                         UPDATE planned_dispatches
-                        SET status = 'released', updated_at = MAX(updated_at, ?)
+                        SET status = 'released', updated_at = later_timestamp(updated_at, ?)
                         WHERE child_role = ? AND ticket = ? AND status = 'bound'
                         """,
                         (timestamp, role, existing["ticket"]),
@@ -575,7 +578,7 @@ class TopologyStore:
                     conn.execute(
                         """
                         UPDATE planned_dispatches
-                        SET status = 'released', updated_at = MAX(updated_at, ?)
+                        SET status = 'released', updated_at = later_timestamp(updated_at, ?)
                         WHERE child_role = 'epic-coordinator' AND epic = ? AND status = 'bound'
                         """,
                         (timestamp, existing["epic"]),
@@ -665,7 +668,8 @@ class TopologyStore:
             if not rows:
                 raise AgReinError(f"dispatch not found: {value}")
             conn.execute(
-                f"UPDATE planned_dispatches SET status = 'released', updated_at = MAX(updated_at, ?) WHERE {field} = ?",
+                f"""UPDATE planned_dispatches SET status = 'released', updated_at = later_timestamp(updated_at, ?)
+                    WHERE {field} = ?""",
                 (utc_now(now), value),
             )
             return {"format": "agrein-dispatch-release-v1", "released_dispatch_ids": [row[0] for row in rows]}
