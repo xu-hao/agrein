@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add a **detach** mode to the `handoff` skill and make it the default when the
+  owner names no mode: external jobs keep running, the session stops tracking
+  them, each owning ticket records how to follow up, and the handoff ends at once.
+  **finish** (track and report) and **stop** (cancel this session's work) remain
+  available on request; the skill now asks first only when the wording is unclear
+  about cancelling work or when stopping midway is unsafe (`#63`).
 - Make the wheel and sdist verifier use canonical temporary paths, so
   `scripts/check` passes when `TMPDIR` traverses a symlink (such as a tmpfs link
   or macOS `/var/folders`) without weakening `agrein`'s symlink refusal (`#65`).

@@ -5,19 +5,25 @@ For another tracker, use its stable ticket references and configured review gate
 
 A session in this repository is working on `#41 — check skill links in the
 Antigravity payload` and `#57 — fix the intermittent documentation build
-timeout`. The owner writes: "hand off, let the running work finish."
+timeout`. The owner writes: "hand off." No mode is named, so the session uses
+**detach**, the default, without asking. Sections 1 to 4 show that handoff;
+sections 5 and 6 show what changes in **finish** and **stop** mode.
 
 ## 1. Inventory
 
 | Item | Ticket | Identifier | Output | Expected finish |
 | --- | --- | --- | --- | --- |
-| Landing request for PR #63 (gate, then merge) | #41 | job `land-7f3a`, head `4e1b2c9` | `/var/tmp/agrein-41-scratch/land.log` | about 10 min |
-| Timing run of the documentation build | #57 | job `check-90c1` | `/var/tmp/agrein-57-scratch/docs-timing.log` | queued, about 5 min |
+| Landing request for PR #63 (gate, then merge) | #41 | job `land-7f3a`, head `4e1b2c9` | `agc log land-7f3a` | about 10 min |
+| Timing run of the documentation build | #57 | job `check-90c1` | `agc log check-90c1` | queued, about 5 min |
 | Question to the owner: may the docs drop the theme's remote resources? | #57 | comment on #57, 14:05 UTC | replies on #57 | unknown |
 | Worktree and environment | #41 | `/var/tmp/agrein-41-wt`, `/var/tmp/agrein-41-venv` | logs in `/var/tmp/agrein-41-scratch/` | kept for the successor |
 | Worktree and environment | #57 | `/var/tmp/agrein-57-wt`, `/var/tmp/agrein-57-venv` | logs in `/var/tmp/agrein-57-scratch/` | kept for the successor |
 
-## 2. Ticket comments (finish mode)
+Both jobs were submitted with `--detach`, so they belong to the `agc` queue and
+survive the end of this session. The session also has two local `agc wait`
+clients watching them; ending those does not cancel the jobs.
+
+## 2. Ticket comments (detach mode, the default)
 
 On #41:
 
@@ -34,14 +40,19 @@ On #41:
   test fails on main and passes on `4e1b2c9` (job `check-51d2`).
 - Inferred, not verified: the Codex manifest needs no change; no test covers it.
 
-### In flight
-- Landing request `land-7f3a` for PR #63 on `4e1b2c9`, admitted 15:02 UTC. It
-  runs the gate and merges only if the gate passes; output in
-  `/var/tmp/agrein-41-scratch/land.log`.
+### In flight (detached: still running, no longer tracked by this session)
+- Landing request `land-7f3a` for PR #63 on `4e1b2c9`, admitted 15:02 UTC,
+  expected to finish about 15:12 UTC. It runs the gate and merges only if the
+  gate passes. Follow up:
+
+  ```sh
+  agc wait land-7f3a   # blocks until it ends; exits with the job's result
+  agc log land-7f3a    # complete output
+  ```
 
 ### Next steps
-1. If `land-7f3a` merged PR #63, verify, then clean up from the primary
-   checkout:
+1. Run the follow-up commands above. If `land-7f3a` merged PR #63, verify, then
+   clean up from the primary checkout:
 
    ```sh
    git fetch origin
@@ -51,8 +62,9 @@ On #41:
    git cherry origin/main issue-41-payload-links  # every line must start with -
    ```
 
-   Stop if any check fails. Otherwise post the last lines of `land.log` on #41
-   as evidence, then remove only this ticket's resources:
+   Stop if any check fails. Otherwise post the last lines of
+   `agc log land-7f3a` on #41 as evidence, then remove only this ticket's
+   resources:
 
    ```sh
    git worktree remove /var/tmp/agrein-41-wt
@@ -92,16 +104,17 @@ On #57:
 - Inferred, not verified: the remote load, not Sphinx itself, causes the
   timeout.
 
-### In flight
-- Timing run `check-90c1` on `9c3d1e0`, queued at 15:05 UTC; output in
-  `/var/tmp/agrein-57-scratch/docs-timing.log`.
+### In flight (detached: still queued, no longer tracked by this session)
+- Timing run `check-90c1` on `9c3d1e0`, queued at 15:05 UTC, expected to take
+  about 5 min once it starts. Follow up: `agc wait check-90c1`, then
+  `agc log check-90c1`.
 
 ### Blocked
 - Whether the docs may drop the theme's remote resources: asked the owner in
   the 14:05 UTC comment on this ticket, no reply yet. The fix depends on it.
 
 ### Next steps
-1. Read `docs-timing.log` and name the cause before changing anything.
+1. Read `agc log check-90c1` and name the cause before changing anything.
 2. Once the owner answers, write a check that fails with the timeout, then fix
    the cause on the branch in `/var/tmp/agrein-57-wt`.
 
@@ -114,15 +127,57 @@ On #57:
 
 ```text
 Take over #41 (PR #63) and #57. Read the latest handoff comment on each first.
-#41: when landing request land-7f3a finishes, verify the merge and clean up, or
-fix and resubmit if its gate failed. #57: read the timing run (job check-90c1),
-name the cause, then fix it once the owner answers the question on #57.
+Two jobs are still running and nobody is watching them.
+#41: check landing request land-7f3a (`agc wait land-7f3a`), then verify the
+merge and clean up, or fix and resubmit if its gate failed. #57: read the timing
+run (`agc log check-90c1`), name the cause, then fix it once the owner answers
+the question on #57.
 Follow AGENTS.md; land only through `agc land`; ask the owner before any release.
 ```
 
-## 4. Result update (finish mode, later)
+## 4. Ending the session (detach mode)
 
-When `land-7f3a` finishes, the session still running appends to #41:
+The session ends its two local `agc wait` clients, leaves `land-7f3a` and
+`check-90c1` alone, and closes the handoff at once. It tells the owner:
+
+> Handed off #41 and #57. `land-7f3a` (about 15:12 UTC) and `check-90c1` (queued)
+> keep running, but I am no longer tracking them. The handoff comments say how to
+> read each result.
+
+It posts no later update; the successor reads the results.
+
+If the timing run were instead a background command of this session, it could not
+survive detached. The session would leave it running, tell the owner, and record
+on #57:
+
+````markdown
+### In flight (session-bound: may end with this session)
+- Documentation timing run on `9c3d1e0`, a background command of this session;
+  output in `/var/tmp/agrein-57-scratch/docs-timing.log`. If that log has no
+  `real` timing line, the run was cut off. Rerun:
+
+  ```sh
+  cd /var/tmp/agrein-57-wt
+  set -o pipefail
+  { time /var/tmp/agrein-57-venv/bin/python -m sphinx -W -b html docs \
+    /var/tmp/agrein-57-scratch/html; } 2>&1 \
+    | tee /var/tmp/agrein-57-scratch/docs-timing.log
+  ```
+````
+
+## 5. Finish mode
+
+The owner writes instead: "hand off, but keep tracking the running work and
+report the results." The ticket comments are the same except for the in-flight
+heading, which on both tickets says that this session still tracks the item:
+
+```markdown
+### In flight (tracked by this session until it ends)
+```
+
+The successor prompt drops the line saying that nobody is watching the jobs. The
+session keeps its waiters. When `land-7f3a` finishes, the session still running
+appends to #41:
 
 ```markdown
 Update 15:14 UTC: `land-7f3a` passed its gate and merged PR #63 as `b81f0d2`;
@@ -132,7 +187,7 @@ Update 15:14 UTC: `land-7f3a` passed its gate and merged PR #63 as `b81f0d2`;
 It tells the owner in one line, and reports that the timing run `check-90c1` is
 still queued and where the successor will read its log.
 
-## 5. Stop mode
+## 6. Stop mode
 
 The owner writes instead: "hand off and stop everything now." The session
 cancels only its own jobs and records each one on its owning ticket.
