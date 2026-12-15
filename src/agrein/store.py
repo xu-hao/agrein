@@ -10,6 +10,7 @@ from .files import refuse_symlink
 from .state import StateRoots, check_identity, claim, identity_locked, store_locked, validate_store_dir
 from .validation import (
     DELEGATED_ROLES,
+    DISPATCH_STATUSES,
     SESSION_STATUSES,
     AgReinError,
     later_timestamp,
@@ -475,6 +476,23 @@ class TopologyStore:
                 raise AgReinError("session register: ambiguous dispatch; pass --parent-session-id or an exact --route-id")
             if rows:
                 match = rows[0]
+        if match is None and worker_name is not None:
+            clauses = ["status = 'bound'", "worker_name = ?", "child_role = ?", "target_agent = ?", "epic IS ?", "ticket IS ?"]
+            params = [worker_name, role, host, epic, ticket]
+            if parent_session_id is not None:
+                clauses.append("owner_session_id = ?")
+                params.append(parent_session_id)
+            if route_id is not None:
+                clauses.append("route_id IS NULL")
+            rows = conn.execute(
+                f"SELECT * FROM planned_dispatches WHERE {' AND '.join(clauses)} "
+                "ORDER BY rtrim(created_at, 'Z'), dispatch_id",
+                params,
+            ).fetchall()
+            if parent_session_id is None and len(rows) > 1:
+                raise AgReinError("session register: ambiguous dispatch; pass --parent-session-id or an exact --route-id")
+            if rows:
+                match = rows[0]
         if match is not None:
             conn.execute(
                 """UPDATE planned_dispatches SET status = 'bound',
@@ -647,6 +665,99 @@ class TopologyStore:
             row = conn.execute("SELECT * FROM epics WHERE epic = ?", (norm_epic,)).fetchone()
             assert row is not None
             return _epic_dict(row)
+
+    def bind_dispatch(
+        self,
+        dispatch_id: int,
+        *,
+        route_id: str | None = None,
+        worker_name: str | None = None,
+        owner_session_id: str | None = None,
+        status: str | None = None,
+        now: str | None = None,
+    ) -> dict[str, object] | None:
+        """Bind a route ID, worker name, owner session, or status onto an open planned dispatch."""
+        if not isinstance(dispatch_id, int) or isinstance(dispatch_id, bool) or dispatch_id <= 0:
+            raise AgReinError("dispatch_id: expected a positive integer")
+        norm_route = normalize_identifier(route_id, field="route_id") if route_id is not None else None
+        norm_worker = normalize_identifier(worker_name, field="worker_name") if worker_name is not None else None
+        norm_owner = (
+            normalize_identifier(owner_session_id, field="owner_session_id")
+            if owner_session_id is not None
+            else None
+        )
+        if status is not None and status not in DISPATCH_STATUSES:
+            raise AgReinError(f"status: invalid dispatch status {status!r}")
+        timestamp = utc_now(now)
+        with self.write_transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM planned_dispatches WHERE dispatch_id = ?",
+                (dispatch_id,),
+            ).fetchone()
+            if existing is None or existing["status"] == "released":
+                return None
+            if norm_route is not None and existing["route_id"] is not None and existing["route_id"] != norm_route:
+                raise AgReinError(
+                    f"dispatch #{dispatch_id} already bound to route {existing['route_id']} (cannot rebind to {norm_route})"
+                )
+            conn.execute(
+                """UPDATE planned_dispatches
+                   SET route_id = COALESCE(route_id, ?),
+                       worker_name = COALESCE(worker_name, ?),
+                       owner_session_id = COALESCE(owner_session_id, ?),
+                       status = COALESCE(?, status),
+                       updated_at = later_timestamp(updated_at, ?)
+                   WHERE dispatch_id = ?""",
+                (norm_route, norm_worker, norm_owner, status, timestamp, dispatch_id),
+            )
+            updated = conn.execute(
+                "SELECT * FROM planned_dispatches WHERE dispatch_id = ?",
+                (dispatch_id,),
+            ).fetchone()
+            assert updated is not None
+            return _dispatch_dict(updated)
+
+    def release_worker_dispatches(
+        self,
+        *,
+        worker_name: str | None = None,
+        route_id: str | None = None,
+        parent_session_id: str | None = None,
+        now: str | None = None,
+    ) -> list[int]:
+        """Release open dispatches matching *worker_name* or *route_id* (optionally scoped by parent)."""
+        norm_worker = normalize_identifier(worker_name, field="worker_name") if worker_name is not None else None
+        norm_route = normalize_identifier(route_id, field="route_id") if route_id is not None else None
+        norm_parent = (
+            normalize_identifier(parent_session_id, field="parent_session_id")
+            if parent_session_id is not None
+            else None
+        )
+        if norm_worker is None and norm_route is None:
+            return []
+        timestamp = utc_now(now)
+        with self.write_transaction() as conn:
+            clauses = ["status IN ('admitted', 'bound')"]
+            params: list[object] = []
+            if norm_worker is not None:
+                clauses.append("worker_name = ?")
+                params.append(norm_worker)
+            if norm_route is not None:
+                clauses.append("route_id = ?")
+                params.append(norm_route)
+            if norm_parent is not None:
+                clauses.append("(owner_session_id = ? OR owner_session_id IS NULL)")
+                params.append(norm_parent)
+            where = " AND ".join(clauses)
+            rows = conn.execute(f"SELECT dispatch_id FROM planned_dispatches WHERE {where}", params).fetchall()
+            if not rows:
+                return []
+            conn.execute(
+                f"UPDATE planned_dispatches SET status = 'released', updated_at = later_timestamp(updated_at, ?) "
+                f"WHERE {where}",
+                [timestamp, *params],
+            )
+            return [int(row["dispatch_id"]) for row in rows]
 
     def release_dispatches(
         self, *, dispatch_id: int | None = None, decision_id: str | None = None,

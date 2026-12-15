@@ -5,7 +5,8 @@ contributor habits and delegation guardrails for agent-assisted projects. This
 public MIT repository ships six focused Agent Skills for Codex, Claude Code, and
 Antigravity alongside a stdlib-only Python 3.11+ `agrein` CLI (`src/agrein/`,
 zero third-party runtime dependencies) providing worktree-shared topology state
-(`topology.sqlite3`) and Layer 1 `pre-plan` admission enforcement.
+(`topology.sqlite3`), Layer 1 `pre-plan` admission enforcement, and Layer 2
+cross-host runtime lifecycle hooks (`hooks.json`, `hooks/hooks.json`).
 
 ## Install
 
@@ -32,10 +33,11 @@ Reopen the agent if the new skills are not visible. Native clients manage plugin
 installation and discovery; see [Quickstart](docs/quickstart.md) for invocation
 and lifecycle commands.
 
-To use the optional stdlib-only `agrein` CLI for worktree-shared topology state
-and Layer 1 `agrein pre-plan` admission enforcement with a companion router such
-as `agroute`, install the Python package from source (`python -m pip install .`)
-and see [CLI and pre-plan enforcement](docs/cli.md).
+To use the optional stdlib-only `agrein` CLI and native lifecycle hook handlers
+for worktree-shared topology state, Layer 1 `agrein pre-plan` admission with a
+companion router such as `agroute`, and Layer 2 `agrein hook` boundary
+enforcement, install the Python package from source (`python -m pip install .`)
+and see [CLI and lifecycle hooks](docs/cli.md).
 
 ## The six skills
 

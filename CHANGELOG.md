@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Add Layer 2 cross-host runtime lifecycle hooks (`agrein hook {session-start,
+  pre-tool,post-tool,pre-invocation,stop,session-end} --host {agy,claude,codex}`
+  in `src/agrein/hooks.py` and `src/agrein/cli.py`) with fail-open I/O handling,
+  compaction-surviving `SessionStart` / `PreInvocation` context injection, hard
+  `PreToolUse` non-delegation and optional `[policy] require_routed_spawns`
+  blocking, `PostToolUse` child session binding and termination release, and
+  `SessionEnd` lock release (`#60`).
+- Ship native plugin hook manifests (`hooks.json` for Antigravity and
+  `hooks/hooks.json` for Claude Code and Codex) validated by
+  `scripts/check-plugins.py`, `scripts/verify-wheel.py`, and
+  `tests/test_plugin_package.py` (`#60`).
+- Update documentation (`README.md`, `docs/index.md`, `docs/cli.md`,
+  `docs/quickstart.md`, `docs/skills.md`, `docs/contributing.md`) and
+  structured `--meta role=...` skill guidance (`workstream-coordinator`,
+  `epic-queue`, `ticket-delivery`), replacing repetitive warning prose
+  superseded by mechanical enforcement (`#60`).
 - Serialize pre-plan router reads with topology writes. Preserve microseconds
   and retain claims when an older or equal-time snapshot omits a live route.
   Reject symlinks in Git roots, linked-worktree metadata paths, and Git directory

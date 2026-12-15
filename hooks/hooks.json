@@ -1,0 +1,62 @@
+{
+  "description": "Enforce agrein delegation roles, routing boundaries, and session ownership across Claude Code and Codex",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agrein hook session-start --host claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Bash|spawn_agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agrein hook pre-tool --host claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Agent|Bash|TaskStop|spawn_agent|close_agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agrein hook post-tool --host claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agrein hook stop --host claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agrein hook session-end --host claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

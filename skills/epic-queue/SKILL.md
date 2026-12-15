@@ -83,18 +83,21 @@ the merge queue.
 
 1. Spawn one dedicated subagent per ready frontier node or upfront read-only
    probe. Name its role and owning ticket or epic in the brief using the
-   [worker brief checklist](references/coordination.md). Dispatch the relevant
-   next level, including child epic/interior coordinators down the hierarchy
-   when nested spawning is supported. If the host lacks subagent delegation (or
+   [worker brief checklist](references/coordination.md), and when routing with
+   `agroute` + `agrein` pass `--meta role=<epic-coordinator|leaf-worker|reviewer>`
+   (`--meta epic=#N`, `--meta ticket=#M`) so `agrein pre-plan` and `agrein hook`
+   enforce hierarchy, active ownership, and child role binding mechanically.
+   If the host lacks subagent delegation (or
    the owner explicitly requests single-session execution), report the capability
    boundary and settle
    a sequential plan instead of claiming delegation occurred.
 2. **Assigned leaf-ticket worker:** executes its leaf ticket end-to-end directly
    via [ticket-delivery](../ticket-delivery/SKILL.md)—its own worktree, tests,
-   tracker updates, change review, repository gates, landing, and cleanup—without
-   recursively delegating that ticket. When the ticket requires an independent
-   review, the leaf worker hands back its ready change review, its coordinator dispatches a
-   separate reviewer, and the worker lands after a clean verdict.
+   tracker updates, change review, repository gates, landing, and cleanup.
+   `agrein hook` blocks subagent/CLI worker delegation from `leaf-worker` and
+   `reviewer` sessions at `PreToolUse`; when an independent review is required,
+   the leaf worker hands back its ready change review for the coordinator to
+   dispatch a separate reviewer, and lands after a clean verdict.
 3. **Assigned epic or interior multi-ticket subagent (sub-coordinator):** when a
    subagent is assigned an epic or interior multi-ticket node rather than a leaf
    ticket, it acts as a **sub-coordinator** under `epic-queue`: owning its

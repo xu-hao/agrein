@@ -252,10 +252,11 @@ assert args[:2] == ["plugin", "validate"]
 assert args[-1] == "--json"
 if strict:
     assert set(p.name for p in root.iterdir()) == {
-        ".antigravity-plugin", "skills", "AGENTS.snippet.md"
+        ".antigravity-plugin", "skills", "AGENTS.snippet.md", "hooks.json"
     }
     snippet = root / "AGENTS.snippet.md"
     assert snippet.read_bytes() == (Path.cwd() / "AGENTS.snippet.md").read_bytes()
+    assert (root / "hooks.json").read_bytes() == (Path.cwd() / "hooks.json").read_bytes()
     assert (root / ".antigravity-plugin" / "plugin.json").is_file()
     assert {p.parent.name for p in root.glob("skills/*/SKILL.md")} == {
         "ticket-delivery",
@@ -282,7 +283,10 @@ if case == "strict-error" and strict:
 count = 6
 if (case == "checkout-count" and not strict) or (case == "strict-count" and strict):
     count = 4
-print(json.dumps({"components": {"skills": count}, "findings": findings}))
+hooks_count = 1
+if (case == "checkout-hooks-count" and not strict) or (case == "strict-hooks-count" and strict):
+    hooks_count = 0
+print(json.dumps({"components": {"skills": count, "hooks": hooks_count}, "findings": findings}))
 '''
 
 
@@ -291,9 +295,9 @@ def native_check(tmp_path):
     # Use a disposable package with the real instruction symlink and script.
     package = tmp_path / "agrein-ticket-test-package"
     package.mkdir()
-    for folder in ("skills", ".agents", ".claude-plugin", ".antigravity-plugin", "scripts"):
+    for folder in ("skills", "hooks", ".agents", ".claude-plugin", ".antigravity-plugin", "scripts"):
         shutil.copytree(ROOT / folder, package / folder)
-    for file in ("plugin.json", "AGENTS.md", "AGENTS.snippet.md"):
+    for file in ("plugin.json", "hooks.json", "AGENTS.md", "AGENTS.snippet.md"):
         shutil.copy2(ROOT / file, package / file)
     (package / "CLAUDE.md").symlink_to("AGENTS.md")
     binaries = tmp_path / "bin"
@@ -339,8 +343,9 @@ def test_native_check_runs_all_hosts_and_cleans_payload(native_check):
 
 @pytest.mark.parametrize("case,call_count", [
     ("claude-exit", 1), ("checkout-exit", 2), ("checkout-error", 2),
-    ("checkout-count", 2), ("invalid-json", 2), ("strict-exit", 3),
-    ("strict-warning", 3), ("strict-error", 3), ("strict-count", 3),
+    ("checkout-count", 2), ("checkout-hooks-count", 2), ("invalid-json", 2),
+    ("strict-exit", 3), ("strict-warning", 3), ("strict-error", 3),
+    ("strict-count", 3), ("strict-hooks-count", 3),
 ])
 def test_native_check_rejects_failed_or_inconsistent_validations(native_check, case, call_count):
     result, calls = native_check(case)
@@ -348,11 +353,36 @@ def test_native_check_rejects_failed_or_inconsistent_validations(native_check, c
     assert len(calls) == call_count
 
 
-def test_native_check_fails_without_agents_snippet_before_strict_validation(native_check):
-    result, calls = native_check("success", without=("AGENTS.snippet.md",))
+@pytest.mark.parametrize("missing_file", ["AGENTS.snippet.md", "hooks.json"])
+def test_native_check_fails_without_strict_payload_file_before_strict_validation(native_check, missing_file):
+    result, calls = native_check("success", without=(missing_file,))
     assert result.returncode != 0
-    assert "AGENTS.snippet.md" in result.stderr
+    assert missing_file in result.stderr
     assert [call["host"] for call in calls] == ["claude", "agy"]
+
+
+def test_hook_manifests_declare_expected_events_and_commands():
+    agy_hooks = load_json(ROOT / "hooks.json")
+    assert set(agy_hooks) == {"agrein-topology"}
+    group = agy_hooks["agrein-topology"]
+    assert set(group) == {"SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"}
+    assert group["SessionStart"][0]["command"] == "agrein hook session-start --host agy"
+    assert group["PreInvocation"][0]["command"] == "agrein hook pre-invocation --host agy"
+    assert group["PreToolUse"][0]["matcher"] == "swarm|invoke_subagent|run_command"
+    assert group["PreToolUse"][0]["hooks"][0]["command"] == "agrein hook pre-tool --host agy"
+    assert group["PostToolUse"][0]["matcher"] == "swarm|invoke_subagent|manage_subagents|run_command"
+    assert group["PostToolUse"][0]["hooks"][0]["command"] == "agrein hook post-tool --host agy"
+    assert group["Stop"][0]["command"] == "agrein hook stop --host agy"
+
+    claude_hooks = load_json(ROOT / "hooks" / "hooks.json")
+    assert set(claude_hooks["hooks"]) == {"SessionStart", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"}
+    assert claude_hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"] == "agrein hook session-start --host claude"
+    assert claude_hooks["hooks"]["PreToolUse"][0]["matcher"] == "Agent|Bash|spawn_agent"
+    assert claude_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "agrein hook pre-tool --host claude"
+    assert claude_hooks["hooks"]["PostToolUse"][0]["matcher"] == "Agent|Bash|TaskStop|spawn_agent|close_agent"
+    assert claude_hooks["hooks"]["PostToolUse"][0]["hooks"][0]["command"] == "agrein hook post-tool --host claude"
+    assert claude_hooks["hooks"]["Stop"][0]["hooks"][0]["command"] == "agrein hook stop --host claude"
+    assert claude_hooks["hooks"]["SessionEnd"][0]["hooks"][0]["command"] == "agrein hook session-end --host claude"
 
 
 def test_no_unused_host_specific_skill_copies():
@@ -410,8 +440,16 @@ def test_wheel_verifier_rejects_wrong_metadata(tmp_path, change):
         verifier.check_wheel(wheel, "0.6.0")
 
 
-@pytest.mark.parametrize("missing", ["CLAUDE.md", ".howhard-description", "docs/cli.md",
-                                     "skills/ticket-delivery/references/github-workflow.md", "src/agrein/validation.py"])
+@pytest.mark.parametrize("missing", [
+    "CLAUDE.md",
+    ".howhard-description",
+    "docs/cli.md",
+    "hooks.json",
+    "hooks/hooks.json",
+    "skills/ticket-delivery/references/github-workflow.md",
+    "src/agrein/hooks.py",
+    "src/agrein/validation.py",
+])
 def test_sdist_verifier_rejects_any_missing_package_file(tmp_path, missing):
     import tarfile
 
@@ -419,8 +457,8 @@ def test_sdist_verifier_rejects_any_missing_package_file(tmp_path, missing):
     # A complete disposable archive, minus one real file, avoids rebuilding in tests.
     paths = [ROOT / name for name in ("AGENTS.md", "CLAUDE.md", "AGENTS.snippet.md", "README.md",
                                       "CHANGELOG.md", "LICENSE", "pyproject.toml", ".howhard-description", "plugin.json",
-                                      "MANIFEST.in", ".readthedocs.yaml", "agcoord.toml", "gardenia.toml")]
-    for folder in ("skills", "docs", "scripts", "tests", "src/agrein", ".agents", ".claude-plugin", ".antigravity-plugin"):
+                                      "hooks.json", "MANIFEST.in", ".readthedocs.yaml", "agcoord.toml", "gardenia.toml")]
+    for folder in ("skills", "hooks", "docs", "scripts", "tests", "src/agrein", ".agents", ".claude-plugin", ".antigravity-plugin"):
         paths.extend(p for p in (ROOT / folder).rglob("*") if p.is_file()
                      and "__pycache__" not in p.parts and "_build" not in p.parts)
     with tarfile.open(sdist, "w:gz", dereference=True) as archive:
