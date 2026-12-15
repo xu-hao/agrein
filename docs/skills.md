@@ -54,8 +54,8 @@ adapter, not a prerequisite:
   stops tracking it, and ends the handoff at once; **finish** keeps tracking that
   work and reports each result until the session ends; **stop** cancels this
   session's own work and records how to resume it. It asks first only when the
-  wording is unclear about cancelling work or when stopping midway is unsafe. A
-  plain status question does not start a handoff.
+  wording is unclear about cancelling work or when stopping or cutting off work
+  midway is unsafe. A plain status question does not start a handoff.
 - [Worked handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/references/worked-handoff.md)
   shows a default detach handoff (inventory, ticket comments, successor prompt,
   and closing message), a finish-mode result update, and a stop-mode record.

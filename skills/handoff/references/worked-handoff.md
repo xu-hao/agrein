@@ -138,46 +138,115 @@ Follow AGENTS.md; land only through `agc land`; ask the owner before any release
 ## 4. Ending the session (detach mode)
 
 The session ends its two local `agc wait` clients, leaves `land-7f3a` and
-`check-90c1` alone, and closes the handoff at once. It tells the owner:
+`check-90c1` alone, and closes the handoff at once. Because `#57`'s owner
+question is still open, the closing message uses all four sections from
+`ticket-delivery` and `owner-escalation` (omitting §§3–4 when no owner ruling or
+live-operation approval remains):
 
-> Handed off #41 and #57. `land-7f3a` (about 15:12 UTC) and `check-90c1` (queued)
-> keep running, but I am no longer tracking them. The handoff comments say how to
-> read each result.
+```markdown
+### 1. What I did
+Handed off `#41 — check skill links in the Antigravity payload` (PR #63 on
+`4e1b2c9`; [handoff comment on #41](<comment-url>)) and `#57 — fix the
+intermittent documentation build timeout` (branch `issue-57-docs-timeout` on
+`9c3d1e0`; [handoff comment on #57](<comment-url>)) in **detach** mode, with
+the successor prompt above. Left `land-7f3a` (expected about 15:12 UTC) and
+`check-90c1` (queued) running and stopped tracking them, dropping only this
+session's local `agc wait` clients.
+
+Verified: on `4e1b2c9`, the strict payload check fails on a broken skill link
+(`check-51d2`), and two recent gate timeouts (`check-4410`, `check-4467`)
+occurred during remote theme loads. Inferred, not verified: the Codex manifest
+needs no change, and the remote load causes the timeout.
+
+### 2. What is open
+- `#41 — check skill links in the Antigravity payload`: landing request
+  `land-7f3a` is still running and no longer tracked here; the successor checks
+  it with `agc wait land-7f3a` and `agc log land-7f3a`, then verifies the merge
+  and cleans up (or fixes and resubmits if the gate fails).
+- `#57 — fix the intermittent documentation build timeout`: timing run
+  `check-90c1` is queued and no longer tracked here (`agc wait check-90c1`,
+  `agc log check-90c1`), and the fix waits on the ruling below.
+
+### 3. Decisions needed
+- On `#57 — fix the intermittent documentation build timeout`: may the
+  documentation build drop the Sphinx theme's remote resources? (Asked in the
+  14:05 UTC comment on #57; no reply yet.)
+
+### 4. Options and recommendation
+On `#57 — fix the intermittent documentation build timeout`, documentation
+builds intermittently time out while the Sphinx theme loads remote assets, and
+repository docs do not settle whether those remote loads must be kept.
+
+- **A — Drop remote theme assets and build fully offline (recommended).**
+  Removes network stalls from the documentation gate. Cost: minor visual
+  differences if a remote font or stylesheet is omitted.
+- **B — Keep remote theme assets and raise the build timeout.** Preserves the
+  default theme styling. Cost: documentation gates remain sensitive to external
+  network stalls.
+
+Recommendation: choose **A** so documentation gates stay fast and reproducible
+without external network dependencies.
+```
 
 It posts no later update; the successor reads the results.
 
 If the timing run were instead a background command of this session, it could not
-survive detached. The session would leave it running, tell the owner, and record
-on #57:
+survive detached. Because rerunning a read-only docs build is safe, the session
+would leave it running, note that to the owner, and record on #57:
 
 ````markdown
 ### In flight (session-bound: may end with this session)
 - Documentation timing run on `9c3d1e0`, a background command of this session;
   output in `/var/tmp/agrein-57-scratch/docs-timing.log`. If that log has no
-  `real` timing line, the run was cut off. Rerun:
+  final build-status line, the run was cut off. Rerun:
 
   ```sh
   cd /var/tmp/agrein-57-wt
-  set -o pipefail
-  { time /var/tmp/agrein-57-venv/bin/python -m sphinx -W -b html docs \
-    /var/tmp/agrein-57-scratch/html; } 2>&1 \
-    | tee /var/tmp/agrein-57-scratch/docs-timing.log
+  PATH="/var/tmp/agrein-57-venv/bin:$PATH" agc run --no-overflow \
+    --label "agrein-57-docs-timing" --resource cpu=2 --resource memory=4294967296 \
+    --resource tmpfs=2147483648 --resource tmpfs_inodes=131072 \
+    -- python -m sphinx -W -b html docs /var/tmp/agrein-57-scratch/html
   ```
 ````
+
+If a session-bound command would instead be unsafe to cut off midway (such as a
+data migration or package upload), the session would warn the owner before
+ending the session and offer **finish** mode rather than only noting it after
+the fact.
 
 ## 5. Finish mode
 
 The owner writes instead: "hand off, but keep tracking the running work and
-report the results." The ticket comments are the same except for the in-flight
-heading, which on both tickets says that this session still tracks the item:
+report the results." Compared with the detach comments in section 2, each
+ticket's **In flight** section states that this session still tracks the job and
+where its result will appear (instead of detach's `Follow up` `agc wait`
+instructions), and `#41`'s **Next steps** step 1 waits for the appended update
+rather than instructing the successor to run `agc wait` first.
+
+On #41:
 
 ```markdown
 ### In flight (tracked by this session until it ends)
+- Landing request `land-7f3a` for PR #63 on `4e1b2c9`, admitted 15:02 UTC,
+  expected to finish about 15:12 UTC. It runs the gate and merges only if the
+  gate passes. This session will append the result on this ticket (complete
+  output in `agc log land-7f3a` if this session ends first).
+
+### Next steps
+1. Once `land-7f3a` finishes (reported below, or via `agc wait land-7f3a` if
+   this session ends first), if it merged PR #63, verify, then clean up from the
+   primary checkout:
 ```
 
-The successor prompt drops the line saying that nobody is watching the jobs. The
-session keeps its waiters. When `land-7f3a` finishes, the session still running
-appends to #41:
+On #57, **In flight** uses the same heading and states that this session will
+append the result of `check-90c1` on #57 (complete output in
+`agc log check-90c1` if this session ends first); the rest of both comments
+stays the same.
+
+The successor prompt drops the line saying that nobody is watching the jobs and
+points the successor to the latest update on #41 and #57 instead of running
+`agc wait` first. The session keeps its waiters. When `land-7f3a` finishes, the
+session still running appends to #41:
 
 ```markdown
 Update 15:14 UTC: `land-7f3a` passed its gate and merged PR #63 as `b81f0d2`;
