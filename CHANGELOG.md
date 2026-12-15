@@ -18,6 +18,34 @@
   structured `--meta role=...` skill guidance (`workstream-coordinator`,
   `epic-queue`, `ticket-delivery`), replacing repetitive warning prose
   superseded by mechanical enforcement (`#60`).
+- Harden `ANTIGRAVITY_LS_ADDRESS` validation in `_validate_ls_address` so
+  unmatched IPv6 brackets fail closed with `AgReinError` instead of an uncaught
+  `ValueError`, and pass `agy` interactive prompts via `-i=<prompt>` so exact
+  `-h` / `--help` prompts cannot trigger `agy` help output (`#73`).
+- Add opt-in single-baton coordinator launcher (`agrein coord`), attach/switch
+  loop (`agrein attach`), and atomic cross-host handoff CLI (`agrein handoff`
+  with `--check`, `--to`, `--auto`, `--release`, `--pre-create`, and
+  `--expected-generation` CAS), backed by `coordinator_baton` and append-only
+  `coordinator_handoffs` tables in `topology.sqlite3` (exposed additively as
+  `coordinator_batons` in `agrein status [--json]`), strictly validated
+  `[coord]` settings in `agrein.toml`, optional zero-hard-dependency `agroute`
+  quota evaluation (`agroute-usage-snapshot-v1`) with hysteresis and cooldown,
+  and an automatic low-credit coordinator handoff section plus progressive
+  reference (`skills/handoff/references/automatic-handoff.md`) under the
+  existing `handoff` skill (`#66`).
+- Clarify `handoff` mode wording (detach field list, owner wording mapping,
+  explicit ask-once options, and unsafe-midway session-bound warning offering
+  **finish** mode) and align the worked-handoff closing message, `agc run`
+  rerun example, and finish-mode ticket comments (`#70`).
+- Add a **detach** mode to the `handoff` skill and make it the default when the
+  owner names no mode: external jobs keep running, the session stops tracking
+  them, each owning ticket records how to follow up, and the handoff ends at once.
+  **finish** (track and report) and **stop** (cancel this session's work) remain
+  available on request; the skill now asks first only when the wording is unclear
+  about cancelling work or when stopping midway is unsafe (`#63`).
+- Make the wheel and sdist verifier use canonical temporary paths, so
+  `scripts/check` passes when `TMPDIR` traverses a symlink (such as a tmpfs link
+  or macOS `/var/folders`) without weakening `agrein`'s symlink refusal (`#65`).
 - Serialize pre-plan router reads with topology writes. Preserve microseconds
   and retain claims when an older or equal-time snapshot omits a live route.
   Reject symlinks in Git roots, linked-worktree metadata paths, and Git directory

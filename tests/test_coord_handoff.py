@@ -1,0 +1,1914 @@
+"""Behavioral tests for opt-in agrein coord, attach, handoff, [coord] config, and quota."""
+
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import threading
+import uuid
+
+import pytest
+
+from agrein.cli import main as cli_main
+from agrein.config import load_config
+from agrein.coord import parse_claude_bg_attach_id
+from agrein.quota import evaluate_handoff, parse_usage_snapshot
+from agrein.store import TopologyStore
+from agrein.validation import AgReinError
+
+_STRIP_ENV_KEYS = frozenset(
+    {
+        "CLAUDE_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "AGY_CONVERSATION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_LS_ADDRESS",
+        "ANTIGRAVITY_CSRF_TOKEN",
+        "ANTIGRAVITY_PROJECT_ID",
+    }
+)
+
+
+def run_cli(
+    argv: list[str],
+    *,
+    cwd: Path,
+    stdin_text: str = "",
+    env: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
+    """Invoke ``agrein.cli.main`` in-process with isolated streams and environment."""
+    out = io.StringIO()
+    err = io.StringIO()
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("AGREIN_") and k not in _STRIP_ENV_KEYS
+    }
+    if env:
+        clean_env.update(env)
+    code = cli_main(
+        argv,
+        stdin=io.StringIO(stdin_text),
+        stdout=out,
+        stderr=err,
+        env=clean_env,
+        cwd=cwd,
+    )
+    return code, out.getvalue(), err.getvalue()
+
+
+def init_git_repo(path: Path) -> Path:
+    """Create an isolated Git repository with one initial commit."""
+    path.mkdir(parents=True, exist_ok=True)
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test User",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test User",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    subprocess.run(
+        ["git", "init", "-b", "main", str(path)], check=True, capture_output=True, env=git_env
+    )
+    (path / "README.md").write_text("demo\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(path), "add", "README.md"], check=True, capture_output=True, env=git_env
+    )
+    subprocess.run(
+        ["git", "-C", str(path), "commit", "-m", "init"],
+        check=True,
+        capture_output=True,
+        env=git_env,
+    )
+    return path
+
+
+def make_agent_usage(
+    *,
+    session_used: float | None = 20.0,
+    weekly_used: float | None = 20.0,
+    enabled: bool = True,
+    rate_limited: bool = False,
+    cooldown_until: str | None = None,
+    eligible_as_host_native: bool = True,
+    exclusion_reason: str | None = None,
+) -> dict[str, object]:
+    """Build one agent entry matching ``agroute-usage-snapshot-v1``."""
+    return {
+        "enabled": enabled,
+        "rate_limited": rate_limited,
+        "cooldown_until": cooldown_until,
+        "eligible_as_host_native": eligible_as_host_native,
+        "host_native_exclusion_reason": exclusion_reason,
+        "session_5h": {"used_pct": session_used, "reset_at": None},
+        "weekly_7d": {"used_pct": weekly_used, "reset_at": None},
+    }
+
+
+def make_snapshot(
+    agents: dict[str, dict[str, object]],
+    *,
+    evaluated_at: str = "2026-12-15T10:00:00Z",
+) -> dict[str, object]:
+    """Build a valid ``agroute-usage-snapshot-v1`` envelope."""
+    return {
+        "format": "agroute-usage-snapshot-v1",
+        "evaluated_at": evaluated_at,
+        "agents": agents,
+        "warnings": [],
+    }
+
+
+def write_executable(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def write_quota_stub(bin_dir: Path, payload_file: Path, *, name: str = "agr") -> Path:
+    """Create a stub executable that prints JSON from *payload_file*."""
+    return write_executable(
+        bin_dir / name,
+        f"""
+import json, sys
+from pathlib import Path
+if {name!r} == "agr":
+    assert sys.argv[1:] == ["usage", "show", "--json"], f"unexpected agr args: {{sys.argv[1:]}}"
+text = Path({str(payload_file)!r}).read_text(encoding="utf-8")
+sys.stdout.write(text)
+""",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. [coord] configuration validation and config show
+# ---------------------------------------------------------------------------
+
+
+def test_coord_config_defaults_overrides_and_fail_closed_validation(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+
+    code, out, err = run_cli(["config", "show", "--json"], cwd=repo)
+    assert code == 0, err
+    defaults = json.loads(out)
+    assert defaults["coord"] == {
+        "quota_cmd": None,
+        "host_priority": ["agy", "claude", "codex"],
+        "low_headroom_pct": 10.0,
+        "min_target_headroom_pct": 25.0,
+        "cooldown_seconds": 1800,
+        "claude_launch_mode": "bg",
+    }
+
+    code, text_out, err = run_cli(["config", "show"], cwd=repo)
+    assert code == 0, err
+    assert "coord:" in text_out
+    assert "host_priority = agy, claude, codex" in text_out
+    assert "claude_launch_mode = bg" in text_out
+
+    cfg_path = repo / "agrein.toml"
+    cfg_path.write_text(
+        "[coord]\n"
+        'quota_cmd = ["custom-agr", "usage", "show", "--json"]\n'
+        'host_priority = ["codex", "claude"]\n'
+        "low_headroom_pct = 12.5\n"
+        "min_target_headroom_pct = 30\n"
+        "cooldown_seconds = 900\n"
+        'claude_launch_mode = "interactive"\n',
+        encoding="utf-8",
+    )
+    code, out, err = run_cli(["config", "show", "--json"], cwd=repo)
+    assert code == 0, err
+    loaded = json.loads(out)["coord"]
+    assert loaded == {
+        "quota_cmd": ["custom-agr", "usage", "show", "--json"],
+        "host_priority": ["codex", "claude"],
+        "low_headroom_pct": 12.5,
+        "min_target_headroom_pct": 30.0,
+        "cooldown_seconds": 900,
+        "claude_launch_mode": "interactive",
+    }
+
+    # Explicit empty list disables quota_cmd.
+    cfg_path.write_text("[coord]\nquota_cmd = []\ncooldown_seconds = 0\n", encoding="utf-8")
+    code, out, err = run_cli(["config", "show", "--json"], cwd=repo)
+    assert code == 0, err
+    assert json.loads(out)["coord"]["quota_cmd"] == []
+    assert json.loads(out)["coord"]["cooldown_seconds"] == 0
+
+    bad_configs = [
+        ("coord = 123\n", "must be a TOML table"),
+        ("[coord]\nunknown_key = 1\n", "unknown \\[coord\\]"),
+        ('[coord]\nquota_cmd = "agr"\n', "must be a list of strings"),
+        ('[coord]\nquota_cmd = [""]\n', "non-empty string"),
+        ('[coord]\nquota_cmd = ["agr", 42]\n', "non-empty string"),
+        ("[coord]\nhost_priority = []\n", "non-empty list"),
+        ('[coord]\nhost_priority = ["agy", "invalid"]\n', "invalid host"),
+        ('[coord]\nhost_priority = ["agy", "agy"]\n', "duplicate host"),
+        ("[coord]\nlow_headroom_pct = -1\n", "between 0 and 100"),
+        ("[coord]\nlow_headroom_pct = 101\n", "between 0 and 100"),
+        ("[coord]\nlow_headroom_pct = true\n", "must be a number"),
+        ("[coord]\nmin_target_headroom_pct = 120.5\n", "between 0 and 100"),
+        ("[coord]\ncooldown_seconds = -5\n", "non-negative number"),
+        ("[coord]\ncooldown_seconds = false\n", "non-negative number"),
+        ('[coord]\nclaude_launch_mode = "detach"\n', "invalid value"),
+    ]
+    for content, expected_pattern in bad_configs:
+        bad_file = tmp_path / "bad_coord.toml"
+        bad_file.write_text(content, encoding="utf-8")
+        with pytest.raises(AgReinError, match=expected_pattern):
+            load_config(start_dir=repo, config_path=bad_file, env={})
+
+
+# ---------------------------------------------------------------------------
+# 2. Single-baton SQLite lifecycle, CAS, ownership, and backward compatibility
+# ---------------------------------------------------------------------------
+
+
+def test_baton_lifecycle_reattach_force_new_release_and_status(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    # Disable quota_cmd explicitly to prove zero dependency on agroute for explicit flags.
+    (repo / "agrein.toml").write_text("[coord]\nquota_cmd = []\n", encoding="utf-8")
+
+    # Register a manual workstream-coordinator session AND an unrelated leaf-worker.
+    code, _, err = run_cli(
+        [
+            "session",
+            "register",
+            "--host",
+            "agy",
+            "--session-id",
+            "agy-coord-1",
+            "--role",
+            "workstream-coordinator",
+            "--now",
+            "2026-12-15T09:00:00Z",
+        ],
+        cwd=repo,
+    )
+    assert code == 0, err
+    code, _, err = run_cli(
+        [
+            "session",
+            "register",
+            "--host",
+            "codex",
+            "--session-id",
+            "worker-99",
+            "--role",
+            "leaf-worker",
+            "--ticket",
+            "#99",
+            "--now",
+            "2026-12-15T09:01:00Z",
+        ],
+        cwd=repo,
+    )
+    assert code == 0, err
+
+    # Start gen-1 baton without launching a TUI.
+    code, out, err = run_cli(
+        [
+            "coord",
+            "--host",
+            "agy",
+            "--prompt",
+            "Coordinate sprint.",
+            "--no-attach",
+            "--now",
+            "2026-12-15T09:05:00Z",
+            "--json",
+        ],
+        cwd=repo,
+    )
+    assert code == 0, err
+    created = json.loads(out)
+    assert created["format"] == "agrein-coord-v1"
+    assert created["action"] == "created"
+    assert created["attached"] is False
+    assert created["baton"]["workstream"] == "default"
+    assert created["baton"]["generation"] == 1
+    assert created["baton"]["host"] == "agy"
+    assert created["baton"]["status"] == "pending_launch"
+    assert created["baton"]["pending_prompt"] == "Coordinate sprint."
+    assert created["attach_plan"]["argv"] == ["agy", "-i=Coordinate sprint."]
+
+    # Status exposes coordinator_batons additively without breaking sessions.
+    code, out, err = run_cli(["status", "--json"], cwd=repo)
+    assert code == 0, err
+    status = json.loads(out)
+    assert status["format"] == "agrein-status-v1"
+    assert len(status["active_sessions"]) == 2
+    assert len(status["coordinator_batons"]) == 1
+    assert status["coordinator_batons"][0]["host"] == "agy"
+
+    code, text_status, err = run_cli(["status"], cwd=repo)
+    assert code == 0, err
+    assert "coordinator_batons (1):" in text_status
+    assert "default gen=1 host=agy status=pending_launch" in text_status
+
+    # Re-attach with same host or no host succeeds without incrementing generation.
+    code, out, err = run_cli(["coord", "--no-attach", "--json"], cwd=repo)
+    assert code == 0, err
+    reattached = json.loads(out)
+    assert reattached["action"] == "reattach"
+    assert reattached["baton"]["generation"] == 1
+
+    # Conflicting --host without --force-new is rejected.
+    code, _, err = run_cli(["coord", "--host", "claude", "--no-attach"], cwd=repo)
+    assert code == 1
+    assert "already has an active/pending baton on agy" in err
+
+    # Conflicting --prompt on re-attach without --force-new is rejected.
+    code, _, err = run_cli(["coord", "--prompt", "Override", "--no-attach"], cwd=repo)
+    assert code == 1
+    assert "omit --prompt to re-attach" in err
+
+    # Separate workstream coexists independently.
+    code, out, err = run_cli(
+        [
+            "coord",
+            "--workstream",
+            "release-ops",
+            "--host",
+            "codex",
+            "--no-attach",
+            "--now",
+            "2026-12-15T09:06:00Z",
+            "--json",
+        ],
+        cwd=repo,
+    )
+    assert code == 0, err
+    assert json.loads(out)["baton"]["workstream"] == "release-ops"
+
+    # --force-new overrides default baton and logs attach-override audit entry.
+    code, out, err = run_cli(
+        [
+            "coord",
+            "--host",
+            "claude",
+            "--claude-interactive",
+            "--force-new",
+            "--no-attach",
+            "--now",
+            "2026-12-15T09:10:00Z",
+            "--json",
+        ],
+        cwd=repo,
+    )
+    assert code == 0, err
+    overridden = json.loads(out)
+    assert overridden["action"] == "override"
+    assert overridden["baton"]["generation"] == 2
+    assert overridden["baton"]["host"] == "claude"
+    assert overridden["baton"]["launch_mode"] == "interactive"
+    assert overridden["baton"]["previous_host"] == "agy"
+
+    # Explicit manual handoff back to agy releases outgoing session if registered,
+    # while leaving delegated leaf-worker active.
+    code, out, err = run_cli(
+        [
+            "handoff",
+            "--to",
+            "agy",
+            "--expected-generation",
+            "2",
+            "--reason",
+            "manual switch",
+            "--now",
+            "2026-12-15T09:12:00Z",
+            "--json",
+        ],
+        cwd=repo,
+    )
+    assert code == 0, err
+    handoff = json.loads(out)
+    assert handoff["handed_off"] is True
+    assert handoff["trigger"] == "manual"
+    assert handoff["baton"]["generation"] == 3
+    assert handoff["baton"]["host"] == "agy"
+
+    # Release the baton (with caller env matching agy-coord-1 -> releases that session row).
+    code, out, err = run_cli(
+        [
+            "handoff",
+            "--release",
+            "--reason",
+            "workstream complete",
+            "--now",
+            "2026-12-15T09:20:00Z",
+            "--json",
+        ],
+        cwd=repo,
+        env={"AGREIN_HOST": "agy", "AGREIN_SESSION_ID": "agy-coord-1"},
+    )
+    assert code == 0, err
+    rel = json.loads(out)
+    assert rel["released"] is True
+    assert rel["baton"]["status"] == "released"
+    assert rel["released_sessions"] == ["agy:agy-coord-1"]
+
+    # Outgoing coordinator session was released; delegated leaf-worker remains active!
+    code, out, err = run_cli(["status", "--json"], cwd=repo)
+    assert code == 0, err
+    after_status = json.loads(out)
+    assert [s["session_id"] for s in after_status["active_sessions"]] == ["worker-99"]
+    assert [s["session_id"] for s in after_status["historical_sessions"]] == ["agy-coord-1"]
+
+    # Releasing again fails closed; attach fails closed; starting fresh increments generation cleanly.
+    code, _, err = run_cli(["handoff", "--release"], cwd=repo)
+    assert code == 1
+    assert "no active coordinator baton" in err
+    code, _, err = run_cli(["attach", "--print-command"], cwd=repo)
+    assert code == 1
+
+    code, out, err = run_cli(
+        [
+            "coord",
+            "--host",
+            "codex",
+            "--no-attach",
+            "--now",
+            "2026-12-15T09:25:00Z",
+            "--json",
+        ],
+        cwd=repo,
+    )
+    assert code == 0, err
+    restarted = json.loads(out)
+    assert restarted["action"] == "created"
+    assert restarted["baton"]["generation"] == 4
+    assert restarted["baton"]["last_handoff_at"] is None
+
+    # Verify append-only audit log recorded every transition in order.
+    store = TopologyStore(load_config(start_dir=repo, env={}).roots)
+    history = store.list_handoffs(workstream="default")
+    assert [(h["generation"], h["trigger"], h["to_host"]) for h in history] == [
+        (1, "start", "agy"),
+        (2, "attach-override", "claude"),
+        (3, "manual", "agy"),
+        (4, "start", "codex"),
+    ]
+
+
+def test_baton_cas_conflict_caller_ownership_and_concurrent_handoff_race(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    store = TopologyStore(load_config(start_dir=repo, env={}).roots)
+    baton, _ = store.start_baton(
+        host="agy",
+        session_id="agy-sess-1",
+        status="active",
+        now="2026-12-15T10:00:00Z",
+    )
+    assert baton["generation"] == 1
+
+    # Wrong expected_generation fails closed.
+    code, _, err = run_cli(
+        ["handoff", "--to", "claude", "--expected-generation", "99"],
+        cwd=repo,
+    )
+    assert code == 1
+    assert "generation conflict" in err
+
+    # Mismatched caller host fails closed.
+    code, _, err = run_cli(
+        ["handoff", "--to", "codex"],
+        cwd=repo,
+        env={"CLAUDE_SESSION_ID": "claude-intruder"},
+    )
+    assert code == 1
+    assert "does not hold the baton" in err
+
+    # Matching host but mismatched session_id fails closed.
+    code, _, err = run_cli(
+        ["handoff", "--to", "codex"],
+        cwd=repo,
+        env={"ANTIGRAVITY_CONVERSATION_ID": "agy-other-session"},
+    )
+    assert code == 1
+    assert "does not hold the baton" in err
+
+    # Concurrent CAS handoff race: exactly one succeeds, the other fails closed.
+    def attempt(target: str) -> tuple[str, bool, str]:
+        try:
+            new_baton, _, _ = store.handoff_baton(
+                to_host=target,
+                expected_generation=1,
+                caller_host="agy",
+                caller_session_id="agy-sess-1",
+                now="2026-12-15T10:05:00Z",
+            )
+            return target, True, str(new_baton["generation"])
+        except AgReinError as exc:
+            return target, False, str(exc)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt, ["claude", "codex"]))
+
+    winners = [r for r in results if r[1]]
+    losers = [r for r in results if not r[1]]
+    assert len(winners) == 1
+    assert len(losers) == 1
+    assert "generation conflict" in losers[0][2]
+
+    # Stale AGREIN_BATON_GENERATION env var from generation 1 is rejected after gen 2 commits.
+    code, _, err = run_cli(
+        ["handoff", "--to", "agy"],
+        cwd=repo,
+        env={
+            "AGREIN_COORD_MANAGED": "1",
+            "AGREIN_BATON_WORKSTREAM": "default",
+            "AGREIN_BATON_GENERATION": "1",
+        },
+    )
+    assert code == 1
+    assert "generation conflict" in err
+
+
+def test_legacy_sqlite_database_without_baton_tables_reads_cleanly(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    # Create an older store via session register, then drop baton tables to simulate pre-#66 DB.
+    code, _, err = run_cli(
+        [
+            "session",
+            "register",
+            "--host",
+            "codex",
+            "--session-id",
+            "legacy-1",
+            "--role",
+            "workstream-coordinator",
+        ],
+        cwd=repo,
+    )
+    assert code == 0, err
+    db_path = load_config(start_dir=repo, env={}).roots.database_path
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP TABLE IF EXISTS coordinator_baton")
+        conn.execute("DROP TABLE IF EXISTS coordinator_handoffs")
+        conn.commit()
+
+    # Read-only status and attach must handle missing baton tables cleanly.
+    code, out, err = run_cli(["status", "--json"], cwd=repo)
+    assert code == 0, err
+    status = json.loads(out)
+    assert status["coordinator_batons"] == []
+    assert [s["session_id"] for s in status["active_sessions"]] == ["legacy-1"]
+
+    code, _, err = run_cli(["attach", "--print-command"], cwd=repo)
+    assert code == 1
+    assert "no active or pending coordinator baton" in err
+
+
+# ---------------------------------------------------------------------------
+# 3. Quota parsing, multi-pool low-credit, hysteresis, cooldown, and errors
+# ---------------------------------------------------------------------------
+
+
+def test_quota_evaluation_hysteresis_multipool_priority_cooldown_and_force(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    bin_dir = tmp_path / "bin"
+    snap_file = tmp_path / "snapshot.json"
+    write_quota_stub(bin_dir, snap_file, name="agr")
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+
+    # Initial implicit host selection picks highest headroom, breaking exact ties by host_priority.
+    (repo / "agrein.toml").write_text(
+        '[coord]\nhost_priority = ["codex", "claude", "agy"]\n',
+        encoding="utf-8",
+    )
+    snap_file.write_text(
+        json.dumps(
+            make_snapshot(
+                {
+                    "agy": make_agent_usage(session_used=40.0, weekly_used=30.0),  # 60%
+                    "claude": make_agent_usage(session_used=20.0, weekly_used=20.0),  # 80%
+                    "codex": make_agent_usage(session_used=20.0, weekly_used=10.0),  # 80% tie
+                }
+            )
+        ),
+        encoding="utf-8",
+    )
+    code, out, err = run_cli(
+        ["coord", "--no-attach", "--now", "2026-12-15T10:00:00Z", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    coord_res = json.loads(out)
+    assert coord_res["baton"]["host"] == "codex"
+
+    # Healthy check -> should_handoff False; --auto does not touch baton.
+    code, out, err = run_cli(
+        ["handoff", "--check", "--now", "2026-12-15T10:05:00Z", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    chk = json.loads(out)
+    assert chk["decision"] == "healthy"
+    assert chk["should_handoff"] is False
+    assert chk["recommended_target"] is None
+
+    code, out, err = run_cli(
+        ["handoff", "--auto", "--now", "2026-12-15T10:05:00Z", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    auto_healthy = json.loads(out)
+    assert auto_healthy["handed_off"] is False
+    assert auto_healthy["status"] == "healthy"
+    assert auto_healthy["baton"]["generation"] == 1
+
+    # Multi-pool exhaustion (eligible_as_host_native=False) triggers low-credit even when
+    # top-level windows still look >10% or null; candidate below 25% rejected -> no_eligible_target!
+    snap_file.write_text(
+        json.dumps(
+            make_snapshot(
+                {
+                    "codex": make_agent_usage(
+                        session_used=None,
+                        weekly_used=50.0,
+                        eligible_as_host_native=False,
+                        exclusion_reason="3p weekly bucket exhausted",
+                    ),
+                    "claude": make_agent_usage(session_used=75.1, weekly_used=10.0),  # 24.9% < 25%
+                    "agy": make_agent_usage(
+                        session_used=10.0, weekly_used=10.0, rate_limited=True
+                    ),
+                }
+            )
+        ),
+        encoding="utf-8",
+    )
+    code, out, err = run_cli(
+        ["handoff", "--auto", "--now", "2026-12-15T10:10:00Z", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    no_target = json.loads(out)
+    assert no_target["handed_off"] is False
+    assert no_target["status"] == "no_eligible_target"
+    assert no_target["baton"]["host"] == "codex"
+    assert no_target["baton"]["generation"] == 1
+
+    # Raise claude to exact 25.0% boundary (75.0% used) -> eligible and handed off!
+    snap_file.write_text(
+        json.dumps(
+            make_snapshot(
+                {
+                    "codex": make_agent_usage(session_used=90.0, weekly_used=40.0),  # 10.0% <= 10%
+                    "claude": make_agent_usage(session_used=75.0, weekly_used=20.0),  # 25.0% >= 25%
+                    "agy": make_agent_usage(
+                        session_used=5.0,
+                        weekly_used=5.0,
+                        cooldown_until="2026-12-15T12:00:00Z",
+                    ),
+                }
+            )
+        ),
+        encoding="utf-8",
+    )
+    code, out, err = run_cli(
+        ["handoff", "--auto", "--now", "2026-12-15T10:15:00Z", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    moved = json.loads(out)
+    assert moved["handed_off"] is True
+    assert moved["trigger"] == "low-credit"
+    assert moved["baton"]["host"] == "claude"
+    assert moved["baton"]["generation"] == 2
+    assert moved["baton"]["last_handoff_at"] == "2026-12-15T10:15:00Z"
+
+    # Cooldown enforcement: 10 minutes later (600s < 1800s), claude is low and agy is 90% healthy,
+    # but --auto must respect cooldown without mutating baton!
+    snap_file.write_text(
+        json.dumps(
+            make_snapshot(
+                {
+                    "claude": make_agent_usage(session_used=95.0, weekly_used=50.0),  # 5%
+                    "agy": make_agent_usage(session_used=10.0, weekly_used=10.0),  # 90%
+                    "codex": make_agent_usage(session_used=80.0, weekly_used=80.0),  # 20%
+                }
+            )
+        ),
+        encoding="utf-8",
+    )
+    code, out, err = run_cli(
+        ["handoff", "--auto", "--now", "2026-12-15T10:25:00Z", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    in_cd = json.loads(out)
+    assert in_cd["handed_off"] is False
+    assert in_cd["status"] == "cooldown_active"
+    assert in_cd["check"]["cooldown_remaining_seconds"] == pytest.approx(1200.0)
+    assert in_cd["baton"]["generation"] == 2
+
+    # --force bypasses cooldown and hysteresis (even targeting 20% headroom if needed).
+    snap_file.write_text(
+        json.dumps(
+            make_snapshot(
+                {
+                    "claude": make_agent_usage(session_used=50.0, weekly_used=50.0),  # healthy 50%
+                    "agy": make_agent_usage(session_used=82.0, weekly_used=20.0),  # 18% < 25%
+                    "codex": make_agent_usage(enabled=False, session_used=0.0, weekly_used=0.0),
+                }
+            )
+        ),
+        encoding="utf-8",
+    )
+    code, out, err = run_cli(
+        ["handoff", "--auto", "--force", "--now", "2026-12-15T10:26:00Z", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    forced = json.loads(out)
+    assert forced["handed_off"] is True
+    assert forced["baton"]["host"] == "agy"
+    assert forced["baton"]["generation"] == 3
+
+    # After cooldown elapses (30 minutes later: 10:56:00Z), --auto runs normally without --force.
+    snap_file.write_text(
+        json.dumps(
+            make_snapshot(
+                {
+                    "agy": make_agent_usage(session_used=92.0, weekly_used=10.0),  # 8%
+                    "claude": make_agent_usage(session_used=20.0, weekly_used=30.0),  # 70%
+                    "codex": make_agent_usage(session_used=10.0, weekly_used=15.0),  # 85%
+                }
+            )
+        ),
+        encoding="utf-8",
+    )
+    code, out, err = run_cli(
+        ["handoff", "--auto", "--now", "2026-12-15T10:56:00Z", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    post_cd = json.loads(out)
+    assert post_cd["handed_off"] is True
+    assert post_cd["baton"]["host"] == "codex"  # 85% beats 70%
+    assert post_cd["baton"]["generation"] == 4
+
+
+def test_quota_unavailable_disabled_and_malformed_snapshots_fail_closed(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+
+    # Disabled quota_cmd refuses implicit host selection.
+    (repo / "agrein.toml").write_text("[coord]\nquota_cmd = []\n", encoding="utf-8")
+    code, _, err = run_cli(["coord", "--no-attach"], cwd=repo)
+    assert code == 1
+    assert "quota_cmd is disabled" in err
+
+    # Omitted quota_cmd with empty PATH (no agr) refuses implicit host selection with actionable hint.
+    (repo / "agrein.toml").unlink()
+    code, _, err = run_cli(["coord", "--no-attach"], cwd=repo, env={"PATH": str(tmp_path / "empty")})
+    assert code == 1
+    assert "agr" in err and "--host" in err
+
+    # Malformed snapshot payloads fail closed cleanly.
+    bad_snapshots = [
+        ("not json", "invalid JSON"),
+        (json.dumps({"format": "wrong-v1", "agents": {}}), "unexpected usage snapshot format"),
+        (json.dumps({"format": "agroute-usage-snapshot-v1", "agents": []}), "must be a JSON object"),
+        (
+            json.dumps(
+                make_snapshot(
+                    {"agy": {"enabled": "yes", "rate_limited": False, "eligible_as_host_native": True, "session_5h": {"used_pct": 10}, "weekly_7d": {"used_pct": 10}}}
+                )
+            ),
+            "must be a boolean",
+        ),
+        (
+            json.dumps(
+                make_snapshot({"agy": make_agent_usage(session_used=150.0, weekly_used=10.0)})
+            ),
+            "out of range",
+        ),
+    ]
+    bin_dir = tmp_path / "bin"
+    payload_file = tmp_path / "bad_snap.json"
+    write_quota_stub(bin_dir, payload_file, name="agr")
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    for raw_text, expected in bad_snapshots:
+        payload_file.write_text(raw_text, encoding="utf-8")
+        code, _, err = run_cli(["coord", "--no-attach"], cwd=repo, env=env)
+        assert code == 1
+        assert expected in err
+
+    # Direct unit test of unknown headroom on candidate target (must not be treated as 100%).
+    parsed = parse_usage_snapshot(
+        make_snapshot(
+            {
+                "agy": make_agent_usage(session_used=95.0, weekly_used=50.0),
+                "claude": make_agent_usage(session_used=None, weekly_used=None),
+                "codex": make_agent_usage(session_used=None, weekly_used=None),
+            }
+        )
+    )
+    ev = evaluate_handoff(
+        parsed,
+        active_host="agy",
+        coord=load_config(start_dir=repo, env={}).coord,
+        now="2026-12-15T10:00:00Z",
+    )
+    assert ev["decision"] == "no_eligible_target"
+    assert ev["hosts"]["claude"]["effective_headroom_pct"] is None
+
+
+# ---------------------------------------------------------------------------
+# 4. Switch loop, host command builders, Claude bg/interactive, Codex, and agy LS
+# ---------------------------------------------------------------------------
+
+
+def test_coord_switch_loop_across_agy_claude_bg_and_codex(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    bin_dir = tmp_path / "bin"
+    log_file = tmp_path / "host_calls.jsonl"
+    snap_file = tmp_path / "snap.json"
+    prompt_file = tmp_path / "handoff_prompt.txt"
+    prompt_file.write_text("Take over #66.\nCheck ticket comment first.\n", encoding="utf-8")
+
+    snap_file.write_text(
+        json.dumps(
+            make_snapshot(
+                {
+                    "agy": make_agent_usage(session_used=94.0, weekly_used=20.0),  # 6% low
+                    "claude": make_agent_usage(session_used=15.0, weekly_used=10.0),  # 85%
+                    "codex": make_agent_usage(session_used=30.0, weekly_used=30.0),  # 70%
+                }
+            )
+        ),
+        encoding="utf-8",
+    )
+    write_quota_stub(bin_dir, snap_file, name="agr")
+
+    src_dir = Path(__file__).resolve().parents[1] / "src"
+    claude_uuid = "11111111-2222-3333-4444-555555555555"
+
+    # Stub agy: logs call + env, runs `agrein handoff --auto --prompt-file ... --pre-create`, exits 0.
+    write_executable(
+        bin_dir / "agy",
+        f"""
+import json, os, subprocess, sys
+entry = {{
+    "host": "agy",
+    "argv": sys.argv[1:],
+    "env": {{k: os.environ.get(k) for k in (
+        "AGREIN_COORD_MANAGED", "AGREIN_BATON_WORKSTREAM", "AGREIN_BATON_GENERATION",
+        "AGREIN_ROLE", "AGREIN_STATE_DIR", "AGREIN_HOST", "AGREIN_SESSION_ID",
+        "CLAUDE_SESSION_ID", "CODEX_THREAD_ID",
+    )}},
+}}
+with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(entry) + "\\n")
+
+sub_env = {{**os.environ, "PYTHONPATH": {str(src_dir)!r}}}
+res = subprocess.run(
+    [
+        sys.executable, "-m", "agrein", "handoff", "--auto",
+        "--prompt-file", {str(prompt_file)!r},
+        "--pre-create",
+        "--now", "2026-12-15T11:05:00Z",
+        "--json",
+    ],
+    env=sub_env,
+    capture_output=True,
+    text=True,
+    check=True,
+)
+payload = json.loads(res.stdout)
+assert payload["handed_off"] is True
+assert payload["pre_created"] is True
+assert payload["baton"]["host"] == "claude"
+assert payload["baton"]["attach_id"] == "bg8f12ab"
+assert payload["baton"]["session_id"] == {claude_uuid!r}
+""",
+    )
+
+    # Stub claude: handles `--bg`, `agents --json`, and `attach <id>` (which hands off to codex).
+    write_executable(
+        bin_dir / "claude",
+        f"""
+import json, os, subprocess, sys
+args = sys.argv[1:]
+entry = {{
+    "host": "claude",
+    "argv": args,
+    "env": {{k: os.environ.get(k) for k in (
+        "AGREIN_COORD_MANAGED", "AGREIN_BATON_WORKSTREAM", "AGREIN_BATON_GENERATION",
+        "AGREIN_ROLE", "AGREIN_STATE_DIR", "AGREIN_HOST", "AGREIN_SESSION_ID",
+    )}},
+}}
+with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(entry) + "\\n")
+
+assert args[0] != "stop", "must never call claude stop synchronously"
+if args[0] == "--bg":
+    print("Started background session bg8f12ab")
+    sys.exit(0)
+if args[:2] == ["agents", "--json"]:
+    print(json.dumps([{{"id": "bg8f12ab", "session_id": {claude_uuid!r}}}]))
+    sys.exit(0)
+if args[:2] == ["attach", "bg8f12ab"]:
+    sub_env = {{**os.environ, "PYTHONPATH": {str(src_dir)!r}}}
+    res = subprocess.run(
+        [
+            sys.executable, "-m", "agrein", "handoff", "--to", "codex",
+            "--prompt", "Finish verification on #66.",
+            "--reason", "manual handoff to codex",
+            "--now", "2026-12-15T11:10:00Z",
+            "--json",
+        ],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(res.stdout)["baton"]["generation"] == 3
+    sys.exit(0)
+raise SystemExit(f"unexpected claude args: {{args}}")
+""",
+    )
+
+    # Stub codex: logs call + env, exits cleanly WITHOUT handing off (loop must exit 0!).
+    write_executable(
+        bin_dir / "codex",
+        f"""
+import json, os, sys
+entry = {{
+    "host": "codex",
+    "argv": sys.argv[1:],
+    "env": {{k: os.environ.get(k) for k in (
+        "AGREIN_COORD_MANAGED", "AGREIN_BATON_WORKSTREAM", "AGREIN_BATON_GENERATION",
+        "AGREIN_ROLE", "AGREIN_STATE_DIR", "AGREIN_HOST", "AGREIN_SESSION_ID",
+        "CLAUDE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
+    )}},
+}}
+with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(entry) + "\\n")
+""",
+    )
+
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    code, out, err = run_cli(
+        [
+            "coord",
+            "--host",
+            "agy",
+            "--prompt",
+            "Start #66.",
+            "--now",
+            "2026-12-15T11:00:00Z",
+        ],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    assert "Re-attach with: agrein attach" in out
+
+    calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+    assert [(c["host"], c["argv"]) for c in calls] == [
+        ("agy", ["-i=Start #66."]),
+        ("claude", ["--bg", "Take over #66.\nCheck ticket comment first."]),
+        ("claude", ["agents", "--json"]),
+        ("claude", ["attach", "bg8f12ab"]),
+        ("codex", ["Finish verification on #66."]),
+    ]
+
+    # Verify exported AGREIN_* env vars at each hop and no cross-host session ID leakage.
+    state_root = str((repo / ".git" / "agrein").resolve())
+    agy_env = calls[0]["env"]
+    assert agy_env["AGREIN_COORD_MANAGED"] == "1"
+    assert agy_env["AGREIN_BATON_WORKSTREAM"] == "default"
+    assert agy_env["AGREIN_BATON_GENERATION"] == "1"
+    assert agy_env["AGREIN_ROLE"] == "workstream-coordinator"
+    assert agy_env["AGREIN_STATE_DIR"] == state_root
+
+    claude_attach_env = calls[3]["env"]
+    assert claude_attach_env["AGREIN_BATON_GENERATION"] == "2"
+    assert claude_attach_env["AGREIN_SESSION_ID"] == claude_uuid
+
+    codex_env = calls[4]["env"]
+    assert codex_env["AGREIN_BATON_GENERATION"] == "3"
+    assert codex_env["AGREIN_SESSION_ID"] is None
+    assert codex_env["CLAUDE_SESSION_ID"] is None
+
+    # After codex attached, pending_prompt was cleared and baton stays active at generation 3.
+    store = TopologyStore(load_config(start_dir=repo, env={}).roots)
+    final_baton = store.get_baton("default")
+    assert final_baton is not None
+    assert final_baton["generation"] == 3
+    assert final_baton["host"] == "codex"
+    assert final_baton["status"] == "active"
+    assert final_baton["pending_prompt"] is None
+
+
+def test_claude_bg_on_attach_claude_interactive_and_no_loop(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    bin_dir = tmp_path / "bin"
+    log_file = tmp_path / "claude_calls.jsonl"
+    bg_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+    write_executable(
+        bin_dir / "claude",
+        f"""
+import json, sys
+args = sys.argv[1:]
+with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\\n")
+if args[0] == "--bg":
+    print("99ab12cd")
+    sys.exit(0)
+if args[:2] == ["agents", "--json"]:
+    print(json.dumps({{"agents": [{{"attach_id": "99ab12cd", "sessionId": {bg_uuid!r}}}]}}))
+    sys.exit(0)
+""",
+    )
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+
+    # 1) Claude bg mode without pre-create: --no-attach emits launch+attach plan without running claude.
+    code, out, err = run_cli(
+        ["coord", "--host", "claude", "--claude-bg", "--prompt", "Boot bg", "--no-attach", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    plan = json.loads(out)["attach_plan"]
+    assert plan["pre_launch_argv"] == ["claude", "--bg", "Boot bg"]
+    assert plan["argv"] == ["claude", "attach", "<attach_id>"]
+    assert not log_file.exists()
+
+    # First attach runs `claude --bg`, resolves UUID, then runs `claude attach 99ab12cd`.
+    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    assert code == 0, err
+    # Second attach re-attaches directly without calling `claude --bg` again!
+    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    assert code == 0, err
+
+    calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+    assert calls == [
+        ["--bg", "Boot bg"],
+        ["agents", "--json"],
+        ["attach", "99ab12cd"],
+        ["attach", "99ab12cd"],
+    ]
+
+    # 2) Claude interactive mode: first attach uses `--session-id <uuid>`, second uses `--resume <uuid>`.
+    log_file.unlink()
+    code, _, err = run_cli(
+        [
+            "coord",
+            "--workstream",
+            "interactive-ws",
+            "--host",
+            "claude",
+            "--claude-interactive",
+            "--prompt",
+            "Boot interactive",
+            "--no-attach",
+        ],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    code, cmd_text, err = run_cli(
+        ["attach", "--workstream", "interactive-ws", "--print-command"], cwd=repo, env=env
+    )
+    assert code == 0, err
+    assert "claude --session-id" in cmd_text
+
+    code, _, err = run_cli(["attach", "--workstream", "interactive-ws"], cwd=repo, env=env)
+    assert code == 0, err
+    code, _, err = run_cli(["attach", "--workstream", "interactive-ws"], cwd=repo, env=env)
+    assert code == 0, err
+
+    icalls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+    assert len(icalls) == 2
+    assert icalls[0][0] == "--session-id"
+    assigned_uuid = icalls[0][1]
+    uuid.UUID(assigned_uuid)  # valid UUID
+    assert icalls[0][2] == "Boot interactive"
+    assert icalls[1] == ["--resume", assigned_uuid]
+
+
+def test_codex_queue_precreate_and_no_loop_stop(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    bin_dir = tmp_path / "bin"
+    log_file = tmp_path / "codex_calls.jsonl"
+    src_dir = Path(__file__).resolve().parents[1] / "src"
+
+    write_executable(
+        bin_dir / "codex",
+        f"""
+import json, sys
+args = sys.argv[1:]
+with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\\n")
+""",
+    )
+    write_executable(
+        bin_dir / "agy",
+        f"""
+import os, subprocess, sys
+sub_env = {{**os.environ, "PYTHONPATH": {str(src_dir)!r}}}
+subprocess.run(
+    [
+        sys.executable, "-m", "agrein", "handoff", "--to", "codex",
+        "--resume-session-id", "thread-xyz-789",
+        "--prompt", "Queued handoff message",
+        "--pre-create",
+    ],
+    env=sub_env,
+    check=True,
+)
+""",
+    )
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+
+    code, _, err = run_cli(["coord", "--host", "agy", "--no-attach"], cwd=repo, env=env)
+    assert code == 0, err
+
+    # With --no-loop, attach runs agy (which pre-creates codex queue and hands off), then stops!
+    code, out, err = run_cli(["attach", "--no-loop"], cwd=repo, env=env)
+    assert code == 0, err
+    assert "codex (gen=2)" in out
+
+    # Only `codex queue` ran during handoff; interactive `codex resume` did NOT run due to --no-loop.
+    calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+    assert calls == [
+        ["queue", "--thread", "thread-xyz-789", "--message", "Queued handoff message", "--resume"]
+    ]
+
+    # Inspecting --print-command confirms exact resume command (pending_prompt was consumed by queue).
+    code, out, err = run_cli(["attach", "--print-command", "--json"], cwd=repo, env=env)
+    assert code == 0, err
+    attach_info = json.loads(out)
+    assert attach_info["baton"]["launch_mode"] == "codex-queue"
+    assert attach_info["baton"]["pending_prompt"] is None
+    assert attach_info["argv"] == ["codex", "resume", "thread-xyz-789"]
+
+    # Subsequent attach runs `codex resume thread-xyz-789`.
+    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    assert code == 0, err
+    calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+    assert calls[-1] == ["resume", "thread-xyz-789"]
+
+    # Pre-create targeting codex without --resume-session-id degrades gracefully to interactive.
+    code, out, err = run_cli(
+        ["handoff", "--to", "codex", "--prompt", "Fresh codex", "--pre-create", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    degraded = json.loads(out)
+    assert degraded["pre_created"] is False
+    assert "requires both --resume-session-id and a prompt" in degraded["pre_create_skipped_reason"]
+    assert degraded["baton"]["launch_mode"] == "interactive"
+    assert degraded["baton"]["pending_prompt"] == "Fresh codex"
+
+
+def test_agy_optional_conversation_service_precreate_and_fallback(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    code, _, err = run_cli(["coord", "--host", "codex", "--no-attach"], cwd=repo)
+    assert code == 0, err
+
+    # Without ANTIGRAVITY_LS_ADDRESS / CSRF token, --pre-create gracefully falls back to agy -i.
+    code, out, err = run_cli(
+        ["handoff", "--to", "agy", "--prompt", "Plain terminal handoff", "--pre-create", "--json"],
+        cwd=repo,
+    )
+    assert code == 0, err
+    fallback = json.loads(out)
+    assert fallback["pre_created"] is False
+    assert fallback["baton"]["launch_mode"] == "interactive"
+    assert fallback["attach_plan"]["argv"] == ["agy", "-i=Plain terminal handoff"]
+
+    # With local ConversationService HTTP server, --pre-create calls CreateConversation via urllib.
+    received: list[dict[str, object]] = []
+    server_state = {"status": 200, "conv_id": "conv-ls-987654"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            received.append(
+                {
+                    "path": self.path,
+                    "content_type": self.headers.get("Content-Type"),
+                    "connect_version": self.headers.get("Connect-Protocol-Version"),
+                    "csrf": self.headers.get("x-antigravity-csrf-token"),
+                    "body": json.loads(raw.decode("utf-8")),
+                }
+            )
+            if server_state["status"] != 200:
+                self.send_response(int(server_state["status"]))
+                self.end_headers()
+                self.wfile.write(b"internal failure")
+                return
+            body = json.dumps({"conversation": {"id": server_state["conv_id"]}}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        ls_env = {
+            "ANTIGRAVITY_LS_ADDRESS": f"127.0.0.1:{port}",
+            "ANTIGRAVITY_CSRF_TOKEN": "csrf-secret-token",
+            "ANTIGRAVITY_PROJECT_ID": "proj-123",
+        }
+
+        # Failure on CreateConversation must fail closed BEFORE mutating the active baton!
+        server_state["status"] = 500
+        code, _, err = run_cli(
+            ["handoff", "--to", "agy", "--prompt", "Should fail", "--pre-create"],
+            cwd=repo,
+            env=ls_env,
+        )
+        assert code == 1
+        assert "HTTP 500" in err
+        store = TopologyStore(load_config(start_dir=repo, env={}).roots)
+        assert store.get_baton("default")["generation"] == 2  # untouched!
+
+        # Success creates conversation and stores launch_mode='agy-ls' with agy -r <id> attach cmd.
+        server_state["status"] = 200
+        code, out, err = run_cli(
+            ["handoff", "--to", "agy", "--prompt", "Continue on agy", "--pre-create", "--json"],
+            cwd=repo,
+            env=ls_env,
+        )
+        assert code == 0, err
+        created = json.loads(out)
+        assert created["pre_created"] is True
+        assert created["baton"]["generation"] == 3
+        assert created["baton"]["launch_mode"] == "agy-ls"
+        assert created["baton"]["session_id"] == "conv-ls-987654"
+        assert created["baton"]["pending_prompt"] is None
+        assert created["attach_plan"]["argv"] == ["agy", "-r", "conv-ls-987654"]
+
+        req = received[-1]
+        assert req["path"] == "/product.v1.ConversationService/CreateConversation"
+        assert req["content_type"] == "application/json"
+        assert req["connect_version"] == "1"
+        assert req["csrf"] == "csrf-secret-token"
+        assert req["body"]["projectId"] == "proj-123"
+        assert req["body"]["prompt"] == [{"text": "Continue on agy"}]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_prompt_file_symlink_and_invalid_flag_combinations_fail_closed(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    code, _, err = run_cli(["coord", "--host", "codex", "--no-attach"], cwd=repo)
+    assert code == 0, err
+
+    real_file = tmp_path / "real.txt"
+    real_file.write_text("Prompt text\n", encoding="utf-8")
+    link_file = tmp_path / "link.txt"
+    link_file.symlink_to(real_file)
+
+    code, _, err = run_cli(
+        ["handoff", "--to", "agy", "--prompt-file", str(link_file)],
+        cwd=repo,
+    )
+    assert code == 1
+    assert "refusing symlink" in err
+
+    code, _, err = run_cli(
+        ["handoff", "--to", "agy", "--prompt-file", str(tmp_path / "missing.txt")],
+        cwd=repo,
+    )
+    assert code == 1
+    assert "file not found" in err
+
+    code, _, err = run_cli(
+        ["handoff", "--check", "--prompt", "nope"],
+        cwd=repo,
+    )
+    assert code == 1
+    assert "not allowed with --check" in err
+
+    code, _, err = run_cli(
+        ["handoff", "--release", "--pre-create"],
+        cwd=repo,
+    )
+    assert code == 1
+    assert "not allowed with --release" in err
+
+
+def test_attach_loop_exits_cleanly_when_session_releases_baton(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    bin_dir = tmp_path / "bin"
+    src_dir = Path(__file__).resolve().parents[1] / "src"
+
+    write_executable(
+        bin_dir / "codex",
+        f"""
+import os, subprocess, sys
+sub_env = {{**os.environ, "PYTHONPATH": {str(src_dir)!r}}}
+subprocess.run(
+    [sys.executable, "-m", "agrein", "handoff", "--release", "--reason", "done"],
+    env=sub_env,
+    check=True,
+)
+""",
+    )
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    code, out, err = run_cli(["coord", "--host", "codex", "--json"], cwd=repo, env=env)
+    assert code == 0, err
+    res = json.loads(out)
+    assert res["attached"] is True
+    assert res["exited_reason"] == "released"
+    assert res["baton"]["status"] == "released"
+    assert res["attach_hint"] is None
+
+
+def test_relative_quota_cmd_claude_resume_session_release_and_attach_id_parsing(
+    tmp_path: Path,
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    snap_file = tmp_path / "rel_snap.json"
+    snap_file.write_text(
+        json.dumps(
+            make_snapshot(
+                {
+                    "agy": make_agent_usage(session_used=10.0, weekly_used=10.0),
+                    "claude": make_agent_usage(session_used=20.0, weekly_used=20.0),
+                    "codex": make_agent_usage(session_used=30.0, weekly_used=30.0),
+                }
+            )
+        ),
+        encoding="utf-8",
+    )
+    rel_script = repo / "scripts" / "quota_stub.py"
+    write_quota_stub(rel_script.parent, snap_file, name=rel_script.name)
+    (repo / "agrein.toml").write_text(
+        '[coord]\nquota_cmd = ["./scripts/quota_stub.py"]\nclaude_launch_mode = "interactive"\n',
+        encoding="utf-8",
+    )
+
+    # Relative quota_cmd resolves against repo cwd even when process cwd differs.
+    code, out, err = run_cli(["coord", "--no-attach", "--json"], cwd=repo)
+    assert code == 0, err
+    assert json.loads(out)["baton"]["host"] == "agy"
+
+    # Handoff to claude in interactive mode with --resume-session-id -> `claude --resume <id>`.
+    existing_uuid = "22222222-3333-4444-5555-666666666666"
+    code, out, err = run_cli(
+        [
+            "handoff",
+            "--to",
+            "claude",
+            "--resume-session-id",
+            existing_uuid,
+            "--prompt",
+            "Resume interactive Claude.",
+            "--json",
+        ],
+        cwd=repo,
+    )
+    assert code == 0, err
+    res = json.loads(out)
+    assert res["baton"]["launch_mode"] == "interactive"
+    assert res["attach_plan"]["argv"] == ["claude", "--resume", existing_uuid, "Resume interactive Claude."]
+
+    # Conflicting --claude-bg on re-attach of an interactive claude baton fails closed.
+    code, _, err = run_cli(["coord", "--claude-bg", "--no-attach"], cwd=repo)
+    assert code == 1
+    assert "already has an active/pending claude baton" in err
+
+    # Register active workstream-coordinator matching baton.session_id, then hand off -> released!
+    code, _, err = run_cli(
+        [
+            "session",
+            "register",
+            "--host",
+            "claude",
+            "--session-id",
+            existing_uuid,
+            "--role",
+            "workstream-coordinator",
+        ],
+        cwd=repo,
+    )
+    assert code == 0, err
+    code, out, err = run_cli(["handoff", "--to", "codex", "--json"], cwd=repo)
+    assert code == 0, err
+    moved = json.loads(out)
+    assert moved["released_sessions"] == [f"claude:{existing_uuid}"]
+    code, status_out, err = run_cli(["status", "--json"], cwd=repo)
+    assert code == 0, err
+    assert json.loads(status_out)["active_sessions"] == []
+
+    # Verify attach_id parsing ignores words ending in "id" like "valid".
+    assert parse_claude_bg_attach_id("valid session created\nUse claude attach a1b2c3d4\n") == "a1b2c3d4"
+    assert parse_claude_bg_attach_id('{"attach_id": "deadbeef"}') == "deadbeef"
+    assert parse_claude_bg_attach_id("abcdef12\n") == "abcdef12"
+    with pytest.raises(AgReinError, match="could not parse attach_id"):
+        parse_claude_bg_attach_id("ok")
+
+
+# ---------------------------------------------------------------------------
+# 5. Review-driven regression tests (caller safety, attach atomicity, edge cases)
+# ---------------------------------------------------------------------------
+
+
+def test_caller_session_mismatch_without_host_and_delegated_role_rejection(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    store = TopologyStore(load_config(start_dir=repo, env={}).roots)
+
+    # Register an active coordinator session and a same-host delegated leaf-worker session.
+    store.register_session(
+        host="codex",
+        session_id="coord-codex-1",
+        role="workstream-coordinator",
+        now="2026-12-15T12:00:00Z",
+    )
+    store.register_session(
+        host="codex",
+        session_id="worker-codex-1",
+        role="leaf-worker",
+        ticket="#66",
+        now="2026-12-15T12:00:01Z",
+    )
+    store.start_baton(
+        host="codex",
+        session_id="coord-codex-1",
+        status="active",
+        now="2026-12-15T12:00:02Z",
+    )
+
+    # 1) AGREIN_SESSION_ID mismatch WITHOUT AGREIN_HOST must fail closed and never release sessions.
+    code, _, err = run_cli(
+        ["handoff", "--to", "agy"],
+        cwd=repo,
+        env={"AGREIN_SESSION_ID": "worker-codex-1"},
+    )
+    assert code == 1
+    assert "does not hold the baton" in err or "delegated role" in err
+    assert store.get_baton("default")["generation"] == 1
+    assert store.get_session(host="codex", session_id="worker-codex-1")["status"] == "active"
+
+    # Also fail closed for an unregistered wrong AGREIN_SESSION_ID without AGREIN_HOST.
+    code, _, err = run_cli(
+        ["handoff", "--to", "agy"],
+        cwd=repo,
+        env={"AGREIN_SESSION_ID": "some-other-session"},
+    )
+    assert code == 1
+    assert "does not hold the baton" in err
+    assert store.get_baton("default")["generation"] == 1
+
+    # 2) Interactive baton with session_id=None on codex: same-host delegated child worker
+    #    must be rejected (both via registered sessions.role and via AGREIN_ROLE env) and must
+    #    never have its own worker session released.
+    store.start_baton(
+        workstream="no-sid",
+        host="codex",
+        session_id=None,
+        status="active",
+        now="2026-12-15T12:01:00Z",
+    )
+    # Delegated worker via CODEX_THREAD_ID (registered in sessions as leaf-worker).
+    for extra_args in (
+        ["handoff", "--workstream", "no-sid", "--to", "agy"],
+        ["handoff", "--workstream", "no-sid", "--release"],
+    ):
+        code, _, err = run_cli(
+            extra_args,
+            cwd=repo,
+            env={"CODEX_THREAD_ID": "worker-codex-1"},
+        )
+        assert code == 1, f"delegated worker should be rejected for {extra_args}"
+        assert "leaf-worker" in err
+    assert store.get_baton("no-sid")["status"] == "active"
+    assert store.get_baton("no-sid")["generation"] == 1
+    assert store.get_session(host="codex", session_id="worker-codex-1")["status"] == "active"
+
+    # Delegated role via AGREIN_ROLE env (even without a sessions row) must be rejected.
+    for role in ("leaf-worker", "reviewer", "epic-coordinator"):
+        code, _, err = run_cli(
+            ["handoff", "--workstream", "no-sid", "--to", "agy"],
+            cwd=repo,
+            env={"AGREIN_ROLE": role},
+        )
+        assert code == 1, f"AGREIN_ROLE={role} should be rejected"
+        assert role in err
+
+    # Direct store release must never clobber a non-coordinator session even if its ID matches.
+    store.start_baton(
+        workstream="guard-role",
+        host="codex",
+        session_id="worker-codex-1",
+        status="active",
+        now="2026-12-15T12:02:00Z",
+    )
+    _, released = store.release_baton(workstream="guard-role", now="2026-12-15T12:02:05Z")
+    assert released == []
+    assert store.get_session(host="codex", session_id="worker-codex-1")["status"] == "active"
+
+
+def test_missing_executable_preserves_pending_prompt_and_active_claude_none_session_safe(
+    tmp_path: Path,
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    empty_bin = tmp_path / "empty-bin"
+    empty_bin.mkdir()
+    missing_env = {"PATH": str(empty_bin)}
+
+    # 1) Pending codex baton with prompt: attach with missing `codex` must fail BEFORE
+    #    activating baton or clearing pending_prompt.
+    code, _, err = run_cli(
+        ["coord", "--host", "codex", "--prompt", "Preserve this prompt", "--no-attach"],
+        cwd=repo,
+        env=missing_env,
+    )
+    assert code == 0, err
+    code, _, err = run_cli(["attach"], cwd=repo, env=missing_env)
+    assert code == 1
+    assert "not found on PATH" in err
+    store = TopologyStore(load_config(start_dir=repo, env=missing_env).roots)
+    baton = store.get_baton("default")
+    assert baton is not None
+    assert baton["status"] == "pending_launch"
+    assert baton["pending_prompt"] == "Preserve this prompt"
+
+    # Once `codex` becomes available, attach delivers the preserved prompt cleanly!
+    real_bin = tmp_path / "bin"
+    log_file = tmp_path / "calls.jsonl"
+    write_executable(
+        real_bin / "codex",
+        f"""
+import json, sys
+with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(["codex", *sys.argv[1:]]) + "\\n")
+""",
+    )
+    code, _, err = run_cli(["attach"], cwd=repo, env={"PATH": str(real_bin)})
+    assert code == 0, err
+    assert json.loads(log_file.read_text(encoding="utf-8").splitlines()[0]) == [
+        "codex",
+        "Preserve this prompt",
+    ]
+    assert store.get_baton("default")["status"] == "active"
+    assert store.get_baton("default")["pending_prompt"] is None
+
+    # 2) Pending interactive claude baton with missing `claude` must NOT persist a phantom UUID.
+    code, _, err = run_cli(
+        [
+            "coord",
+            "--workstream",
+            "claude-miss",
+            "--host",
+            "claude",
+            "--claude-interactive",
+            "--prompt",
+            "Keep me",
+            "--no-attach",
+        ],
+        cwd=repo,
+        env=missing_env,
+    )
+    assert code == 0, err
+    code, _, err = run_cli(
+        ["attach", "--workstream", "claude-miss"], cwd=repo, env=missing_env
+    )
+    assert code == 1
+    assert "not found on PATH" in err
+    c_baton = store.get_baton("claude-miss")
+    assert c_baton["status"] == "pending_launch"
+    assert c_baton["session_id"] is None
+    assert c_baton["pending_prompt"] == "Keep me"
+
+    # 3) Active interactive claude baton with session_id=None must mint `--session-id <uuid>`,
+    #    NEVER execute `claude --resume None`.
+    store.start_baton(
+        workstream="claude-active-none",
+        host="claude",
+        launch_mode="interactive",
+        session_id=None,
+        status="active",
+        now="2026-12-15T12:10:00Z",
+    )
+    claude_log = tmp_path / "claude_calls.jsonl"
+    write_executable(
+        real_bin / "claude",
+        f"""
+import json, sys
+with open({str(claude_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+""",
+    )
+    code, _, err = run_cli(
+        ["attach", "--workstream", "claude-active-none"], cwd=repo, env={"PATH": str(real_bin)}
+    )
+    assert code == 0, err
+    invoked = json.loads(claude_log.read_text(encoding="utf-8").splitlines()[0])
+    assert invoked[0] == "--session-id"
+    assert invoked[1] != "None"
+    uuid.UUID(invoked[1])
+
+
+def test_hyphen_leading_prompts_and_session_ids_handled_safely(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    bin_dir = tmp_path / "bin"
+    log_file = tmp_path / "hyphen_calls.jsonl"
+    for host in ("claude", "codex", "agy"):
+        write_executable(
+            bin_dir / host,
+            f"""
+import json, sys
+args = sys.argv[1:]
+with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps([{host!r}, *args]) + "\\n")
+if {host!r} == "claude" and args and args[0] == "--bg":
+    print("ab12cd34")
+elif {host!r} == "claude" and args[:2] == ["agents", "--json"]:
+    print("[]")
+""",
+        )
+    env = {"PATH": str(bin_dir)}
+    bullet_prompt = "- Take over #41\n- Verify landing"
+
+    # Leading '-' in --resume-session-id must be rejected fail-closed.
+    code, _, err = run_cli(["coord", "--host", "codex", "--no-attach"], cwd=repo, env=env)
+    assert code == 0, err
+    code, _, err = run_cli(
+        ["handoff", "--to", "codex", "--resume-session-id=--dangerously-skip-permissions"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 1
+    assert "must not start with '-'" in err
+
+    # Codex queue pre-create with hyphen-leading prompt uses `--message=<prompt>`.
+    code, out, err = run_cli(
+        [
+            "handoff",
+            "--to",
+            "codex",
+            "--resume-session-id",
+            "thread-1",
+            f"--prompt={bullet_prompt}",
+            "--pre-create",
+            "--json",
+        ],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    assert json.loads(out)["pre_created"] is True
+
+    # Codex interactive attach with hyphen-leading prompt inserts `--`.
+    code, out, err = run_cli(
+        ["handoff", "--to", "codex", f"--prompt={bullet_prompt}", "--json"], cwd=repo, env=env
+    )
+    assert code == 0, err
+    assert json.loads(out)["attach_plan"]["argv"] == ["codex", "--", bullet_prompt]
+    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    assert code == 0, err
+
+    # Claude bg pre-create with hyphen-leading prompt inserts `--`.
+    code, out, err = run_cli(
+        ["handoff", "--to", "claude", f"--prompt={bullet_prompt}", "--pre-create", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+
+    # Claude interactive attach with hyphen-leading prompt inserts `--`.
+    code, _, err = run_cli(
+        [
+            "coord",
+            "--workstream",
+            "ci",
+            "--host",
+            "claude",
+            "--claude-interactive",
+            f"--prompt={bullet_prompt}",
+            "--no-attach",
+        ],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    code, _, err = run_cli(["attach", "--workstream", "ci"], cwd=repo, env=env)
+    assert code == 0, err
+
+    # Agy fresh attach with hyphen-leading bullet prompt uses `-i=<prompt>`.
+    code, out, err = run_cli(
+        ["handoff", "--to", "agy", f"--prompt={bullet_prompt}", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    assert json.loads(out)["attach_plan"]["argv"] == ["agy", f"-i={bullet_prompt}"]
+    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    assert code == 0, err
+
+    # Agy exact `-h` (fresh) and `--help` (resume) prompts use `-i=<prompt>` so agy never prints help.
+    code, out, err = run_cli(
+        ["handoff", "--to", "agy", "--prompt=-h", "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    assert json.loads(out)["attach_plan"]["argv"] == ["agy", "-i=-h"]
+    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    assert code == 0, err
+
+    code, out, err = run_cli(
+        [
+            "handoff",
+            "--to",
+            "agy",
+            "--resume-session-id",
+            "existing-agy-1",
+            "--prompt=--help",
+            "--json",
+        ],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    assert json.loads(out)["attach_plan"]["argv"] == ["agy", "-r", "existing-agy-1", "-i=--help"]
+    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    assert code == 0, err
+
+    calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+    assert ["codex", "queue", "--thread", "thread-1", f"--message={bullet_prompt}", "--resume"] in calls
+    assert ["codex", "--", bullet_prompt] in calls
+    assert ["claude", "--bg", "--", bullet_prompt] in calls
+    claude_interactive_calls = [c for c in calls if c[:2] == ["claude", "--session-id"]]
+    assert len(claude_interactive_calls) == 1
+    assert claude_interactive_calls[0][3:] == ["--", bullet_prompt]
+    assert ["agy", f"-i={bullet_prompt}"] in calls
+    assert ["agy", "-i=-h"] in calls
+    assert ["agy", "-r", "existing-agy-1", "-i=--help"] in calls
+
+
+def test_agy_resume_with_precreate_ls_address_validation_subdir_quota_cooldown_and_stale_check(
+    tmp_path: Path,
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    subdir = repo / "nested" / "sub"
+    subdir.mkdir(parents=True)
+
+    # 1) Relative quota_cmd in repo-root agrein.toml resolves against agrein.toml's parent
+    #    even when invoked from a nested subdirectory!
+    snap_file = tmp_path / "sub_snap.json"
+    snap_file.write_text(
+        json.dumps(
+            make_snapshot(
+                {
+                    "agy": make_agent_usage(session_used=95.0, weekly_used=20.0),  # 5% low
+                    "claude": make_agent_usage(
+                        session_used=10.0, weekly_used=10.0, eligible_as_host_native=False
+                    ),  # ineligible target despite 90% headroom!
+                    "codex": make_agent_usage(session_used=20.0, weekly_used=20.0),  # 80%
+                }
+            )
+        ),
+        encoding="utf-8",
+    )
+    rel_script = repo / "scripts" / "quota_stub.py"
+    write_quota_stub(rel_script.parent, snap_file, name=rel_script.name)
+    (repo / "agrein.toml").write_text(
+        '[coord]\nquota_cmd = ["./scripts/quota_stub.py"]\n', encoding="utf-8"
+    )
+
+    code, out, err = run_cli(
+        ["coord", "--no-attach", "--now", "2026-12-15T13:00:00Z", "--json"], cwd=subdir
+    )
+    assert code == 0, err
+    assert json.loads(out)["baton"]["host"] == "codex"  # claude excluded by eligible_as_host_native=False
+
+    # Explicit assertion: eligible_as_host_native=False excludes candidate target in evaluate_handoff.
+    parsed = parse_usage_snapshot(json.loads(snap_file.read_text(encoding="utf-8")))
+    ev_target = evaluate_handoff(
+        parsed,
+        active_host="agy",
+        coord=load_config(start_dir=subdir, env={}).coord,
+        now="2026-12-15T13:00:00Z",
+    )
+    assert ev_target["hosts"]["claude"]["eligible_as_handoff_target"] is False
+    assert ev_target["recommended_target"] == "codex"
+
+    # Explicit assertion: boolean used_pct is rejected in parse_usage_snapshot.
+    bad_bool_snap = make_snapshot(
+        {"agy": make_agent_usage(session_used=True, weekly_used=10.0)}  # type: ignore[arg-type]
+    )
+    with pytest.raises(AgReinError, match="finite number"):
+        parse_usage_snapshot(bad_bool_snap)
+
+    # Explicit assertion: sub-millisecond remaining cooldown keeps cooldown_active=True!
+    ev_subms = evaluate_handoff(
+        parsed,
+        active_host="agy",
+        coord=load_config(start_dir=subdir, env={}).coord,
+        last_handoff_at="2026-12-15T13:00:00.000000Z",
+        now="2026-12-15T13:29:59.999800Z",  # 0.0002s remaining < 0.0005s
+    )
+    assert ev_subms["cooldown_active"] is True
+    assert ev_subms["cooldown_remaining_seconds"] > 0.0
+    assert ev_subms["decision"] == "cooldown_active"
+    assert ev_subms["should_handoff"] is False
+
+    # 2) handoff --to agy --resume-session-id <id> --pre-create preserves resume_session_id
+    #    instead of silently calling CreateConversation!
+    ls_env = {
+        "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:1",  # unreachable port; must NOT be called!
+        "ANTIGRAVITY_CSRF_TOKEN": "tok",
+    }
+    code, out, err = run_cli(
+        [
+            "handoff",
+            "--to",
+            "agy",
+            "--resume-session-id",
+            "existing-conv-42",
+            "--prompt",
+            "Resume existing conv",
+            "--pre-create",
+            "--now",
+            "2026-12-15T13:05:00Z",
+            "--json",
+        ],
+        cwd=subdir,
+        env=ls_env,
+    )
+    assert code == 0, err
+    res = json.loads(out)
+    assert res["pre_created"] is False
+    assert res["baton"]["session_id"] == "existing-conv-42"
+    assert res["baton"]["launch_mode"] == "interactive"
+    assert res["attach_plan"]["argv"] == ["agy", "-r", "existing-conv-42", "-i=Resume existing conv"]
+
+    # 3) ANTIGRAVITY_LS_ADDRESS rejects userinfo '@', unmatched IPv6 brackets, and invalid ports fail-closed.
+    for bad_addr in (
+        "user@127.0.0.1:9000",
+        "127.0.0.1:notaport",
+        "127.0.0.1:99999",
+        "127.0.0.1:0",
+        "[::1",
+        "127.0.0.1:80]",
+        "[[::1]]:80",
+        "[]:8080",
+    ):
+        code, _, err = run_cli(
+            ["handoff", "--to", "agy", "--prompt", "hi", "--pre-create"],
+            cwd=subdir,
+            env={"ANTIGRAVITY_LS_ADDRESS": bad_addr, "ANTIGRAVITY_CSRF_TOKEN": "tok"},
+        )
+        assert code == 1, f"expected invalid ANTIGRAVITY_LS_ADDRESS rejection for {bad_addr}"
+        assert "invalid ANTIGRAVITY_LS_ADDRESS" in err
+
+    # Valid bracketed IPv6 host:port passes address validation (reaches CSRF validation without error).
+    code, _, err = run_cli(
+        ["handoff", "--to", "agy", "--prompt", "hi", "--pre-create"],
+        cwd=subdir,
+        env={"ANTIGRAVITY_LS_ADDRESS": "[::1]:8080", "ANTIGRAVITY_CSRF_TOKEN": "bad\ntoken"},
+    )
+    assert code == 1
+    assert "invalid ANTIGRAVITY_CSRF_TOKEN" in err
+
+    # 4) handoff --check honors AGREIN_BATON_GENERATION from managed env (fails closed if stale).
+    code, _, err = run_cli(
+        ["handoff", "--check", "--now", "2026-12-15T13:40:00Z", "--json"],
+        cwd=subdir,
+        env={
+            "AGREIN_COORD_MANAGED": "1",
+            "AGREIN_BATON_WORKSTREAM": "default",
+            "AGREIN_BATON_GENERATION": "1",  # baton is now at gen 2!
+        },
+    )
+    assert code == 1
+    assert "generation conflict" in err
+
+

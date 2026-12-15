@@ -10,6 +10,15 @@ from typing import TextIO
 
 from . import __version__
 from .config import Config, load_config
+from .coord import (
+    build_attach_plan,
+    coord_start,
+    handoff_check,
+    handoff_execute,
+    handoff_release,
+    run_attach_loop,
+)
+from .files import refuse_symlink
 from .hooks import HOOK_EVENTS, run_hook
 from .pre_plan import (
     PrePlanError,
@@ -18,7 +27,7 @@ from .pre_plan import (
     parse_pre_plan_json,
 )
 from .store import TopologyStore
-from .validation import HOSTS, AgReinError, normalize_role
+from .validation import DEFAULT_WORKSTREAM, HOSTS, AgReinError, normalize_role, normalize_workstream
 
 
 def _make_common_parent() -> argparse.ArgumentParser:
@@ -192,7 +201,141 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser(
         "status",
         parents=[common],
-        help="Summarize active and historical sessions, admitted dispatches, and registered epics.",
+        help="Summarize active and historical sessions, admitted dispatches, epics, and coordinator batons.",
+    )
+
+    # agrein coord
+    coord_parser = subparsers.add_parser(
+        "coord",
+        parents=[common],
+        help="Start or re-attach a single-baton coordinator session with automatic handoff switching.",
+    )
+    coord_parser.add_argument("--host", choices=HOSTS, default=None, help="Explicit host to launch.")
+    coord_parser.add_argument(
+        "--workstream",
+        default=DEFAULT_WORKSTREAM,
+        help=f"Coordinator workstream name (default: {DEFAULT_WORKSTREAM}).",
+    )
+    coord_parser.add_argument("--prompt", default=None, help="Optional initial prompt for a new baton.")
+    claude_mode_group = coord_parser.add_mutually_exclusive_group()
+    claude_mode_group.add_argument(
+        "--claude-bg",
+        action="store_true",
+        default=False,
+        help="Use `claude --bg` + `claude attach` when launching Claude Code.",
+    )
+    claude_mode_group.add_argument(
+        "--claude-interactive",
+        action="store_true",
+        default=False,
+        help="Use `claude --session-id` / `--resume` directly when launching Claude Code.",
+    )
+    coord_parser.add_argument(
+        "--no-attach",
+        action="store_true",
+        default=False,
+        help="Record the baton and emit attach details without launching a TUI.",
+    )
+    coord_parser.add_argument(
+        "--force-new",
+        action="store_true",
+        default=False,
+        help="Override any existing active/pending baton for this workstream.",
+    )
+
+    # agrein attach
+    attach_parser = subparsers.add_parser(
+        "attach",
+        parents=[common],
+        help="Attach to the current active or pending coordinator baton holder.",
+    )
+    attach_parser.add_argument(
+        "--workstream",
+        default=DEFAULT_WORKSTREAM,
+        help=f"Coordinator workstream name (default: {DEFAULT_WORKSTREAM}).",
+    )
+    attach_parser.add_argument(
+        "--no-loop",
+        action="store_true",
+        default=False,
+        help="Exit after the current TUI exits instead of switching across handoffs.",
+    )
+    attach_parser.add_argument(
+        "--print-command",
+        action="store_true",
+        default=False,
+        help="Print the resolved host attach command without launching a TUI.",
+    )
+
+    # agrein handoff
+    handoff_parser = subparsers.add_parser(
+        "handoff",
+        parents=[common],
+        help="Check quota thresholds, transfer the coordinator baton, or release a workstream.",
+    )
+    handoff_mode = handoff_parser.add_mutually_exclusive_group(required=True)
+    handoff_mode.add_argument(
+        "--check",
+        action="store_true",
+        default=False,
+        help="Run a read-only quota, hysteresis, and cooldown check.",
+    )
+    handoff_mode.add_argument(
+        "--release",
+        action="store_true",
+        default=False,
+        help="Release the active coordinator baton when finishing a workstream.",
+    )
+    handoff_mode.add_argument(
+        "--to",
+        choices=HOSTS,
+        default=None,
+        help="Explicitly transfer the baton to this host (no quota dependency).",
+    )
+    handoff_mode.add_argument(
+        "--auto",
+        action="store_true",
+        default=False,
+        help="Automatically transfer the baton when active host credit is low and a target meets hysteresis.",
+    )
+    handoff_parser.add_argument(
+        "--workstream",
+        default=DEFAULT_WORKSTREAM,
+        help=f"Coordinator workstream name (default: {DEFAULT_WORKSTREAM}).",
+    )
+    prompt_group = handoff_parser.add_mutually_exclusive_group()
+    prompt_group.add_argument("--prompt", default=None, help="Short successor prompt text.")
+    prompt_group.add_argument(
+        "--prompt-file",
+        default=None,
+        metavar="PATH",
+        help="Read the short successor prompt from a UTF-8 file.",
+    )
+    handoff_parser.add_argument("--reason", default=None, help="Human-readable handoff or release reason.")
+    handoff_parser.add_argument(
+        "--expected-generation",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Compare-and-swap expected baton generation.",
+    )
+    handoff_parser.add_argument(
+        "--resume-session-id",
+        default=None,
+        metavar="ID",
+        help="Existing target session/thread ID to resume or queue onto.",
+    )
+    handoff_parser.add_argument(
+        "--pre-create",
+        action="store_true",
+        default=False,
+        help="Pre-create or wake the target session before exiting when supported by the target host.",
+    )
+    handoff_parser.add_argument(
+        "--force",
+        action="store_true",
+        default=False,
+        help="Bypass cooldown and hysteresis thresholds on --auto / --check.",
     )
 
     # agrein pre-plan
@@ -276,6 +419,23 @@ def _format_config_text(config: Config) -> str:
             lines.append(f"  {role} = {profile}")
     else:
         lines.append("profiles: (none)")
+    if config.coord.quota_cmd is None:
+        quota_display = "(auto-detect: agr usage show --json)"
+    elif len(config.coord.quota_cmd) == 0:
+        quota_display = "[] (disabled)"
+    else:
+        quota_display = json.dumps(list(config.coord.quota_cmd))
+    lines.extend(
+        [
+            "coord:",
+            f"  quota_cmd = {quota_display}",
+            f"  host_priority = {', '.join(config.coord.host_priority)}",
+            f"  low_headroom_pct = {config.coord.low_headroom_pct}",
+            f"  min_target_headroom_pct = {config.coord.min_target_headroom_pct}",
+            f"  cooldown_seconds = {config.coord.cooldown_seconds}",
+            f"  claude_launch_mode = {config.coord.claude_launch_mode}",
+        ]
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -304,15 +464,34 @@ def _format_epic_text(epic: Mapping[str, object]) -> str:
     return f"{epic['epic']} ({mode}){extra}\n"
 
 
+def _format_baton_text(baton: Mapping[str, object]) -> str:
+    bits = [
+        f"{baton['workstream']}",
+        f"gen={baton['generation']}",
+        f"host={baton['host']}",
+        f"status={baton['status']}",
+        f"mode={baton['launch_mode']}",
+    ]
+    if baton["session_id"]:
+        bits.append(f"session={baton['session_id']}")
+    if baton["attach_id"]:
+        bits.append(f"attach_id={baton['attach_id']}")
+    if baton["pending_prompt"]:
+        bits.append("pending_prompt=yes")
+    return " ".join(bits) + "\n"
+
+
 def _format_status_text(status: Mapping[str, object]) -> str:
     active_sessions = status["active_sessions"]
     historical_sessions = status["historical_sessions"]
     admitted = status["admitted_dispatches"]
     epics = status["epics"]
+    batons = status.get("coordinator_batons", [])
     assert isinstance(active_sessions, list)
     assert isinstance(historical_sessions, list)
     assert isinstance(admitted, list)
     assert isinstance(epics, list)
+    assert isinstance(batons, list)
 
     lines = [
         f"capture_root: {status['capture_root']}",
@@ -343,8 +522,100 @@ def _format_status_text(status: Mapping[str, object]) -> str:
             lines.append("  " + _format_epic_text(e).rstrip())
     else:
         lines.append("  (none)")
+    lines.append(f"coordinator_batons ({len(batons)}):")
+    if batons:
+        for b in batons:
+            lines.append("  " + _format_baton_text(b).rstrip())
+    else:
+        lines.append("  (none)")
     lines.append(f"historical_sessions: {len(historical_sessions)}")
     return "\n".join(lines) + "\n"
+
+
+def _format_coord_text(result: Mapping[str, object]) -> str:
+    baton = result.get("baton")
+    if not result["attached"]:
+        assert isinstance(baton, Mapping)
+        plan = result["attach_plan"]
+        assert isinstance(plan, Mapping)
+        lines = [
+            f"baton: {_format_baton_text(baton).rstrip()}",
+            f"action: {result['action']}",
+        ]
+        if plan.get("pre_launch_command"):
+            lines.append(f"launch_command: {plan['pre_launch_command']}")
+        lines.append(f"attach_command: {plan['command']}")
+        lines.append(f"attach: {result['attach_hint']}")
+        return "\n".join(lines) + "\n"
+    return _format_attach_exit_text(result)
+
+
+def _format_attach_exit_text(result: Mapping[str, object]) -> str:
+    baton = result.get("baton")
+    hint = result.get("attach_hint")
+    if baton is None or baton["status"] == "released":
+        return f"Coordinator baton for workstream {result['workstream']!r} is released.\n"
+    return (
+        f"Coordinator baton for workstream {result['workstream']!r} remains {baton['status']} on "
+        f"{baton['host']} (gen={baton['generation']}). Re-attach with: {hint}\n"
+    )
+
+
+def _format_handoff_check_text(result: Mapping[str, object]) -> str:
+    lines = [
+        f"workstream: {result['workstream']} (gen={result['generation']}, host={result['active_host']})",
+        f"decision: {result['decision']} (should_handoff={str(result['should_handoff']).lower()})",
+        f"recommended_target: {result['recommended_target'] or '(none)'}",
+        f"cooldown_remaining_seconds: {result['cooldown_remaining_seconds']}",
+        "hosts:",
+    ]
+    hosts = result["hosts"]
+    assert isinstance(hosts, Mapping)
+    for host, info in hosts.items():
+        assert isinstance(info, Mapping)
+        headroom = (
+            f"{info['effective_headroom_pct']}%"
+            if info.get("effective_headroom_pct") is not None
+            else "unknown"
+        )
+        role_tag = " [active]" if info.get("active") else (
+            " [eligible]" if info.get("eligible_as_handoff_target") else ""
+        )
+        reasons = "; ".join(str(r) for r in info.get("reasons", []))
+        lines.append(f"  {host}{role_tag}: headroom={headroom} ({reasons})")
+    return "\n".join(lines) + "\n"
+
+
+def _format_handoff_result_text(result: Mapping[str, object]) -> str:
+    if not result["handed_off"]:
+        baton = result["baton"]
+        assert isinstance(baton, Mapping)
+        return (
+            f"No handoff performed ({result['status']}); baton remains active on "
+            f"{baton['host']} (workstream={result['workstream']}, gen={baton['generation']}).\n"
+        )
+    lines = [str(result["instructions"])]
+    if result.get("pre_create_skipped_reason"):
+        lines.append(f"note: {result['pre_create_skipped_reason']}")
+    return "\n".join(lines) + "\n"
+
+
+def _read_prompt_file(raw_path: str, cwd: Path) -> str:
+    text_path = raw_path.strip()
+    if not text_path:
+        raise AgReinError("--prompt-file: expected a non-empty path")
+    candidate = Path(text_path).expanduser()
+    if not candidate.is_absolute():
+        candidate = cwd / candidate
+    refuse_symlink(candidate, label="prompt-file")
+    if not candidate.exists():
+        raise AgReinError(f"--prompt-file: file not found: {candidate}")
+    if not candidate.is_file():
+        raise AgReinError(f"--prompt-file: expected a regular file: {candidate}")
+    try:
+        return candidate.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise AgReinError(f"--prompt-file: cannot read {candidate}: {exc}") from exc
 
 
 def _working_directory(env: Mapping[str, str]) -> Path:
@@ -539,6 +810,164 @@ def main(
                 _write_json(out_stream, status)
             else:
                 out_stream.write(_format_status_text(status))
+            return 0
+
+        if args.command == "coord":
+            claude_mode: str | None = None
+            if args.claude_bg:
+                claude_mode = "bg"
+            elif args.claude_interactive:
+                claude_mode = "interactive"
+            result = coord_start(
+                store=store,
+                config=config,
+                workstream=args.workstream,
+                host=args.host,
+                prompt=args.prompt,
+                claude_launch_mode=claude_mode,
+                no_attach=args.no_attach,
+                force_new=args.force_new,
+                cwd=start_dir,
+                env=env_map,
+                now=args.now,
+                status_stream=None if args.as_json else err_stream,
+            )
+            if args.as_json:
+                _write_json(out_stream, result)
+            else:
+                out_stream.write(_format_coord_text(result))
+            return 0
+
+        if args.command == "attach":
+            norm_ws = normalize_workstream(args.workstream)
+            if args.as_json or args.print_command:
+                baton = store.get_baton(norm_ws)
+                if baton is None or baton["status"] == "released":
+                    raise AgReinError(
+                        f"attach: no active or pending coordinator baton for workstream {norm_ws!r}; "
+                        "start one with `agrein coord`"
+                    )
+                plan = build_attach_plan(baton, state_root=config.roots.state_root)
+                if args.as_json:
+                    _write_json(
+                        out_stream,
+                        {
+                            "format": "agrein-attach-v1",
+                            "workstream": norm_ws,
+                            "baton": baton,
+                            "argv": plan["argv"],
+                            "command": plan["command"],
+                            "pre_launch_argv": plan["pre_launch_argv"],
+                            "pre_launch_command": plan["pre_launch_command"],
+                            "env": plan["env"],
+                        },
+                    )
+                else:
+                    if plan["pre_launch_command"]:
+                        out_stream.write(f"# launch: {plan['pre_launch_command']}\n")
+                    out_stream.write(f"{plan['command']}\n")
+                return 0
+
+            result = run_attach_loop(
+                store=store,
+                config=config,
+                workstream=norm_ws,
+                cwd=start_dir,
+                env=env_map,
+                loop=not args.no_loop,
+                now=args.now,
+                status_stream=err_stream,
+            )
+            out_stream.write(_format_attach_exit_text(result))
+            return 0
+
+        if args.command == "handoff":
+            if args.check:
+                if any(
+                    (
+                        args.prompt is not None,
+                        args.prompt_file is not None,
+                        args.reason is not None,
+                        args.resume_session_id is not None,
+                        args.pre_create,
+                    )
+                ):
+                    raise AgReinError(
+                        "handoff --check: --prompt, --prompt-file, --reason, "
+                        "--resume-session-id, and --pre-create are not allowed with --check"
+                    )
+                result = handoff_check(
+                    store=store,
+                    config=config,
+                    workstream=args.workstream,
+                    expected_generation=args.expected_generation,
+                    force=args.force,
+                    cwd=start_dir,
+                    env=env_map,
+                    now=args.now,
+                )
+                if args.as_json:
+                    _write_json(out_stream, result)
+                else:
+                    out_stream.write(_format_handoff_check_text(result))
+                return 0
+
+            if args.release:
+                if any(
+                    (
+                        args.prompt is not None,
+                        args.prompt_file is not None,
+                        args.resume_session_id is not None,
+                        args.pre_create,
+                        args.force,
+                    )
+                ):
+                    raise AgReinError(
+                        "handoff --release: --prompt, --prompt-file, --resume-session-id, "
+                        "--pre-create, and --force are not allowed with --release"
+                    )
+                result = handoff_release(
+                    store=store,
+                    workstream=args.workstream,
+                    expected_generation=args.expected_generation,
+                    reason=args.reason,
+                    env=env_map,
+                    now=args.now,
+                )
+                if args.as_json:
+                    _write_json(out_stream, result)
+                else:
+                    out_stream.write(
+                        f"Released coordinator baton for workstream {result['workstream']!r} "
+                        f"(gen={result['baton']['generation']}).\n"
+                    )
+                return 0
+
+            prompt_text = (
+                _read_prompt_file(args.prompt_file, start_dir)
+                if args.prompt_file is not None
+                else args.prompt
+            )
+            result = handoff_execute(
+                store=store,
+                config=config,
+                workstream=args.workstream,
+                to_host=args.to,
+                auto=args.auto,
+                prompt=prompt_text,
+                reason=args.reason,
+                expected_generation=args.expected_generation,
+                resume_session_id=args.resume_session_id,
+                pre_create=args.pre_create,
+                force=args.force,
+                cwd=start_dir,
+                env=env_map,
+                now=args.now,
+            )
+            if args.as_json:
+                _write_json(out_stream, result)
+            else:
+                out_stream.write(_format_handoff_result_text(result))
             return 0
 
         raise AgReinError(f"unhandled command: {args.command}")

@@ -91,9 +91,11 @@ def check_wheel(wheel: Path, expected: str) -> None:
             "agrein/py.typed",
             "agrein/cli.py",
             "agrein/config.py",
+            "agrein/coord.py",
             "agrein/files.py",
             "agrein/hooks.py",
             "agrein/pre_plan.py",
+            "agrein/quota.py",
             "agrein/state.py",
             "agrein/store.py",
             "agrein/validation.py",
@@ -154,10 +156,12 @@ def check_sdist(sdist: Path, expected: str) -> None:
         for expected_path in (
             "docs/index.md",
             "docs/contributing.md",
+            "skills/handoff/references/automatic-handoff.md",
             "scripts/check",
             "scripts/check-plugins.py",
             "scripts/verify-wheel.py",
             "src/agrein/hooks.py",
+            "tests/test_coord_handoff.py",
             "tests/test_hooks_cross_host.py",
             "tests/test_plugin_package.py",
             "tests/test_topology_and_pre_plan.py",
@@ -170,7 +174,7 @@ def test_unpacked_sdist(sdist: Path, expected: str) -> None:
     with tempfile.TemporaryDirectory(prefix="agrein-sdist-") as directory:
         with tarfile.open(sdist) as archive:
             archive.extractall(directory, filter="data")
-        root = Path(directory) / f"agrein-{expected}"
+        root = Path(directory).resolve() / f"agrein-{expected}"
         assert (root / "CLAUDE.md").is_file()
         assert (root / "CLAUDE.md").read_bytes() == (root / "AGENTS.md").read_bytes()
         env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
@@ -180,7 +184,8 @@ def test_unpacked_sdist(sdist: Path, expected: str) -> None:
 
 def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
     with tempfile.TemporaryDirectory(prefix="agrein-wheel-") as directory:
-        root = Path(directory)
+        # agrein refuses symlinks in every path prefix, and TMPDIR may traverse one (agc's tmpfs, macOS).
+        root = Path(directory).resolve()
         venv_dir = root / "venv"
         work_dir = root / "project"
         work_dir.mkdir()
@@ -188,7 +193,16 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
         env = {
             k: v
             for k, v in os.environ.items()
-            if not k.startswith("AGREIN_") and k != "PYTHONPATH"
+            if not k.startswith("AGREIN_")
+            and k not in (
+                "PYTHONPATH",
+                "CODEX_THREAD_ID",
+                "CLAUDE_SESSION_ID",
+                "AGY_CONVERSATION_ID",
+                "ANTIGRAVITY_CONVERSATION_ID",
+                "ANTIGRAVITY_LS_ADDRESS",
+                "ANTIGRAVITY_CSRF_TOKEN",
+            )
         }
 
         # Clean venv without --system-site-packages proves 100% stdlib runtime.
@@ -316,6 +330,90 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
         assert len(status_out["active_sessions"]) == 1
         assert len(status_out["admitted_dispatches"]) == 1
         assert [e["epic"] for e in status_out["epics"]] == ["#58"]
+        assert status_out["coordinator_batons"] == []
+
+        coord_out = json.loads(
+            subprocess.check_output(
+                [
+                    str(agrein),
+                    "coord",
+                    "--host",
+                    "codex",
+                    "--no-attach",
+                    "--now",
+                    "2026-12-15T08:02:00Z",
+                    "--json",
+                ],
+                cwd=work_dir,
+                env=env,
+                text=True,
+            )
+        )
+        assert coord_out["format"] == "agrein-coord-v1"
+        assert coord_out["attached"] is False
+        assert coord_out["baton"]["host"] == "codex"
+        assert coord_out["baton"]["generation"] == 1
+
+        attach_out = json.loads(
+            subprocess.check_output(
+                [str(agrein), "attach", "--print-command", "--json"],
+                cwd=work_dir,
+                env=env,
+                text=True,
+            )
+        )
+        assert attach_out["format"] == "agrein-attach-v1"
+        assert attach_out["argv"] == ["codex"]
+
+        handoff_out = json.loads(
+            subprocess.check_output(
+                [
+                    str(agrein),
+                    "handoff",
+                    "--to",
+                    "agy",
+                    "--prompt",
+                    "Continue coordinating #58.",
+                    "--now",
+                    "2026-12-15T08:05:00Z",
+                    "--json",
+                ],
+                cwd=work_dir,
+                env=env,
+                text=True,
+            )
+        )
+        assert handoff_out["format"] == "agrein-handoff-v1"
+        assert handoff_out["handed_off"] is True
+        assert handoff_out["baton"]["host"] == "agy"
+        assert handoff_out["baton"]["generation"] == 2
+
+        status_with_baton = json.loads(
+            subprocess.check_output(
+                [str(agrein), "status", "--json"], cwd=work_dir, env=env, text=True
+            )
+        )
+        assert len(status_with_baton["coordinator_batons"]) == 1
+        assert status_with_baton["coordinator_batons"][0]["host"] == "agy"
+
+        rel_out = json.loads(
+            subprocess.check_output(
+                [
+                    str(agrein),
+                    "handoff",
+                    "--release",
+                    "--now",
+                    "2026-12-15T08:06:00Z",
+                    "--json",
+                ],
+                cwd=work_dir,
+                env=env,
+                text=True,
+            )
+        )
+        assert rel_out["format"] == "agrein-handoff-release-v1"
+        assert rel_out["released"] is True
+        assert rel_out["baton"]["status"] == "released"
 
         # Layer 2 hook smoke checks in the clean stdlib-only wheel venv.
         hook_start = subprocess.run(

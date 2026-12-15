@@ -44,11 +44,24 @@ require_routed_spawns = false
 
 [profiles]
 epic_coordinator = "coordinator"
+
+[coord]
+# Optional quota command (omit to auto-detect `agr usage show --json`; set `[]` to disable;
+# relative paths resolve from agrein.toml's directory).
+# quota_cmd = ["agr", "usage", "show", "--json"]
+host_priority = ["agy", "claude", "codex"]
+low_headroom_pct = 10.0
+min_target_headroom_pct = 25.0
+cooldown_seconds = 1800
+claude_launch_mode = "bg"
 ```
 
-Unknown top-level or section keys, invalid types, and unknown role names fail closed.
-Role names accept canonical hyphen form (`workstream-coordinator`, `epic-coordinator`,
-`leaf-worker`, `reviewer`) or underscore aliases (`epic_coordinator`, etc.).
+Unknown top-level or section keys, invalid types, duplicate `[coord].host_priority`
+entries, out-of-range percentages (`[0, 100]`), negative cooldowns, invalid
+`claude_launch_mode` (must be `"bg"` or `"interactive"`), and unknown role names
+fail closed. Role names accept canonical hyphen form (`workstream-coordinator`,
+`epic-coordinator`, `leaf-worker`, `reviewer`) or underscore aliases
+(`epic_coordinator`, etc.).
 
 ## Commands
 
@@ -56,7 +69,8 @@ All commands accept `--config PATH`, `--state-dir PATH`, `--now ISO_UTC`, and `-
 
 - `agrein paths [--json]` — print resolved capture root, state root, database path, and
   config path without creating files.
-- `agrein config show [--json]` — show resolved policy flags and `[profiles]` mappings.
+- `agrein config show [--json]` — show resolved policy flags, `[profiles]` mappings,
+  and `[coord]` launcher/handoff settings.
 - `agrein session register --host <codex|claude|agy> --session-id <id> --role <role> [--parent-session-id <id>] [--epic <ref>] [--ticket <ref>] [--route-id <id>] [--worker-name <name>] [--handoff] [--json]` — register or update an active session while enforcing unique active ownership for `leaf-worker` tickets and `epic-coordinator` epics.
   Epic coordinators require `--epic`. Child registration binds an exact route first,
   then the oldest admission matching the parent, target host, role, epic, and ticket;
@@ -71,7 +85,7 @@ All commands accept `--config PATH`, `--state-dir PATH`, `--now ISO_UTC`, and `-
   session variable, then `codex`. Registrations record `host:session_id` or `operator`.
 - `agrein dispatch release (--dispatch-id <id> | --decision-id <id> | --route-id <id>) [--json]` — explicitly release a claim when planning failed or an unseen route closed and no router event store is available.
 - `agrein status [--json]` — emit `agrein-status-v1` with active and historical sessions,
-  admitted and released dispatches, and registered epics.
+  admitted and released dispatches, registered epics, and `coordinator_batons`.
 - `agrein pre-plan` — enforce Layer 1 `agroute-pre-plan-v1` admission rules from `stdin`.
 - `agrein hook <event> [--host {agy,claude,codex}]` — process Layer 2 host lifecycle
   hooks (`session-start`, `pre-tool`, `post-tool`, `pre-invocation`, `stop`,
@@ -81,6 +95,85 @@ All commands accept `--config PATH`, `--state-dir PATH`, `--now ISO_UTC`, and `-
   Codex session/plugin env, or an existing `codex` session row -> `codex`; otherwise
   `claude`) and failing open (`{}` on stdout, exit `0`) on malformed or non-policy I/O
   errors.
+- `agrein coord [--host {agy,claude,codex}] [--workstream NAME] [--prompt TEXT] [--claude-bg | --claude-interactive] [--no-attach] [--force-new] [--json]` —
+  start or re-attach a single-baton coordinator session for `workstream` (default
+  `default`). Re-attaches when an active or pending baton exists (refusing a
+  conflicting `--host` or `--prompt` unless `--force-new` is passed); otherwise
+  selects the explicit `--host` or the healthiest host from `[coord].quota_cmd`,
+  records a `coordinator_baton` row plus a `coordinator_handoffs` audit entry,
+  and runs the interactive attach/switch loop. `--no-attach` records the baton
+  and prints the resolved attach command without launching a TUI.
+- `agrein attach [--workstream NAME] [--no-loop] [--print-command] [--json]` —
+  re-attach to the current active or pending baton holder, automatically
+  switching hosts when the baton generation advances unless `--no-loop` is set.
+  `--print-command` and `--json` inspect the baton and emit exact host launch
+  and attach commands without launching a TUI.
+- `agrein handoff (--check | --release | --to {agy,claude,codex} | --auto) [--workstream NAME] [--prompt TEXT | --prompt-file PATH] [--reason TEXT] [--expected-generation N] [--resume-session-id ID] [--pre-create] [--force] [--json]` —
+  evaluate quota/cooldown/hysteresis (`--check`, read-only), release the active
+  baton cleanly (`--release`), or atomically transfer the baton (`--to` manually
+  with zero quota dependency, or `--auto` on low credit).
+
+## Opt-in single-baton coordinator and automatic handoff
+
+Running `claude`, `codex`, or `agy` directly continues to work normally with
+manual multi-terminal sessions in `sessions`. When you opt into `agrein coord`,
+`topology.sqlite3` tracks one active baton per workstream in `coordinator_baton`
+alongside an append-only `coordinator_handoffs` audit log. All baton writes run
+inside `BEGIN IMMEDIATE` with compare-and-swap on `expected_generation` (and
+caller `(host, session_id)` validation) so concurrent handoffs fail closed
+without split-brain.
+
+### Exported environment and host mechanics
+
+Spawned coordinator TUIs receive `AGREIN_COORD_MANAGED=1`,
+`AGREIN_BATON_WORKSTREAM`, `AGREIN_BATON_GENERATION`,
+`AGREIN_ROLE=workstream-coordinator`, and `AGREIN_STATE_DIR`:
+
+- **Claude Code (`claude`):** defaults to `claude_launch_mode = "bg"`
+  (`claude --bg` capturing short `attach_id` and resolving the full UUID via
+  `claude agents --json`, followed by `claude attach <attach_id>`), with
+  `claude_launch_mode = "interactive"` (`claude --session-id <uuid>` /
+  `claude --resume <uuid>`) as config or `--claude-interactive` fallback.
+  `agrein handoff` never calls `claude stop <own-id>` synchronously from inside
+  Claude.
+- **Codex (`codex`):** launches via `codex [prompt]` or resumes an existing
+  session via `codex resume <session_id> [prompt]`. With `--pre-create` and
+  `--resume-session-id`, wakes the existing thread with
+  `codex queue --thread <session_id> --message <prompt> --resume`.
+- **Antigravity (`agy`):** launches interactively via `agy -i=<prompt>` (or
+  `agy`) and re-attaches via `agy -r <session_id>` (appending `-i=<prompt>`
+  when delivering a pending prompt). With `--pre-create` when
+  `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are set in the
+  environment, creates the conversation over local HTTP using stdlib
+  `urllib.request` (`ConversationService.CreateConversation`).
+
+When the attached TUI exits, `agrein coord` re-reads `coordinator_baton`: if
+`baton.generation > attached_generation` and `status != 'released'`, it
+transitions `pending_launch -> active` (clearing `pending_prompt`) and attaches
+the successor host in the same terminal; if `baton.generation == attached_generation`
+(or `status == 'released'`), it exits `0` cleanly and prints `agrein attach`
+instructions when active.
+
+### Optional `agroute` quota integration
+
+`agrein` has zero hard dependency on `agroute`. Explicit `agrein coord --host`
+and `agrein handoff --to` never invoke a quota command. When `--auto`, `--check`,
+or implicit host selection runs, `agrein` invokes `[coord].quota_cmd` (or
+auto-detected `agr usage show --json` when on `PATH`) and strictly validates
+`agroute-usage-snapshot-v1`:
+
+- The active host is low-credit when `eligible_as_host_native` is `false` or
+  `effective_headroom_pct <= low_headroom_pct`, where `effective_headroom_pct`
+  is `min(100 - used_pct)` across non-null `session_5h` and `weekly_7d` windows.
+- Another host (`!= active_host`) is an eligible target when `enabled` is `true`,
+  `rate_limited` is `false`, `cooldown_until` is `null`,
+  `eligible_as_host_native` is `true`, and
+  `effective_headroom_pct >= min_target_headroom_pct`, ranked by highest
+  headroom then `host_priority`.
+- `--auto` enforces `cooldown_seconds` against `last_handoff_at` (`--force`
+  bypasses cooldown and hysteresis). When no target meets hysteresis, `--auto`
+  returns a structured `no_eligible_target` result without releasing the active
+  baton.
 
 ## Layer 1 `agrein pre-plan` admission
 
