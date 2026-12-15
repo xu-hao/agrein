@@ -8,6 +8,9 @@
   **finish** (track and report) and **stop** (cancel this session's work) remain
   available on request; the skill now asks first only when the wording is unclear
   about cancelling work or when stopping midway is unsafe (`#63`).
+- Make the wheel and sdist verifier use canonical temporary paths, so
+  `scripts/check` passes when `TMPDIR` traverses a symlink (such as a tmpfs link
+  or macOS `/var/folders`) without weakening `agrein`'s symlink refusal (`#65`).
 - Serialize pre-plan router reads with topology writes. Preserve microseconds
   and retain claims when an older or equal-time snapshot omits a live route.
   Reject symlinks in Git roots, linked-worktree metadata paths, and Git directory
