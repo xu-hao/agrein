@@ -11,7 +11,6 @@ from .state import StateRoots, find_project_roots, resolve_roots
 from .validation import (
     AgReinError,
     has_control_chars,
-    normalize_claude_launch_mode,
     normalize_host,
     normalize_profile_name,
     normalize_role,
@@ -33,7 +32,6 @@ _COORD_KEYS = frozenset(
         "low_headroom_pct",
         "min_target_headroom_pct",
         "cooldown_seconds",
-        "claude_launch_mode",
     }
 )
 DEFAULT_HOST_PRIORITY: tuple[str, ...] = ("agy", "claude", "codex")
@@ -64,7 +62,6 @@ class CoordConfig:
     low_headroom_pct: float = 10.0
     min_target_headroom_pct: float = 25.0
     cooldown_seconds: int | float = 1800
-    claude_launch_mode: str = "bg"
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -73,7 +70,6 @@ class CoordConfig:
             "low_headroom_pct": self.low_headroom_pct,
             "min_target_headroom_pct": self.min_target_headroom_pct,
             "cooldown_seconds": self.cooldown_seconds,
-            "claude_launch_mode": self.claude_launch_mode,
         }
 
 
@@ -203,22 +199,12 @@ def _parse_coord(raw: object, path: Path) -> CoordConfig:
             )
         cooldown_seconds = val
 
-    claude_launch_mode = (
-        normalize_claude_launch_mode(
-            raw["claude_launch_mode"],
-            field=f"config: coord.claude_launch_mode in {path}",
-        )
-        if "claude_launch_mode" in raw
-        else "bg"
-    )
-
     return CoordConfig(
         quota_cmd=quota_cmd,
         host_priority=host_priority,
         low_headroom_pct=low_headroom_pct,
         min_target_headroom_pct=min_target_headroom_pct,
         cooldown_seconds=cooldown_seconds,
-        claude_launch_mode=claude_launch_mode,
     )
 
 

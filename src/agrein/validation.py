@@ -19,9 +19,9 @@ SESSION_STATUSES: tuple[str, ...] = ("active", "released", "completed")
 DISPATCH_STATUSES: tuple[str, ...] = ("admitted", "bound", "released")
 DEFAULT_WORKSTREAM = "default"
 BATON_STATUSES: tuple[str, ...] = ("pending_launch", "active", "released")
-BATON_LAUNCH_MODES: tuple[str, ...] = ("interactive", "claude-bg", "agy-ls", "codex-queue")
+# ``claude-bg`` and ``interactive`` are legacy values kept readable for pre-tmux baton rows.
+BATON_LAUNCH_MODES: tuple[str, ...] = ("tmux", "agy-ls", "codex-queue", "interactive", "claude-bg")
 HANDOFF_TRIGGERS: tuple[str, ...] = ("start", "manual", "low-credit", "attach-override")
-CLAUDE_LAUNCH_MODES: tuple[str, ...] = ("bg", "interactive")
 
 _PROFILE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _DIGITS_RE = re.compile(r"^[0-9]+$")
@@ -160,17 +160,6 @@ def normalize_handoff_trigger(value: object, *, field: str = "trigger") -> str:
     if normalized not in HANDOFF_TRIGGERS:
         choices = ", ".join(HANDOFF_TRIGGERS)
         raise AgReinError(f"{field}: invalid trigger {value!r} (expected one of: {choices})")
-    return normalized
-
-
-def normalize_claude_launch_mode(value: object, *, field: str = "claude_launch_mode") -> str:
-    """Validate the configured Claude Code launch mode (``bg`` or ``interactive``)."""
-    if not isinstance(value, str):
-        raise AgReinError(f"{field}: expected a string ('bg' or 'interactive')")
-    normalized = value.strip().lower()
-    if normalized not in CLAUDE_LAUNCH_MODES:
-        choices = ", ".join(CLAUDE_LAUNCH_MODES)
-        raise AgReinError(f"{field}: invalid value {value!r} (expected one of: {choices})")
     return normalized
 
 

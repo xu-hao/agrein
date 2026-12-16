@@ -174,9 +174,8 @@ single-baton `agrein coord` session (`AGREIN_COORD_MANAGED=1`).
      without releasing it.
 4. **Report the new holder and exit cleanly:** state which host and baton
    generation/session now hold the workstream, then exit the outgoing TUI
-   cleanly (`/exit`, `Ctrl+D`, or `Ctrl+Z` on `claude attach`) so `agrein coord`
-   switches the same terminal directly to the successor host. Never call
-   `claude stop <own-id>` synchronously from inside Claude's own tool call.
+   cleanly (`/exit` or `Ctrl+D`) so the `agrein coord` tmux pane launches the
+   successor host in place; a `/exit` without a handoff closes the session.
 
 See [automatic low-credit handoff](references/automatic-handoff.md) for the
 baton lifecycle, host launch/exit mechanics, and a worked cross-host example.

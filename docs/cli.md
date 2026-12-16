@@ -53,13 +53,12 @@ host_priority = ["agy", "claude", "codex"]
 low_headroom_pct = 10.0
 min_target_headroom_pct = 25.0
 cooldown_seconds = 1800
-claude_launch_mode = "bg"
 ```
 
 Unknown top-level or section keys, invalid types, duplicate `[coord].host_priority`
-entries, out-of-range percentages (`[0, 100]`), negative cooldowns, invalid
-`claude_launch_mode` (must be `"bg"` or `"interactive"`), and unknown role names
-fail closed. Role names accept canonical hyphen form (`workstream-coordinator`,
+entries, out-of-range percentages (`[0, 100]`), negative cooldowns, and unknown
+role names fail closed (the removed `claude_launch_mode` key is now an unknown
+`[coord]` key). Role names accept canonical hyphen form (`workstream-coordinator`,
 `epic-coordinator`, `leaf-worker`, `reviewer`) or underscore aliases
 (`epic_coordinator`, etc.).
 
@@ -95,19 +94,24 @@ All commands accept `--config PATH`, `--state-dir PATH`, `--now ISO_UTC`, and `-
   Codex session/plugin env, or an existing `codex` session row -> `codex`; otherwise
   `claude`) and failing open (`{}` on stdout, exit `0`) on malformed or non-policy I/O
   errors.
-- `agrein coord [--host {agy,claude,codex}] [--workstream NAME] [--prompt TEXT] [--claude-bg | --claude-interactive] [--no-attach] [--force-new] [--json]` —
-  start or re-attach a single-baton coordinator session for `workstream` (default
-  `default`). Re-attaches when an active or pending baton exists (refusing a
-  conflicting `--host` or `--prompt` unless `--force-new` is passed); otherwise
+- `agrein coord [--host {agy,claude,codex}] [--workstream NAME] [--prompt TEXT] [--no-attach] [--force-new] [--json]` —
+  start or re-attach a single-baton coordinator for `workstream` (default
+  `default`) inside its isolated tmux session. Requires `tmux` on `PATH` (fails
+  closed otherwise). Re-attaches when an active or pending baton exists (refusing
+  a conflicting `--host` or `--prompt` unless `--force-new` is passed); otherwise
   selects the explicit `--host` or the healthiest host from `[coord].quota_cmd`,
-  records a `coordinator_baton` row plus a `coordinator_handoffs` audit entry,
-  and runs the interactive attach/switch loop. `--no-attach` records the baton
-  and prints the resolved attach command without launching a TUI.
+  checks the host executable exists, and records a `coordinator_baton` row plus a
+  `coordinator_handoffs` audit entry. It then starts the detached tmux session
+  (killing any session left by a replaced or released baton) and attaches this
+  terminal. `--no-attach` starts the session detached and prints the tmux attach
+  command.
 - `agrein attach [--workstream NAME] [--no-loop] [--print-command] [--json]` —
-  re-attach to the current active or pending baton holder, automatically
-  switching hosts when the baton generation advances unless `--no-loop` is set.
-  `--print-command` and `--json` inspect the baton and emit exact host launch
-  and attach commands without launching a TUI.
+  attach to the workstream's tmux session, recreating it from the persisted
+  active or pending baton when it is not running. `--no-loop` applies when the
+  session is recreated: the pane exits after the current TUI instead of switching
+  across handoffs. `--print-command` prints
+  `tmux -L <socket> attach-session -t <session>`; `--json` also includes the host
+  command the pane runs. Neither launches anything.
 - `agrein handoff (--check | --release | --to {agy,claude,codex} | --auto) [--workstream NAME] [--prompt TEXT | --prompt-file PATH] [--reason TEXT] [--expected-generation N] [--resume-session-id ID] [--pre-create] [--force] [--json]` —
   evaluate quota/cooldown/hysteresis (`--check`, read-only), release the active
   baton cleanly (`--release`), or atomically transfer the baton (`--to` manually
@@ -123,19 +127,60 @@ inside `BEGIN IMMEDIATE` with compare-and-swap on `expected_generation` (and
 caller `(host, session_id)` validation) so concurrent handoffs fail closed
 without split-brain.
 
+### Isolated tmux session
+
+`agrein coord` and `agrein attach` run every coordinator TUI inside a dedicated
+tmux server, never your own:
+
+- **Socket:** `tmux -L agrein-<hash>`, where `<hash>` is the first 12 hex digits
+  of the SHA-256 of the resolved state root, so each repository gets its own
+  server. Sessions are named `agrein-<workstream>`; characters other than
+  letters, digits, `_`, and `-` become `_` plus a short hash suffix.
+- **Config:** `<state-root>/tmux.conf`, rewritten atomically on each launch
+  (symlinks are refused; `~/.tmux.conf` is never read or written). It sets
+  `tmux-256color` with RGB, extended keys (CSI u where tmux supports it), passthrough,
+  focus events, clipboard, mouse, a 10 ms escape time, and 50 000 lines of
+  history.
+- **Keys:** the prefix is `Ctrl+]` (`Ctrl+] d` detaches, `Ctrl+] Ctrl+]` sends a
+  literal `Ctrl+]`), so an outer personal tmux keeps `Ctrl+B`. `TMUX` and
+  `TMUX_PANE` are removed before running tmux, so `agrein coord` and
+  `agrein attach` also work from inside another tmux session.
+- **Status bar:** a top bar shows
+  `[agrein coord] <repo> · ws:<workstream> · gen:<N> · <host>` and
+  `detach: Ctrl+] d`, updated each time the pane launches a host. `#` in
+  repository or workstream names is escaped so it cannot expand tmux formats.
+- **Environment:** the pane receives the caller's environment (except `TMUX`,
+  `TMUX_PANE`, `TERM*`, and host session IDs), so `claude`, `codex`, and `agy`
+  resolve from the same `PATH`.
+
+The pane runs the internal `agrein _coord-run` loop. When a host exits, the loop
+re-reads `coordinator_baton`: if `baton.generation > attached_generation` and
+`status != 'released'`, it updates the status bar, transitions
+`pending_launch -> active` (clearing `pending_prompt`), and launches the successor
+host in the same pane, whether or not a terminal is attached. If the generation
+did not change (`/exit` without a handoff) or the baton was released, the loop
+exits `0` and the tmux session closes, returning an attached terminal to its
+shell. A later `agrein attach` recreates the session from the persisted baton.
+If the loop fails (for example, a host executable disappears), the pane shows
+the error and waits for Enter before closing.
+
 ### Exported environment and host mechanics
 
-Spawned coordinator TUIs receive `AGREIN_COORD_MANAGED=1`,
-`AGREIN_BATON_WORKSTREAM`, `AGREIN_BATON_GENERATION`,
-`AGREIN_ROLE=workstream-coordinator`, and `AGREIN_STATE_DIR`:
+Coordinator TUIs receive `AGREIN_COORD_MANAGED=1`, `AGREIN_BATON_WORKSTREAM`,
+`AGREIN_BATON_GENERATION`, `AGREIN_ROLE=workstream-coordinator`,
+`AGREIN_STATE_DIR`, and `AGREIN_HOST`. With these set, `agrein hook session-start`
+appends `agrein coord: managed coordinator workstream=<ws> generation=<N>
+host=<host>` to the session summary and, for Claude Code, also emits it as a
+visible top-level `systemMessage`. Every baton launches with
+`launch_mode = "tmux"`, except successors pre-created with `codex-queue` or
+`agy-ls`; older `interactive` and `claude-bg` rows stay readable and relaunch in
+the pane.
 
-- **Claude Code (`claude`):** defaults to `claude_launch_mode = "bg"`
-  (`claude --bg` capturing short `attach_id` and resolving the full UUID via
-  `claude agents --json`, followed by `claude attach <attach_id>`), with
-  `claude_launch_mode = "interactive"` (`claude --session-id <uuid>` /
-  `claude --resume <uuid>`) as config or `--claude-interactive` fallback.
-  `agrein handoff` never calls `claude stop <own-id>` synchronously from inside
-  Claude.
+- **Claude Code (`claude`):** launches with
+  `claude --session-id <uuid> -n "agrein coord (<workstream> · gen <N>)" [prompt]`
+  and later resumes with `claude --resume <uuid> -n ...`, so the prompt box and
+  the `/resume` picker show the managed coordinator. `--pre-create` is a no-op
+  for Claude (`pre_created = false`) because the pane launches it directly.
 - **Codex (`codex`):** launches via `codex [prompt]` or resumes an existing
   session via `codex resume <session_id> [prompt]`. With `--pre-create` and
   `--resume-session-id`, wakes the existing thread with
@@ -146,13 +191,6 @@ Spawned coordinator TUIs receive `AGREIN_COORD_MANAGED=1`,
   `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are set in the
   environment, creates the conversation over local HTTP using stdlib
   `urllib.request` (`ConversationService.CreateConversation`).
-
-When the attached TUI exits, `agrein coord` re-reads `coordinator_baton`: if
-`baton.generation > attached_generation` and `status != 'released'`, it
-transitions `pending_launch -> active` (clearing `pending_prompt`) and attaches
-the successor host in the same terminal; if `baton.generation == attached_generation`
-(or `status == 'released'`), it exits `0` cleanly and prints `agrein attach`
-instructions when active.
 
 ### Optional `agroute` quota integration
 

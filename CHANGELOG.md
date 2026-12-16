@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- Run `agrein coord` / `agrein attach` inside a required, isolated tmux server
+  (`tmux -L agrein-<hash>` with an atomically written `<state-root>/tmux.conf`;
+  never your own tmux server or `~/.tmux.conf`) and fail closed when `tmux` is
+  not on `PATH`. The internal `agrein _coord-run` loop launches every host
+  directly in one pane, relaunches the successor there after a handoff (attached
+  or detached), and exits `0` on `/exit` or `--release` so the terminal returns
+  to the shell instead of Claude Code's background-agent picker (`#77`).
+- Show a live top status bar (`[agrein coord] <repo> · ws:<workstream> ·
+  gen:<N> · <host>`, `detach: Ctrl+] d`) with the non-colliding `Ctrl+]` prefix;
+  name Claude sessions `agrein coord (<workstream> · gen <N>)` via `-n`; and add
+  managed baton metadata to `agrein hook session-start`, emitted as a visible
+  `systemMessage` for Claude Code (`#77`).
+- **Breaking:** remove `claude --bg` / `claude attach` launching: the
+  `--claude-bg` / `--claude-interactive` flags and the `[coord]
+  claude_launch_mode` key are gone (the key is now rejected as unknown).
+  `--pre-create` no longer pre-starts Claude (`pre_created = false`). New batons
+  record `launch_mode = "tmux"`, and existing `topology.sqlite3` baton tables are
+  migrated in place on the next write. `agrein attach --json` now reports the tmux
+  attach command as `argv` / `command` and the host command as `host_argv` /
+  `host_command` (`#77`).
+
 ## 0.7.0 (2026-12-15)
 
 - Add Layer 2 cross-host runtime lifecycle hooks (`agrein hook {session-start,

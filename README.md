@@ -35,7 +35,8 @@ and lifecycle commands.
 
 To use the optional stdlib-only `agrein` CLI and native lifecycle hook handlers
 for worktree-shared topology state, opt-in single-baton `agrein coord` /
-`agrein attach` / `agrein handoff` cross-host coordinator continuity, Layer 1
+`agrein attach` / `agrein handoff` cross-host coordinator continuity (inside an
+isolated `tmux` session with a status bar; requires `tmux`), Layer 1
 `agrein pre-plan` admission with a companion router such as `agroute`, and Layer 2
 `agrein hook` boundary enforcement, install the Python package from source
 (`python -m pip install .`) and see [CLI and lifecycle hooks](docs/cli.md).

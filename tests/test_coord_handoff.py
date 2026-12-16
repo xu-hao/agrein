@@ -16,7 +16,6 @@ import pytest
 
 from agrein.cli import main as cli_main
 from agrein.config import load_config
-from agrein.coord import parse_claude_bg_attach_id
 from agrein.quota import evaluate_handoff, parse_usage_snapshot
 from agrein.store import TopologyStore
 from agrein.validation import AgReinError
@@ -131,6 +130,35 @@ def write_executable(path: Path, body: str) -> Path:
     return path
 
 
+FAKE_TMUX = """
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with open(Path(__file__).with_name("tmux_calls.jsonl"), "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"argv": args, "TMUX": os.environ.get("TMUX")}) + "\\n")
+# No real server: every session reads as absent; every mutation succeeds.
+sys.exit(1 if "display-message" in args else 0)
+"""
+
+
+@pytest.fixture(autouse=True)
+def fake_tmux_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Prepend a logging fake ``tmux`` and no-op host shims so in-process tests stay hermetic."""
+    bin_dir = tmp_path / "_fake_tmux_bin"
+    write_executable(bin_dir / "tmux", FAKE_TMUX)
+    for host in ("agy", "claude", "codex"):
+        write_executable(bin_dir / host, "")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    return bin_dir
+
+
+def tmux_calls(bin_dir: Path) -> list[list[str]]:
+    log = bin_dir / "tmux_calls.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(line)["argv"] for line in log.read_text(encoding="utf-8").splitlines()]
+
+
 def write_quota_stub(bin_dir: Path, payload_file: Path, *, name: str = "agr") -> Path:
     """Create a stub executable that prints JSON from *payload_file*."""
     return write_executable(
@@ -163,14 +191,13 @@ def test_coord_config_defaults_overrides_and_fail_closed_validation(tmp_path: Pa
         "low_headroom_pct": 10.0,
         "min_target_headroom_pct": 25.0,
         "cooldown_seconds": 1800,
-        "claude_launch_mode": "bg",
     }
 
     code, text_out, err = run_cli(["config", "show"], cwd=repo)
     assert code == 0, err
     assert "coord:" in text_out
     assert "host_priority = agy, claude, codex" in text_out
-    assert "claude_launch_mode = bg" in text_out
+    assert "claude_launch_mode" not in text_out
 
     cfg_path = repo / "agrein.toml"
     cfg_path.write_text(
@@ -179,8 +206,7 @@ def test_coord_config_defaults_overrides_and_fail_closed_validation(tmp_path: Pa
         'host_priority = ["codex", "claude"]\n'
         "low_headroom_pct = 12.5\n"
         "min_target_headroom_pct = 30\n"
-        "cooldown_seconds = 900\n"
-        'claude_launch_mode = "interactive"\n',
+        "cooldown_seconds = 900\n",
         encoding="utf-8",
     )
     code, out, err = run_cli(["config", "show", "--json"], cwd=repo)
@@ -192,7 +218,6 @@ def test_coord_config_defaults_overrides_and_fail_closed_validation(tmp_path: Pa
         "low_headroom_pct": 12.5,
         "min_target_headroom_pct": 30.0,
         "cooldown_seconds": 900,
-        "claude_launch_mode": "interactive",
     }
 
     # Explicit empty list disables quota_cmd.
@@ -217,7 +242,8 @@ def test_coord_config_defaults_overrides_and_fail_closed_validation(tmp_path: Pa
         ("[coord]\nmin_target_headroom_pct = 120.5\n", "between 0 and 100"),
         ("[coord]\ncooldown_seconds = -5\n", "non-negative number"),
         ("[coord]\ncooldown_seconds = false\n", "non-negative number"),
-        ('[coord]\nclaude_launch_mode = "detach"\n', "invalid value"),
+        # The removed `claude --bg` launch mode key is rejected like any unknown key.
+        ('[coord]\nclaude_launch_mode = "bg"\n', "unknown \\[coord\\] key\\(s\\).*claude_launch_mode"),
     ]
     for content, expected_pattern in bad_configs:
         bad_file = tmp_path / "bad_coord.toml"
@@ -231,7 +257,9 @@ def test_coord_config_defaults_overrides_and_fail_closed_validation(tmp_path: Pa
 # ---------------------------------------------------------------------------
 
 
-def test_baton_lifecycle_reattach_force_new_release_and_status(tmp_path: Path) -> None:
+def test_baton_lifecycle_reattach_force_new_release_and_status(
+    tmp_path: Path, fake_tmux_bin: Path
+) -> None:
     repo = init_git_repo(tmp_path / "repo")
     # Disable quota_cmd explicitly to prove zero dependency on agroute for explicit flags.
     (repo / "agrein.toml").write_text("[coord]\nquota_cmd = []\n", encoding="utf-8")
@@ -297,7 +325,19 @@ def test_baton_lifecycle_reattach_force_new_release_and_status(tmp_path: Path) -
     assert created["baton"]["host"] == "agy"
     assert created["baton"]["status"] == "pending_launch"
     assert created["baton"]["pending_prompt"] == "Coordinate sprint."
+    assert created["baton"]["launch_mode"] == "tmux"
     assert created["attach_plan"]["argv"] == ["agy", "-i=Coordinate sprint."]
+    assert created["tmux"]["session"] == "agrein-default"
+    assert created["tmux"]["started"] is True
+    socket = created["tmux"]["socket"]
+    assert socket.startswith("agrein-") and len(socket) == len("agrein-") + 12
+    assert created["tmux"]["attach_command"] == f"tmux -L {socket} attach-session -t agrein-default"
+    new_sessions = [c for c in tmux_calls(fake_tmux_bin) if "new-session" in c]
+    assert len(new_sessions) == 1
+    run_argv = new_sessions[0][new_sessions[0].index("--") + 1 :]
+    assert run_argv[1:4] == ["-m", "agrein", "_coord-run"]
+    assert run_argv[run_argv.index("--workstream") + 1] == "default"
+    assert run_argv[run_argv.index("--tmux-session") + 1] == "agrein-default"
 
     # Status exposes coordinator_batons additively without breaking sessions.
     code, out, err = run_cli(["status", "--json"], cwd=repo)
@@ -354,7 +394,6 @@ def test_baton_lifecycle_reattach_force_new_release_and_status(tmp_path: Path) -
             "coord",
             "--host",
             "claude",
-            "--claude-interactive",
             "--force-new",
             "--no-attach",
             "--now",
@@ -368,8 +407,13 @@ def test_baton_lifecycle_reattach_force_new_release_and_status(tmp_path: Path) -
     assert overridden["action"] == "override"
     assert overridden["baton"]["generation"] == 2
     assert overridden["baton"]["host"] == "claude"
-    assert overridden["baton"]["launch_mode"] == "interactive"
+    assert overridden["baton"]["launch_mode"] == "tmux"
     assert overridden["baton"]["previous_host"] == "agy"
+    # --force-new kills the replaced baton's tmux session before starting the new one.
+    calls = tmux_calls(fake_tmux_bin)
+    kill_idx = max(i for i, c in enumerate(calls) if "kill-session" in c)
+    assert calls[kill_idx][-2:] == ["-t", "=agrein-default"]
+    assert "new-session" in calls[kill_idx + 2]
 
     # Explicit manual handoff back to agy releases outgoing session if registered,
     # while leaving delegated leaf-worker active.
@@ -565,6 +609,85 @@ def test_legacy_sqlite_database_without_baton_tables_reads_cleanly(tmp_path: Pat
     code, _, err = run_cli(["attach", "--print-command"], cwd=repo)
     assert code == 1
     assert "no active or pending coordinator baton" in err
+
+
+_PRE_TMUX_BATON_SQL = """
+CREATE TABLE coordinator_baton (
+    workstream TEXT PRIMARY KEY DEFAULT 'default',
+    generation INTEGER NOT NULL DEFAULT 1 CHECK (generation >= 1),
+    host TEXT NOT NULL CHECK (host IN ('codex', 'claude', 'agy')),
+    session_id TEXT,
+    attach_id TEXT,
+    launch_mode TEXT NOT NULL DEFAULT 'interactive' CHECK (launch_mode IN ('interactive', 'claude-bg', 'agy-ls', 'codex-queue')),
+    status TEXT NOT NULL CHECK (status IN ('pending_launch', 'active', 'released')),
+    pending_prompt TEXT,
+    reason TEXT,
+    previous_host TEXT CHECK (previous_host IS NULL OR previous_host IN ('codex', 'claude', 'agy')),
+    previous_session_id TEXT,
+    last_handoff_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+
+
+def test_pre_tmux_claude_bg_baton_database_migrates_and_relaunches_in_pane(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    code, _, err = run_cli(
+        ["session", "register", "--host", "codex", "--session-id", "old-1", "--role", "workstream-coordinator"],
+        cwd=repo,
+    )
+    assert code == 0, err
+    db_path = load_config(start_dir=repo, env={}).roots.database_path
+    legacy_uuid = "33333333-4444-5555-6666-777777777777"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP TABLE coordinator_baton")
+        conn.execute(_PRE_TMUX_BATON_SQL)
+        conn.execute(
+            "INSERT INTO coordinator_baton (workstream, generation, host, session_id, attach_id, "
+            "launch_mode, status, created_at, updated_at) VALUES "
+            "('default', 4, 'claude', ?, 'bg8f12ab', 'claude-bg', 'active', "
+            "'2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')",
+            (legacy_uuid,),
+        )
+        conn.commit()
+
+    # Read-only status works on the old schema and shows the legacy row as-is.
+    code, out, err = run_cli(["status", "--json"], cwd=repo)
+    assert code == 0, err
+    assert json.loads(out)["coordinator_batons"][0]["launch_mode"] == "claude-bg"
+
+    # The pane resumes the legacy Claude session directly (never `claude attach`).
+    bin_dir = tmp_path / "bin"
+    log_file = tmp_path / "claude_calls.jsonl"
+    write_executable(
+        bin_dir / "claude",
+        f"""
+import json, sys
+with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+""",
+    )
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    code, _, err = run_cli(["_coord-run"], cwd=repo, env=env)
+    assert code == 0, err
+    assert json.loads(log_file.read_text(encoding="utf-8")) == [
+        "--resume", legacy_uuid, "-n", "agrein coord (default · gen 4)"
+    ]
+
+    # The first write migrates the CHECK constraint so new batons record launch_mode='tmux'.
+    code, out, err = run_cli(
+        ["coord", "--host", "codex", "--force-new", "--no-attach", "--json"], cwd=repo, env=env
+    )
+    assert code == 0, err
+    replaced = json.loads(out)["baton"]
+    assert (replaced["generation"], replaced["launch_mode"], replaced["previous_host"]) == (5, "tmux", "claude")
+    with sqlite3.connect(db_path) as conn:
+        table_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'coordinator_baton'"
+        ).fetchone()[0]
+    assert "'tmux'" in table_sql
+    assert [s["session_id"] for s in TopologyStore(load_config(start_dir=repo, env={}).roots).snapshot().sessions] == ["old-1"]
 
 
 # ---------------------------------------------------------------------------
@@ -766,7 +889,9 @@ def test_quota_evaluation_hysteresis_multipool_priority_cooldown_and_force(tmp_p
     assert post_cd["baton"]["generation"] == 4
 
 
-def test_quota_unavailable_disabled_and_malformed_snapshots_fail_closed(tmp_path: Path) -> None:
+def test_quota_unavailable_disabled_and_malformed_snapshots_fail_closed(
+    tmp_path: Path, fake_tmux_bin: Path
+) -> None:
     repo = init_git_repo(tmp_path / "repo")
 
     # Disabled quota_cmd refuses implicit host selection.
@@ -777,7 +902,7 @@ def test_quota_unavailable_disabled_and_malformed_snapshots_fail_closed(tmp_path
 
     # Omitted quota_cmd with empty PATH (no agr) refuses implicit host selection with actionable hint.
     (repo / "agrein.toml").unlink()
-    code, _, err = run_cli(["coord", "--no-attach"], cwd=repo, env={"PATH": str(tmp_path / "empty")})
+    code, _, err = run_cli(["coord", "--no-attach"], cwd=repo, env={"PATH": str(fake_tmux_bin)})
     assert code == 1
     assert "agr" in err and "--host" in err
 
@@ -836,7 +961,9 @@ def test_quota_unavailable_disabled_and_malformed_snapshots_fail_closed(tmp_path
 # ---------------------------------------------------------------------------
 
 
-def test_coord_switch_loop_across_agy_claude_bg_and_codex(tmp_path: Path) -> None:
+def test_coord_run_switch_loop_across_agy_claude_and_codex_in_one_pane(
+    tmp_path: Path, fake_tmux_bin: Path
+) -> None:
     repo = init_git_repo(tmp_path / "repo")
     bin_dir = tmp_path / "bin"
     log_file = tmp_path / "host_calls.jsonl"
@@ -859,26 +986,23 @@ def test_coord_switch_loop_across_agy_claude_bg_and_codex(tmp_path: Path) -> Non
     write_quota_stub(bin_dir, snap_file, name="agr")
 
     src_dir = Path(__file__).resolve().parents[1] / "src"
-    claude_uuid = "11111111-2222-3333-4444-555555555555"
-
-    # Stub agy: logs call + env, runs `agrein handoff --auto --prompt-file ... --pre-create`, exits 0.
-    write_executable(
-        bin_dir / "agy",
-        f"""
-import json, os, subprocess, sys
-entry = {{
-    "host": "agy",
-    "argv": sys.argv[1:],
-    "env": {{k: os.environ.get(k) for k in (
+    env_keys = (
         "AGREIN_COORD_MANAGED", "AGREIN_BATON_WORKSTREAM", "AGREIN_BATON_GENERATION",
         "AGREIN_ROLE", "AGREIN_STATE_DIR", "AGREIN_HOST", "AGREIN_SESSION_ID",
-        "CLAUDE_SESSION_ID", "CODEX_THREAD_ID",
-    )}},
-}}
+        "CLAUDE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID",
+    )
+    log_prelude = f"""
+import json, os, subprocess, sys
+args = sys.argv[1:]
 with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(entry) + "\\n")
-
+    fh.write(json.dumps({{"host": HOST, "argv": args, "env": {{k: os.environ.get(k) for k in {env_keys!r}}}}}) + "\\n")
 sub_env = {{**os.environ, "PYTHONPATH": {str(src_dir)!r}}}
+"""
+
+    # Stub agy: runs `agrein handoff --auto --prompt-file ... --pre-create` -> claude, then exits 0.
+    write_executable(
+        bin_dir / "agy",
+        'HOST = "agy"\n' + log_prelude + f"""
 res = subprocess.run(
     [
         sys.executable, "-m", "agrein", "handoff", "--auto",
@@ -887,109 +1011,77 @@ res = subprocess.run(
         "--now", "2026-12-15T11:05:00Z",
         "--json",
     ],
-    env=sub_env,
-    capture_output=True,
-    text=True,
-    check=True,
+    env=sub_env, capture_output=True, text=True, check=True,
 )
 payload = json.loads(res.stdout)
 assert payload["handed_off"] is True
-assert payload["pre_created"] is True
 assert payload["baton"]["host"] == "claude"
-assert payload["baton"]["attach_id"] == "bg8f12ab"
-assert payload["baton"]["session_id"] == {claude_uuid!r}
+assert payload["baton"]["launch_mode"] == "tmux"
+# Claude successors launch directly in the pane: nothing is pre-created.
+assert payload["pre_created"] is False
+assert "tmux pane" in payload["pre_create_skipped_reason"]
 """,
     )
 
-    # Stub claude: handles `--bg`, `agents --json`, and `attach <id>` (which hands off to codex).
+    # Stub claude: interactive `--session-id <uuid> -n <title> <prompt>`; hands off to codex.
     write_executable(
         bin_dir / "claude",
-        f"""
-import json, os, subprocess, sys
-args = sys.argv[1:]
-entry = {{
-    "host": "claude",
-    "argv": args,
-    "env": {{k: os.environ.get(k) for k in (
-        "AGREIN_COORD_MANAGED", "AGREIN_BATON_WORKSTREAM", "AGREIN_BATON_GENERATION",
-        "AGREIN_ROLE", "AGREIN_STATE_DIR", "AGREIN_HOST", "AGREIN_SESSION_ID",
-    )}},
-}}
-with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(entry) + "\\n")
-
-assert args[0] != "stop", "must never call claude stop synchronously"
-if args[0] == "--bg":
-    print("Started background session bg8f12ab")
-    sys.exit(0)
-if args[:2] == ["agents", "--json"]:
-    print(json.dumps([{{"id": "bg8f12ab", "session_id": {claude_uuid!r}}}]))
-    sys.exit(0)
-if args[:2] == ["attach", "bg8f12ab"]:
-    sub_env = {{**os.environ, "PYTHONPATH": {str(src_dir)!r}}}
-    res = subprocess.run(
-        [
-            sys.executable, "-m", "agrein", "handoff", "--to", "codex",
-            "--prompt", "Finish verification on #66.",
-            "--reason", "manual handoff to codex",
-            "--now", "2026-12-15T11:10:00Z",
-            "--json",
-        ],
-        env=sub_env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert json.loads(res.stdout)["baton"]["generation"] == 3
-    sys.exit(0)
-raise SystemExit(f"unexpected claude args: {{args}}")
+        'HOST = "claude"\n' + log_prelude + """
+assert args[0] == "--session-id", args
+res = subprocess.run(
+    [
+        sys.executable, "-m", "agrein", "handoff", "--to", "codex",
+        "--prompt", "Finish verification on #66.",
+        "--reason", "manual handoff to codex",
+        "--now", "2026-12-15T11:10:00Z",
+        "--json",
+    ],
+    env=sub_env, capture_output=True, text=True, check=True,
+)
+assert json.loads(res.stdout)["baton"]["generation"] == 3
 """,
     )
 
-    # Stub codex: logs call + env, exits cleanly WITHOUT handing off (loop must exit 0!).
-    write_executable(
-        bin_dir / "codex",
-        f"""
-import json, os, sys
-entry = {{
-    "host": "codex",
-    "argv": sys.argv[1:],
-    "env": {{k: os.environ.get(k) for k in (
-        "AGREIN_COORD_MANAGED", "AGREIN_BATON_WORKSTREAM", "AGREIN_BATON_GENERATION",
-        "AGREIN_ROLE", "AGREIN_STATE_DIR", "AGREIN_HOST", "AGREIN_SESSION_ID",
-        "CLAUDE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
-    )}},
-}}
-with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(entry) + "\\n")
-""",
-    )
+    # Stub codex: exits cleanly WITHOUT handing off (the loop must exit 0, like `/exit`).
+    write_executable(bin_dir / "codex", 'HOST = "codex"\n' + log_prelude)
 
     env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
     code, out, err = run_cli(
-        [
-            "coord",
-            "--host",
-            "agy",
-            "--prompt",
-            "Start #66.",
-            "--now",
-            "2026-12-15T11:00:00Z",
-        ],
+        ["coord", "--host", "agy", "--prompt", "Start #66.", "--now", "2026-12-15T11:00:00Z",
+         "--no-attach", "--json"],
         cwd=repo,
         env=env,
     )
     assert code == 0, err
-    assert "Re-attach with: agrein attach" in out
+    started = json.loads(out)
+    socket, session = started["tmux"]["socket"], started["tmux"]["session"]
+
+    # `_coord-run` is what the tmux pane executes; run it in-process here.
+    code, out, err = run_cli(
+        ["_coord-run", "--now", "2026-12-15T11:00:00Z", "--tmux-socket", socket,
+         "--tmux-session", session, "--json"],
+        cwd=repo,
+        env=env,
+    )
+    assert code == 0, err
+    result = json.loads(out)
+    assert result["exited_reason"] == "exited"
+    assert "[agrein coord] repo · ws:default · gen:1 · agy" in err
+    assert "switching workstream 'default' (gen 1 -> 2): agy -> claude" in err
 
     calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
-    assert [(c["host"], c["argv"]) for c in calls] == [
-        ("agy", ["-i=Start #66."]),
-        ("claude", ["--bg", "Take over #66.\nCheck ticket comment first."]),
-        ("claude", ["agents", "--json"]),
-        ("claude", ["attach", "bg8f12ab"]),
-        ("codex", ["Finish verification on #66."]),
+    assert [c["host"] for c in calls] == ["agy", "claude", "codex"]
+    assert calls[0]["argv"] == ["-i=Start #66."]
+    claude_argv = calls[1]["argv"]
+    assert claude_argv[0] == "--session-id"
+    claude_uuid = claude_argv[1]
+    uuid.UUID(claude_uuid)
+    assert claude_argv[2:] == [
+        "-n",
+        "agrein coord (default · gen 2)",
+        "Take over #66.\nCheck ticket comment first.",
     ]
+    assert calls[2]["argv"] == ["Finish verification on #66."]
 
     # Verify exported AGREIN_* env vars at each hop and no cross-host session ID leakage.
     state_root = str((repo / ".git" / "agrein").resolve())
@@ -999,17 +1091,26 @@ with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
     assert agy_env["AGREIN_BATON_GENERATION"] == "1"
     assert agy_env["AGREIN_ROLE"] == "workstream-coordinator"
     assert agy_env["AGREIN_STATE_DIR"] == state_root
-
-    claude_attach_env = calls[3]["env"]
-    assert claude_attach_env["AGREIN_BATON_GENERATION"] == "2"
-    assert claude_attach_env["AGREIN_SESSION_ID"] == claude_uuid
-
-    codex_env = calls[4]["env"]
+    assert calls[1]["env"]["AGREIN_BATON_GENERATION"] == "2"
+    assert calls[1]["env"]["AGREIN_SESSION_ID"] == claude_uuid
+    codex_env = calls[2]["env"]
     assert codex_env["AGREIN_BATON_GENERATION"] == "3"
     assert codex_env["AGREIN_SESSION_ID"] is None
     assert codex_env["CLAUDE_SESSION_ID"] is None
 
-    # After codex attached, pending_prompt was cleared and baton stays active at generation 3.
+    # Each hop updated the status bar of the same tmux session, in order.
+    status_updates = [
+        c[-1] for c in tmux_calls(fake_tmux_bin) if "set-option" in c and "status-left" in c
+    ]
+    assert [u.split("#[default] ")[1].strip() for u in status_updates] == [
+        "repo · ws:default · gen:1 · agy",
+        "repo · ws:default · gen:2 · claude",
+        "repo · ws:default · gen:3 · codex",
+    ]
+    assert all(
+        c[c.index("-L") + 1] == socket for c in tmux_calls(fake_tmux_bin) if "set-option" in c
+    )
+
     store = TopologyStore(load_config(start_dir=repo, env={}).roots)
     final_baton = store.get_baton("default")
     assert final_baton is not None
@@ -1019,92 +1120,53 @@ with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
     assert final_baton["pending_prompt"] is None
 
 
-def test_claude_bg_on_attach_claude_interactive_and_no_loop(tmp_path: Path) -> None:
+def test_claude_session_id_then_resume_with_session_name(tmp_path: Path) -> None:
     repo = init_git_repo(tmp_path / "repo")
     bin_dir = tmp_path / "bin"
     log_file = tmp_path / "claude_calls.jsonl"
-    bg_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-
     write_executable(
         bin_dir / "claude",
         f"""
 import json, sys
-args = sys.argv[1:]
 with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(args) + "\\n")
-if args[0] == "--bg":
-    print("99ab12cd")
-    sys.exit(0)
-if args[:2] == ["agents", "--json"]:
-    print(json.dumps({{"agents": [{{"attach_id": "99ab12cd", "sessionId": {bg_uuid!r}}}]}}))
-    sys.exit(0)
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
 """,
     )
     env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
 
-    # 1) Claude bg mode without pre-create: --no-attach emits launch+attach plan without running claude.
     code, out, err = run_cli(
-        ["coord", "--host", "claude", "--claude-bg", "--prompt", "Boot bg", "--no-attach", "--json"],
+        ["coord", "--host", "claude", "--prompt", "Boot", "--no-attach", "--json"],
         cwd=repo,
         env=env,
     )
     assert code == 0, err
     plan = json.loads(out)["attach_plan"]
-    assert plan["pre_launch_argv"] == ["claude", "--bg", "Boot bg"]
-    assert plan["argv"] == ["claude", "attach", "<attach_id>"]
+    assert plan["argv"] == [
+        "claude", "--session-id", "<session_uuid>", "-n", "agrein coord (default · gen 1)", "Boot"
+    ]
+    assert "pre_launch_argv" not in plan
     assert not log_file.exists()
 
-    # First attach runs `claude --bg`, resolves UUID, then runs `claude attach 99ab12cd`.
-    code, _, err = run_cli(["attach"], cwd=repo, env=env)
-    assert code == 0, err
-    # Second attach re-attaches directly without calling `claude --bg` again!
-    code, _, err = run_cli(["attach"], cwd=repo, env=env)
-    assert code == 0, err
+    # The removed `claude --bg` flags are rejected by the parser.
+    for flag in ("--claude-bg", "--claude-interactive"):
+        code, _, _ = run_cli(["coord", flag, "--no-attach"], cwd=repo, env=env)
+        assert code == 2
 
+    # First pane launch mints `--session-id <uuid>`; a later relaunch resumes that UUID.
+    for _ in range(2):
+        code, _, err = run_cli(["_coord-run"], cwd=repo, env=env)
+        assert code == 0, err
     calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
-    assert calls == [
-        ["--bg", "Boot bg"],
-        ["agents", "--json"],
-        ["attach", "99ab12cd"],
-        ["attach", "99ab12cd"],
-    ]
+    assert calls[0][0] == "--session-id"
+    assigned_uuid = calls[0][1]
+    uuid.UUID(assigned_uuid)
+    assert calls[0][2:] == ["-n", "agrein coord (default · gen 1)", "Boot"]
+    assert calls[1] == ["--resume", assigned_uuid, "-n", "agrein coord (default · gen 1)"]
 
-    # 2) Claude interactive mode: first attach uses `--session-id <uuid>`, second uses `--resume <uuid>`.
-    log_file.unlink()
-    code, _, err = run_cli(
-        [
-            "coord",
-            "--workstream",
-            "interactive-ws",
-            "--host",
-            "claude",
-            "--claude-interactive",
-            "--prompt",
-            "Boot interactive",
-            "--no-attach",
-        ],
-        cwd=repo,
-        env=env,
-    )
+    code, cmd_text, err = run_cli(["attach", "--print-command"], cwd=repo, env=env)
     assert code == 0, err
-    code, cmd_text, err = run_cli(
-        ["attach", "--workstream", "interactive-ws", "--print-command"], cwd=repo, env=env
-    )
-    assert code == 0, err
-    assert "claude --session-id" in cmd_text
-
-    code, _, err = run_cli(["attach", "--workstream", "interactive-ws"], cwd=repo, env=env)
-    assert code == 0, err
-    code, _, err = run_cli(["attach", "--workstream", "interactive-ws"], cwd=repo, env=env)
-    assert code == 0, err
-
-    icalls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
-    assert len(icalls) == 2
-    assert icalls[0][0] == "--session-id"
-    assigned_uuid = icalls[0][1]
-    uuid.UUID(assigned_uuid)  # valid UUID
-    assert icalls[0][2] == "Boot interactive"
-    assert icalls[1] == ["--resume", assigned_uuid]
+    assert cmd_text.startswith("tmux -L agrein-")
+    assert cmd_text.rstrip().endswith("attach-session -t agrein-default")
 
 
 def test_codex_queue_precreate_and_no_loop_stop(tmp_path: Path) -> None:
@@ -1144,10 +1206,12 @@ subprocess.run(
     code, _, err = run_cli(["coord", "--host", "agy", "--no-attach"], cwd=repo, env=env)
     assert code == 0, err
 
-    # With --no-loop, attach runs agy (which pre-creates codex queue and hands off), then stops!
-    code, out, err = run_cli(["attach", "--no-loop"], cwd=repo, env=env)
+    # With --no-loop, the pane loop runs agy (which pre-creates codex queue and hands off), then stops!
+    code, out, err = run_cli(["_coord-run", "--no-loop", "--json"], cwd=repo, env=env)
     assert code == 0, err
-    assert "codex (gen=2)" in out
+    stopped = json.loads(out)
+    assert stopped["exited_reason"] == "handoff_pending_no_loop"
+    assert stopped["baton"]["host"] == "codex" and stopped["baton"]["generation"] == 2
 
     # Only `codex queue` ran during handoff; interactive `codex resume` did NOT run due to --no-loop.
     calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
@@ -1161,10 +1225,12 @@ subprocess.run(
     attach_info = json.loads(out)
     assert attach_info["baton"]["launch_mode"] == "codex-queue"
     assert attach_info["baton"]["pending_prompt"] is None
-    assert attach_info["argv"] == ["codex", "resume", "thread-xyz-789"]
+    assert attach_info["host_argv"] == ["codex", "resume", "thread-xyz-789"]
+    assert attach_info["argv"][:2] == ["tmux", "-L"]
+    assert attach_info["argv"][3:] == ["attach-session", "-t", "agrein-default"]
 
-    # Subsequent attach runs `codex resume thread-xyz-789`.
-    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    # Subsequent pane launch runs `codex resume thread-xyz-789`.
+    code, _, err = run_cli(["_coord-run"], cwd=repo, env=env)
     assert code == 0, err
     calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
     assert calls[-1] == ["resume", "thread-xyz-789"]
@@ -1179,7 +1245,7 @@ subprocess.run(
     degraded = json.loads(out)
     assert degraded["pre_created"] is False
     assert "requires both --resume-session-id and a prompt" in degraded["pre_create_skipped_reason"]
-    assert degraded["baton"]["launch_mode"] == "interactive"
+    assert degraded["baton"]["launch_mode"] == "tmux"
     assert degraded["baton"]["pending_prompt"] == "Fresh codex"
 
 
@@ -1196,7 +1262,7 @@ def test_agy_optional_conversation_service_precreate_and_fallback(tmp_path: Path
     assert code == 0, err
     fallback = json.loads(out)
     assert fallback["pre_created"] is False
-    assert fallback["baton"]["launch_mode"] == "interactive"
+    assert fallback["baton"]["launch_mode"] == "tmux"
     assert fallback["attach_plan"]["argv"] == ["agy", "-i=Plain terminal handoff"]
 
     # With local ConversationService HTTP server, --pre-create calls CreateConversation via urllib.
@@ -1340,16 +1406,17 @@ subprocess.run(
 """,
     )
     env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
-    code, out, err = run_cli(["coord", "--host", "codex", "--json"], cwd=repo, env=env)
+    code, _, err = run_cli(["coord", "--host", "codex", "--no-attach"], cwd=repo, env=env)
+    assert code == 0, err
+    code, out, err = run_cli(["_coord-run", "--json"], cwd=repo, env=env)
     assert code == 0, err
     res = json.loads(out)
-    assert res["attached"] is True
     assert res["exited_reason"] == "released"
     assert res["baton"]["status"] == "released"
     assert res["attach_hint"] is None
 
 
-def test_relative_quota_cmd_claude_resume_session_release_and_attach_id_parsing(
+def test_relative_quota_cmd_claude_resume_session_and_release(
     tmp_path: Path,
 ) -> None:
     repo = init_git_repo(tmp_path / "repo")
@@ -1369,7 +1436,7 @@ def test_relative_quota_cmd_claude_resume_session_release_and_attach_id_parsing(
     rel_script = repo / "scripts" / "quota_stub.py"
     write_quota_stub(rel_script.parent, snap_file, name=rel_script.name)
     (repo / "agrein.toml").write_text(
-        '[coord]\nquota_cmd = ["./scripts/quota_stub.py"]\nclaude_launch_mode = "interactive"\n',
+        '[coord]\nquota_cmd = ["./scripts/quota_stub.py"]\n',
         encoding="utf-8",
     )
 
@@ -1378,7 +1445,7 @@ def test_relative_quota_cmd_claude_resume_session_release_and_attach_id_parsing(
     assert code == 0, err
     assert json.loads(out)["baton"]["host"] == "agy"
 
-    # Handoff to claude in interactive mode with --resume-session-id -> `claude --resume <id>`.
+    # Handoff to claude with --resume-session-id -> `claude --resume <id> -n <title>`.
     existing_uuid = "22222222-3333-4444-5555-666666666666"
     code, out, err = run_cli(
         [
@@ -1395,13 +1462,15 @@ def test_relative_quota_cmd_claude_resume_session_release_and_attach_id_parsing(
     )
     assert code == 0, err
     res = json.loads(out)
-    assert res["baton"]["launch_mode"] == "interactive"
-    assert res["attach_plan"]["argv"] == ["claude", "--resume", existing_uuid, "Resume interactive Claude."]
-
-    # Conflicting --claude-bg on re-attach of an interactive claude baton fails closed.
-    code, _, err = run_cli(["coord", "--claude-bg", "--no-attach"], cwd=repo)
-    assert code == 1
-    assert "already has an active/pending claude baton" in err
+    assert res["baton"]["launch_mode"] == "tmux"
+    assert res["attach_plan"]["argv"] == [
+        "claude",
+        "--resume",
+        existing_uuid,
+        "-n",
+        "agrein coord (default · gen 2)",
+        "Resume interactive Claude.",
+    ]
 
     # Register active workstream-coordinator matching baton.session_id, then hand off -> released!
     code, _, err = run_cli(
@@ -1425,13 +1494,6 @@ def test_relative_quota_cmd_claude_resume_session_release_and_attach_id_parsing(
     code, status_out, err = run_cli(["status", "--json"], cwd=repo)
     assert code == 0, err
     assert json.loads(status_out)["active_sessions"] == []
-
-    # Verify attach_id parsing ignores words ending in "id" like "valid".
-    assert parse_claude_bg_attach_id("valid session created\nUse claude attach a1b2c3d4\n") == "a1b2c3d4"
-    assert parse_claude_bg_attach_id('{"attach_id": "deadbeef"}') == "deadbeef"
-    assert parse_claude_bg_attach_id("abcdef12\n") == "abcdef12"
-    with pytest.raises(AgReinError, match="could not parse attach_id"):
-        parse_claude_bg_attach_id("ok")
 
 
 # ---------------------------------------------------------------------------
@@ -1535,31 +1597,50 @@ def test_caller_session_mismatch_without_host_and_delegated_role_rejection(tmp_p
 
 
 def test_missing_executable_preserves_pending_prompt_and_active_claude_none_session_safe(
-    tmp_path: Path,
+    tmp_path: Path, fake_tmux_bin: Path
 ) -> None:
     repo = init_git_repo(tmp_path / "repo")
     empty_bin = tmp_path / "empty-bin"
     empty_bin.mkdir()
-    missing_env = {"PATH": str(empty_bin)}
+    tmux_only_bin = tmp_path / "tmux-only-bin"
+    write_executable(tmux_only_bin / "tmux", FAKE_TMUX)
+    missing_env = {"PATH": str(tmux_only_bin)}
 
-    # 1) Pending codex baton with prompt: attach with missing `codex` must fail BEFORE
-    #    activating baton or clearing pending_prompt.
+    # `agrein coord` refuses to record a baton whose host TUI cannot launch.
     code, _, err = run_cli(
-        ["coord", "--host", "codex", "--prompt", "Preserve this prompt", "--no-attach"],
+        ["coord", "--host", "codex", "--prompt", "Never recorded", "--no-attach"],
         cwd=repo,
         env=missing_env,
     )
-    assert code == 0, err
-    code, _, err = run_cli(["attach"], cwd=repo, env=missing_env)
+    assert code == 1
+    assert "host executable 'codex' was not found on PATH" in err
+    store = TopologyStore(load_config(start_dir=repo, env=missing_env).roots)
+    assert store.get_baton("default") is None
+    assert not (tmux_only_bin / "tmux_calls.jsonl").exists() or not any(
+        "new-session" in c for c in tmux_calls(tmux_only_bin)
+    )
+
+    # 1) Pending codex baton with prompt: the pane loop with missing `codex` must fail BEFORE
+    #    activating baton or clearing pending_prompt.
+    store.start_baton(
+        workstream="default",
+        host="codex",
+        pending_prompt="Preserve this prompt",
+        now="2026-12-15T12:00:00Z",
+    )
+    code, _, err = run_cli(["_coord-run"], cwd=repo, env={"PATH": str(empty_bin)})
     assert code == 1
     assert "not found on PATH" in err
-    store = TopologyStore(load_config(start_dir=repo, env=missing_env).roots)
     baton = store.get_baton("default")
     assert baton is not None
     assert baton["status"] == "pending_launch"
     assert baton["pending_prompt"] == "Preserve this prompt"
+    # `agrein attach` also refuses to start a pane whose host cannot launch.
+    code, _, err = run_cli(["attach"], cwd=repo, env=missing_env)
+    assert code == 1
+    assert "not found on PATH" in err
 
-    # Once `codex` becomes available, attach delivers the preserved prompt cleanly!
+    # Once `codex` becomes available, the pane loop delivers the preserved prompt cleanly!
     real_bin = tmp_path / "bin"
     log_file = tmp_path / "calls.jsonl"
     write_executable(
@@ -1570,7 +1651,7 @@ with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
     fh.write(json.dumps(["codex", *sys.argv[1:]]) + "\\n")
 """,
     )
-    code, _, err = run_cli(["attach"], cwd=repo, env={"PATH": str(real_bin)})
+    code, _, err = run_cli(["_coord-run"], cwd=repo, env={"PATH": str(real_bin)})
     assert code == 0, err
     assert json.loads(log_file.read_text(encoding="utf-8").splitlines()[0]) == [
         "codex",
@@ -1579,25 +1660,12 @@ with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
     assert store.get_baton("default")["status"] == "active"
     assert store.get_baton("default")["pending_prompt"] is None
 
-    # 2) Pending interactive claude baton with missing `claude` must NOT persist a phantom UUID.
-    code, _, err = run_cli(
-        [
-            "coord",
-            "--workstream",
-            "claude-miss",
-            "--host",
-            "claude",
-            "--claude-interactive",
-            "--prompt",
-            "Keep me",
-            "--no-attach",
-        ],
-        cwd=repo,
-        env=missing_env,
+    # 2) Pending claude baton with missing `claude` must NOT persist a phantom UUID.
+    store.start_baton(
+        workstream="claude-miss", host="claude", pending_prompt="Keep me", now="2026-12-15T12:05:00Z"
     )
-    assert code == 0, err
     code, _, err = run_cli(
-        ["attach", "--workstream", "claude-miss"], cwd=repo, env=missing_env
+        ["_coord-run", "--workstream", "claude-miss"], cwd=repo, env={"PATH": str(empty_bin)}
     )
     assert code == 1
     assert "not found on PATH" in err
@@ -1606,8 +1674,8 @@ with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
     assert c_baton["session_id"] is None
     assert c_baton["pending_prompt"] == "Keep me"
 
-    # 3) Active interactive claude baton with session_id=None must mint `--session-id <uuid>`,
-    #    NEVER execute `claude --resume None`.
+    # 3) Active claude baton with session_id=None (e.g. a legacy row) must mint
+    #    `--session-id <uuid>`, NEVER execute `claude --resume None`.
     store.start_baton(
         workstream="claude-active-none",
         host="claude",
@@ -1626,7 +1694,7 @@ with open({str(claude_log)!r}, "a", encoding="utf-8") as fh:
 """,
     )
     code, _, err = run_cli(
-        ["attach", "--workstream", "claude-active-none"], cwd=repo, env={"PATH": str(real_bin)}
+        ["_coord-run", "--workstream", "claude-active-none"], cwd=repo, env={"PATH": str(real_bin)}
     )
     assert code == 0, err
     invoked = json.loads(claude_log.read_text(encoding="utf-8").splitlines()[0])
@@ -1647,13 +1715,9 @@ import json, sys
 args = sys.argv[1:]
 with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
     fh.write(json.dumps([{host!r}, *args]) + "\\n")
-if {host!r} == "claude" and args and args[0] == "--bg":
-    print("ab12cd34")
-elif {host!r} == "claude" and args[:2] == ["agents", "--json"]:
-    print("[]")
 """,
         )
-    env = {"PATH": str(bin_dir)}
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
     bullet_prompt = "- Take over #41\n- Verify landing"
 
     # Leading '-' in --resume-session-id must be rejected fail-closed.
@@ -1691,18 +1755,22 @@ elif {host!r} == "claude" and args[:2] == ["agents", "--json"]:
     )
     assert code == 0, err
     assert json.loads(out)["attach_plan"]["argv"] == ["codex", "--", bullet_prompt]
-    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    code, _, err = run_cli(["_coord-run"], cwd=repo, env=env)
     assert code == 0, err
 
-    # Claude bg pre-create with hyphen-leading prompt inserts `--`.
+    # Claude pre-create is skipped (the pane launches Claude directly) and keeps the prompt.
     code, out, err = run_cli(
         ["handoff", "--to", "claude", f"--prompt={bullet_prompt}", "--pre-create", "--json"],
         cwd=repo,
         env=env,
     )
     assert code == 0, err
+    skipped = json.loads(out)
+    assert skipped["pre_created"] is False
+    assert skipped["baton"]["pending_prompt"] == bullet_prompt
+    assert skipped["attach_plan"]["argv"][-2:] == ["--", bullet_prompt]
 
-    # Claude interactive attach with hyphen-leading prompt inserts `--`.
+    # Claude pane launch with hyphen-leading prompt inserts `--`.
     code, _, err = run_cli(
         [
             "coord",
@@ -1710,7 +1778,6 @@ elif {host!r} == "claude" and args[:2] == ["agents", "--json"]:
             "ci",
             "--host",
             "claude",
-            "--claude-interactive",
             f"--prompt={bullet_prompt}",
             "--no-attach",
         ],
@@ -1718,7 +1785,7 @@ elif {host!r} == "claude" and args[:2] == ["agents", "--json"]:
         env=env,
     )
     assert code == 0, err
-    code, _, err = run_cli(["attach", "--workstream", "ci"], cwd=repo, env=env)
+    code, _, err = run_cli(["_coord-run", "--workstream", "ci"], cwd=repo, env=env)
     assert code == 0, err
 
     # Agy fresh attach with hyphen-leading bullet prompt uses `-i=<prompt>`.
@@ -1729,7 +1796,7 @@ elif {host!r} == "claude" and args[:2] == ["agents", "--json"]:
     )
     assert code == 0, err
     assert json.loads(out)["attach_plan"]["argv"] == ["agy", f"-i={bullet_prompt}"]
-    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    code, _, err = run_cli(["_coord-run"], cwd=repo, env=env)
     assert code == 0, err
 
     # Agy exact `-h` (fresh) and `--help` (resume) prompts use `-i=<prompt>` so agy never prints help.
@@ -1740,7 +1807,7 @@ elif {host!r} == "claude" and args[:2] == ["agents", "--json"]:
     )
     assert code == 0, err
     assert json.loads(out)["attach_plan"]["argv"] == ["agy", "-i=-h"]
-    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    code, _, err = run_cli(["_coord-run"], cwd=repo, env=env)
     assert code == 0, err
 
     code, out, err = run_cli(
@@ -1758,16 +1825,15 @@ elif {host!r} == "claude" and args[:2] == ["agents", "--json"]:
     )
     assert code == 0, err
     assert json.loads(out)["attach_plan"]["argv"] == ["agy", "-r", "existing-agy-1", "-i=--help"]
-    code, _, err = run_cli(["attach"], cwd=repo, env=env)
+    code, _, err = run_cli(["_coord-run"], cwd=repo, env=env)
     assert code == 0, err
 
     calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
     assert ["codex", "queue", "--thread", "thread-1", f"--message={bullet_prompt}", "--resume"] in calls
     assert ["codex", "--", bullet_prompt] in calls
-    assert ["claude", "--bg", "--", bullet_prompt] in calls
     claude_interactive_calls = [c for c in calls if c[:2] == ["claude", "--session-id"]]
     assert len(claude_interactive_calls) == 1
-    assert claude_interactive_calls[0][3:] == ["--", bullet_prompt]
+    assert claude_interactive_calls[0][3:] == ["-n", "agrein coord (ci · gen 1)", "--", bullet_prompt]
     assert ["agy", f"-i={bullet_prompt}"] in calls
     assert ["agy", "-i=-h"] in calls
     assert ["agy", "-r", "existing-agy-1", "-i=--help"] in calls
@@ -1867,7 +1933,7 @@ def test_agy_resume_with_precreate_ls_address_validation_subdir_quota_cooldown_a
     res = json.loads(out)
     assert res["pre_created"] is False
     assert res["baton"]["session_id"] == "existing-conv-42"
-    assert res["baton"]["launch_mode"] == "interactive"
+    assert res["baton"]["launch_mode"] == "tmux"
     assert res["attach_plan"]["argv"] == ["agy", "-r", "existing-conv-42", "-i=Resume existing conv"]
 
     # 3) ANTIGRAVITY_LS_ADDRESS rejects userinfo '@', unmatched IPv6 brackets, and invalid ports fail-closed.

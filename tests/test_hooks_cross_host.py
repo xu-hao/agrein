@@ -320,6 +320,69 @@ def test_session_start_outputs_host_contracts_env_file_and_preserves_roles(tmp_p
         assert show_data["status"] == "completed"
 
 
+def test_session_start_surfaces_managed_coord_baton_metadata(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    managed = {
+        "AGREIN_COORD_MANAGED": "1",
+        "AGREIN_BATON_WORKSTREAM": "release#2",
+        "AGREIN_BATON_GENERATION": "3",
+        "AGREIN_ROLE": "workstream-coordinator",
+    }
+    expected = "agrein coord: managed coordinator workstream=release#2 generation=3"
+
+    # Claude Code: metadata in additionalContext AND a visible top-level systemMessage.
+    code, out, err = run_cli(
+        ["hook", "session-start"],
+        cwd=repo,
+        stdin_text=json.dumps({"session_id": "c-managed-1", "cwd": str(repo)}),
+        env={**managed, "AGREIN_HOST": "claude"},
+    )
+    assert code == 0, err
+    parsed = json.loads(out)
+    assert parsed["systemMessage"] == f"{expected} host=claude"
+    assert parsed["hookSpecificOutput"]["additionalContext"] == (
+        f"agrein topology: role=workstream-coordinator; {expected} host=claude"
+    )
+
+    # Codex: metadata in additionalContext only (no Claude-only systemMessage key).
+    code, out, err = run_cli(
+        ["hook", "session-start"],
+        cwd=repo,
+        stdin_text=json.dumps({"thread_id": "codex-managed-1", "cwd": str(repo)}),
+        env={**managed, "AGREIN_HOST": "codex"},
+    )
+    assert code == 0, err
+    parsed = json.loads(out)
+    assert "systemMessage" not in parsed
+    assert parsed["hookSpecificOutput"]["additionalContext"].endswith(f"{expected} host=codex")
+
+    # Antigravity: metadata in the injected system step.
+    code, out, err = run_cli(
+        ["hook", "session-start"],
+        cwd=repo,
+        stdin_text=json.dumps({"conversationId": "agy-managed-1", "cwd": str(repo)}),
+        env={**managed, "AGREIN_HOST": "agy"},
+    )
+    assert code == 0, err
+    step = json.loads(out)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert step.endswith(f"{expected} host=agy")
+
+    # Malformed managed metadata is omitted instead of failing the hook.
+    code, out, err = run_cli(
+        ["hook", "session-start"],
+        cwd=repo,
+        stdin_text=json.dumps({"session_id": "c-managed-2", "cwd": str(repo)}),
+        env={**managed, "AGREIN_HOST": "claude", "AGREIN_BATON_GENERATION": "zero"},
+    )
+    assert code == 0, err
+    assert json.loads(out) == {
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": "agrein topology: role=workstream-coordinator",
+        }
+    }
+
+
 def test_claude_env_file_rejects_unsafe_session_id_and_symlinks(tmp_path: Path) -> None:
     repo = init_git_repo(tmp_path / "repo")
     env_file = tmp_path / "claude.env"

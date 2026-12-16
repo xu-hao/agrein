@@ -205,6 +205,22 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
             )
         }
 
+        # Deterministic fake `tmux` / `codex`: `agrein coord` requires tmux and checks the host exists.
+        fake_bin = root / "fake-bin"
+        fake_bin.mkdir()
+        tmux_log = root / "tmux_calls.jsonl"
+        (fake_bin / "tmux").write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"open({str(tmux_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "sys.exit(1 if 'display-message' in sys.argv else 0)\n",
+            encoding="utf-8",
+        )
+        (fake_bin / "codex").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        for shim in fake_bin.iterdir():
+            shim.chmod(0o755)
+        env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
+
         # Clean venv without --system-site-packages proves 100% stdlib runtime.
         subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
         python = venv_dir / "bin" / "python"
@@ -353,6 +369,15 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
         assert coord_out["attached"] is False
         assert coord_out["baton"]["host"] == "codex"
         assert coord_out["baton"]["generation"] == 1
+        assert coord_out["baton"]["launch_mode"] == "tmux"
+        assert coord_out["tmux"]["session"] == "agrein-default"
+        new_session = [
+            call
+            for call in map(json.loads, tmux_log.read_text(encoding="utf-8").splitlines())
+            if "new-session" in call
+        ]
+        assert len(new_session) == 1
+        assert new_session[0][new_session[0].index("--") + 2 :][:3] == ["-m", "agrein", "_coord-run"]
 
         attach_out = json.loads(
             subprocess.check_output(
@@ -363,7 +388,8 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
             )
         )
         assert attach_out["format"] == "agrein-attach-v1"
-        assert attach_out["argv"] == ["codex"]
+        assert attach_out["host_argv"] == ["codex"]
+        assert attach_out["argv"][3:] == ["attach-session", "-t", "agrein-default"]
 
         handoff_out = json.loads(
             subprocess.check_output(

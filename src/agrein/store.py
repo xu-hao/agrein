@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS coordinator_baton (
     host TEXT NOT NULL CHECK (host IN ('codex', 'claude', 'agy')),
     session_id TEXT,
     attach_id TEXT,
-    launch_mode TEXT NOT NULL DEFAULT 'interactive' CHECK (launch_mode IN ('interactive', 'claude-bg', 'agy-ls', 'codex-queue')),
+    launch_mode TEXT NOT NULL DEFAULT 'tmux' CHECK (launch_mode IN ('tmux', 'agy-ls', 'codex-queue', 'interactive', 'claude-bg')),
     status TEXT NOT NULL CHECK (status IN ('pending_launch', 'active', 'released')),
     pending_prompt TEXT,
     reason TEXT,
@@ -242,6 +242,32 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
         (table_name,),
     ).fetchone()
     return row is not None
+
+
+_BATON_COLUMNS = (
+    "workstream, generation, host, session_id, attach_id, launch_mode, status, pending_prompt, "
+    "reason, previous_host, previous_session_id, last_handoff_at, created_at, updated_at"
+)
+
+
+def _migrate_baton_launch_modes(conn: sqlite3.Connection) -> None:
+    """Rebuild a pre-tmux ``coordinator_baton`` table so its CHECK accepts ``launch_mode = 'tmux'``."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'coordinator_baton'"
+    ).fetchone()
+    if row is None or "'tmux'" in str(row[0]):
+        return
+    start = _SCHEMA_SQL.index("CREATE TABLE IF NOT EXISTS coordinator_baton")
+    create_sql = _SCHEMA_SQL[start : _SCHEMA_SQL.index(";", start)].replace(
+        "CREATE TABLE IF NOT EXISTS coordinator_baton", "CREATE TABLE coordinator_baton_migrated", 1
+    )
+    conn.execute(create_sql)
+    conn.execute(
+        f"INSERT INTO coordinator_baton_migrated ({_BATON_COLUMNS}) "
+        f"SELECT {_BATON_COLUMNS} FROM coordinator_baton"
+    )
+    conn.execute("DROP TABLE coordinator_baton")
+    conn.execute("ALTER TABLE coordinator_baton_migrated RENAME TO coordinator_baton")
 
 
 def _release_session_row_in_tx(
@@ -429,6 +455,7 @@ class TopologyStore:
                 for statement in _SCHEMA_SQL.strip().split(";"):
                     if statement.strip():
                         conn.execute(statement)
+                _migrate_baton_launch_modes(conn)
                 self._canonicalize_stored_refs(conn)
                 yield conn
                 conn.commit()
@@ -1050,7 +1077,7 @@ class TopologyStore:
         host: str,
         session_id: str | None = None,
         attach_id: str | None = None,
-        launch_mode: str = "interactive",
+        launch_mode: str = "tmux",
         status: str = "pending_launch",
         pending_prompt: str | None = None,
         reason: str | None = None,
@@ -1274,7 +1301,7 @@ class TopologyStore:
         to_host: str,
         to_session_id: str | None = None,
         to_attach_id: str | None = None,
-        launch_mode: str = "interactive",
+        launch_mode: str = "tmux",
         pending_prompt: str | None = None,
         trigger: str = "manual",
         reason: str | None = None,

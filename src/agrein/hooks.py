@@ -19,10 +19,12 @@ from .store import TopologySnapshot, TopologyStore
 from .validation import (
     ROLES,
     AgReinError,
+    normalize_generation,
     normalize_host,
     normalize_identifier,
     normalize_ref,
     normalize_role,
+    normalize_workstream,
 )
 
 HOOK_EVENTS: tuple[str, ...] = (
@@ -1154,15 +1156,38 @@ def _append_claude_env(
         return
 
 
-def _session_start_output(host: str, summary: str) -> dict[str, object]:
+def managed_coord_summary(env: Mapping[str, str]) -> str | None:
+    """Describe the ``agrein coord`` baton a managed TUI holds, or ``None`` when unmanaged."""
+    if env.get("AGREIN_COORD_MANAGED") != "1":
+        return None
+    try:
+        workstream = normalize_workstream(env.get("AGREIN_BATON_WORKSTREAM"))
+        generation = normalize_generation(int(str(env.get("AGREIN_BATON_GENERATION", "")).strip()))
+        baton_host = normalize_host(env.get("AGREIN_HOST"))
+    except (AgReinError, ValueError):
+        return None
+    return (
+        f"agrein coord: managed coordinator workstream={workstream} "
+        f"generation={generation} host={baton_host}"
+    )
+
+
+def _session_start_output(
+    host: str, summary: str, *, managed: str | None = None
+) -> dict[str, object]:
+    if managed is not None:
+        summary = f"{summary}; {managed}"
     if host == "agy":
         return {"injectSteps": [{"systemMessage": {"systemMessage": summary}}]}
-    return {
+    output: dict[str, object] = {
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
             "additionalContext": summary,
         }
     }
+    if host == "claude" and managed is not None:
+        output["systemMessage"] = managed
+    return output
 
 
 def _match_dispatch_for_child(
@@ -1395,7 +1420,9 @@ def _handle_session_start(
     assert session is not None
     if host in ("claude", "codex"):
         _append_claude_env(env, sid, str(session["role"]), base_dir=base_dir)
-    return _session_start_output(host, format_topology_summary(session))
+    return _session_start_output(
+        host, format_topology_summary(session), managed=managed_coord_summary(env)
+    )
 
 
 def _handle_pre_invocation(

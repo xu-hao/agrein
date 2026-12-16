@@ -50,6 +50,22 @@ consuming project's `AGENTS.md`, or its native equivalent:
 :language: text
 ```
 
+## Run an opt-in coordinator session
+
+With the `agrein` CLI and `tmux` installed, `agrein coord` runs the coordinator
+TUI (`claude`, `codex`, or `agy`) inside its own isolated tmux server. It does
+not use your personal tmux server or `~/.tmux.conf`:
+
+```sh
+agrein coord --host claude --prompt "Coordinate the open release tickets."
+```
+
+A top status bar shows `[agrein coord] <repo> · ws:<workstream> · gen:<N> · <host>`.
+Press `Ctrl+] d` to detach and run `agrein attach` to return. A cross-host
+handoff relaunches the successor host in the same pane, even while detached;
+`/exit` without a handoff closes the session and returns you to your shell. See
+[CLI and lifecycle hooks](cli.md) for details.
+
 ## Inspect and remove
 
 ```sh
