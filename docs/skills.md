@@ -65,7 +65,8 @@ adapter, not a prerequisite:
 - [Automatic low-credit handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/references/automatic-handoff.md)
   covers the opt-in `agrein coord` / `agrein attach` / `agrein handoff`
   single-baton protocol, turn-boundary quota checks, hysteresis and cooldown,
-  owner-gate safety, host launch/exit mechanics, and a worked cross-host example.
+  owner-gate safety, the isolated tmux pane that relaunches successor hosts, host
+  launch/exit mechanics, and a worked cross-host example.
 - [workstream-coordinator](https://github.com/xu-hao/agrein/blob/main/skills/workstream-coordinator/SKILL.md)
   is the default for top-level implementation intake when a project adopts the
   agrein instructions, including the first ordinary request and later arrivals

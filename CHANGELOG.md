@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+- Run `agrein coord` / `agrein attach` inside a required, isolated tmux server
+  (`tmux -L agrein-<hash>` with an atomically written `<state-root>/tmux.conf`;
+  never your own tmux server or `~/.tmux.conf`) and fail closed when `tmux` is
+  not on `PATH`. The internal `agrein _coord-run` loop launches every host
+  directly in one pane, relaunches the successor there after a handoff (attached
+  or detached), and exits `0` on `/exit` or `--release` so the terminal returns
+  to the shell instead of Claude Code's background-agent picker. Each session
+  gets its caller's environment through a private `0600` file, so values such as
+  API keys are never passed as tmux arguments, and runs its loop with
+  `python -P`, so modules in the repository are not imported (`#77`).
+- Show a live top status bar (`[agrein coord] <repo> · ws:<workstream> ·
+  gen:<N> · <host>`, `detach: Ctrl+] d`) with the non-colliding `Ctrl+]` prefix;
+  name Claude sessions `agrein coord (<workstream> · gen <N>)` via `-n`; and add
+  managed baton metadata to `agrein hook session-start`, emitted as a visible
+  `systemMessage` for Claude Code (`#77`).
+- **Breaking:** remove `claude --bg` / `claude attach` launching: the
+  `--claude-bg` / `--claude-interactive` flags and the `[coord]
+  claude_launch_mode` key are gone (the key is now rejected as unknown).
+  `--pre-create` no longer pre-starts Claude (`pre_created = false`). New batons
+  record `launch_mode = "tmux"`, and existing `topology.sqlite3` baton tables are
+  migrated in place on the next write. `agrein attach --json` now reports the tmux
+  attach command as `argv` / `command` and the host command as `host_argv` /
+  `host_command`. `agrein attach --print-command` now prints the
+  `tmux -L ... attach-session -t =...` command instead of the bare host command,
+  and `agrein coord --no-attach` now starts the host TUI, detached in tmux.
+  Targets tmux 3.4+ (tested on 3.4 only); `extended-keys-format csi-u` exists only in tmux 3.5+
+  and is set with `-q`, so 3.4 skips it (`#77`).
+
 ## 0.7.0 (2026-12-15)
 
 - Add Layer 2 cross-host runtime lifecycle hooks (`agrein hook {session-start,

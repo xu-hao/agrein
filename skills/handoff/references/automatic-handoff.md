@@ -2,15 +2,19 @@
 
 When you want hands-free cross-host coordinator continuity without running
 three live coordinators at once, start your coordinator terminal through
-`agrein coord` (or re-attach later with `agrein attach`). Running `claude`,
-`codex`, or `agy` directly continues to work with manual handoffs.
+`agrein coord` (or re-attach later with `agrein attach`). `agrein coord` requires
+`tmux`: it runs the coordinator TUI inside an isolated tmux server
+(`tmux -L agrein-<hash>`) whose top status bar shows
+`[agrein coord] <repo> · ws:<workstream> · gen:<N> · <host>`. Detach with
+`Ctrl+] d`. Running `claude`, `codex`, or `agy` directly continues to work with
+manual handoffs.
 
 ## Single-baton model and environment
 
 `agrein` tracks one active coordinator baton per workstream (`default` unless
 `--workstream NAME` is passed) in `<state_root>/topology.sqlite3`:
 
-- `coordinator_baton`: holds `(workstream, generation, host, session_id, attach_id, launch_mode, status, pending_prompt, reason, previous_host, previous_session_id, last_handoff_at, created_at, updated_at)`.
+- `coordinator_baton`: holds `(workstream, generation, host, session_id, attach_id (legacy), launch_mode, status, pending_prompt, reason, previous_host, previous_session_id, last_handoff_at, created_at, updated_at)`.
 - `coordinator_handoffs`: append-only audit log of every `start`, `manual`,
   `low-credit`, and `attach-override` transition.
 
@@ -18,14 +22,17 @@ Every baton mutation uses `BEGIN IMMEDIATE` and compare-and-swap on
 `expected_generation` (plus caller host/session verification) so concurrent
 handoffs fail closed without split-brain.
 
-`agrein coord` and `agrein attach` export these variables into each spawned
-coordinator TUI:
+The tmux pane exports these variables into each coordinator TUI it launches:
 
 - `AGREIN_COORD_MANAGED=1`
 - `AGREIN_BATON_WORKSTREAM=<workstream>`
 - `AGREIN_BATON_GENERATION=<generation>`
 - `AGREIN_ROLE=workstream-coordinator`
 - `AGREIN_STATE_DIR=<state_root>`
+- `AGREIN_HOST=<host>`
+
+At session start the `agrein hook session-start` summary names the managed
+workstream, generation, and host (shown as a visible message in Claude Code).
 
 ## Turn-boundary check, hysteresis, and cooldown
 
@@ -73,23 +80,24 @@ only at a clean turn boundary.
 
 ## Host launch, pre-create, and switch vs. exit
 
-| Host | Launch / attach | Optional `--pre-create` | Clean exit from outgoing TUI |
+| Host | Launch in the pane | Optional `--pre-create` | Clean exit from outgoing TUI |
 | --- | --- | --- | --- |
-| `claude` (`bg`, default) | `claude --bg` + `claude attach <attach_id>` (maps to UUID via `claude agents --json`) | Starts `claude --bg` early | `/exit`, `Ctrl+D`, or `Ctrl+Z` (never call `claude stop <own-id>` synchronously) |
-| `claude` (`interactive`) | `claude --session-id <uuid>` / `claude --resume <uuid>` | Launches on attach | `/exit` or `Ctrl+D` |
+| `claude` | `claude --session-id <uuid> -n "agrein coord (<ws> · gen <N>)" [prompt]` / `claude --resume <uuid> -n ...` | None needed (`pre_created = false`); the pane launches Claude directly | `/exit` or `Ctrl+D` |
 | `codex` | `codex [prompt]` / `codex resume <session_id> [prompt]` | `codex queue --thread <id> --message <prompt> --resume` when `--resume-session-id` is given | `/exit` or `Ctrl+D` |
 | `agy` | `agy -i=<prompt>` / `agy -r <session_id>` | `ConversationService.CreateConversation` when `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are set | `/exit` or `Ctrl+D` |
 
-When the attached native TUI exits, `agrein coord` re-reads `coordinator_baton`:
+When the native TUI exits, the coordinator loop in the tmux pane re-reads
+`coordinator_baton`:
 
-- if `baton.generation > attached_generation` and `status != 'released'`,
-  `agrein coord` transitions `pending_launch -> active` (clearing
-  `pending_prompt`) and immediately attaches the same terminal to the successor
-  host;
-- if `baton.generation == attached_generation`, `agrein coord` exits `0` cleanly
-  and prints `agrein attach` instructions so you can reconnect anytime;
-- if `status == 'released'` (after `agrein handoff --release`), `agrein coord`
-  exits `0` cleanly.
+- if `baton.generation > attached_generation` and `status != 'released'`, it
+  updates the status bar, transitions `pending_launch -> active` (clearing
+  `pending_prompt`), and launches the successor host in the same pane, whether
+  or not a terminal is attached;
+- if `baton.generation == attached_generation` (`/exit` without a handoff), it
+  exits `0`, the tmux session closes, and the terminal returns to its shell;
+  `agrein attach` later recreates the session and resumes the baton holder;
+- if `status == 'released'` (after `agrein handoff --release`), it exits `0` and
+  the session closes.
 
 ## Worked cross-host baton handoff (`agy` to `claude`)
 
@@ -136,19 +144,18 @@ on #41 first. Landing job land-7f3a is still running detached (`agc wait land-7f
 Follow AGENTS.md; land only through `agc land`; ask the owner before any release.
 ```
 
-Invoke `agrein handoff --auto` (with `--pre-create` to pre-start `claude --bg`):
+Invoke `agrein handoff --auto`:
 
 ```sh
 agrein handoff --auto \
   --prompt-file /var/tmp/agrein-41-scratch/handoff-prompt.txt \
-  --pre-create \
   --reason "agy weekly headroom at 8%" \
   --json
 ```
 
-`agrein` verifies generation `1` via CAS, pre-creates the detached Claude
-session (`attach_id = "c8f21a90"`), advances `coordinator_baton` to generation
-`2` (`host = "claude"`, `launch_mode = "claude-bg"`, `status = "pending_launch"`),
+`agrein` verifies generation `1` via CAS, advances `coordinator_baton` to generation
+`2` (`host = "claude"`, `launch_mode = "tmux"`, `status = "pending_launch"`, with the
+successor prompt as `pending_prompt`),
 appends a `low-credit` row to `coordinator_handoffs`, and releases the outgoing
 `agy` row in `sessions` (if registered) while leaving delegated workers and
 detached `agc` jobs untouched.
@@ -156,7 +163,8 @@ detached `agc` jobs untouched.
 ### 4. Close the outgoing turn and switch
 
 The outgoing `agy` coordinator finishes with a concise handoff message naming
-the new baton holder (`claude`, generation `2`, attach ID `c8f21a90`) and exits
-cleanly (`/exit` or `Ctrl+D`). `agrein coord` detects generation `2 > 1`,
-transitions the baton to `active`, and attaches the same terminal directly to
-`claude attach c8f21a90`.
+the new baton holder (`claude`, generation `2`) and exits cleanly (`/exit` or
+`Ctrl+D`). The tmux pane detects generation `2 > 1`, updates the status bar to
+`gen:2 · claude`, transitions the baton to `active`, and launches
+`claude --session-id <uuid> -n "agrein coord (default · gen 2)" "<successor prompt>"`
+in the same pane.

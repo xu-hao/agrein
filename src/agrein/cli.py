@@ -11,12 +11,14 @@ from typing import TextIO
 from . import __version__
 from .config import Config, load_config
 from .coord import (
-    build_attach_plan,
+    coord_attach,
     coord_start,
     handoff_check,
     handoff_execute,
     handoff_release,
-    run_attach_loop,
+    load_env_snapshot,
+    resolve_tmux_target,
+    run_coord_loop,
 )
 from .files import refuse_symlink
 from .hooks import HOOK_EVENTS, run_hook
@@ -27,7 +29,7 @@ from .pre_plan import (
     parse_pre_plan_json,
 )
 from .store import TopologyStore
-from .validation import DEFAULT_WORKSTREAM, HOSTS, AgReinError, normalize_role, normalize_workstream
+from .validation import DEFAULT_WORKSTREAM, HOSTS, AgReinError, normalize_role
 
 
 def _make_common_parent() -> argparse.ArgumentParser:
@@ -208,7 +210,7 @@ def build_parser() -> argparse.ArgumentParser:
     coord_parser = subparsers.add_parser(
         "coord",
         parents=[common],
-        help="Start or re-attach a single-baton coordinator session with automatic handoff switching.",
+        help="Start or re-attach a single-baton coordinator in an isolated tmux session (tmux required).",
     )
     coord_parser.add_argument("--host", choices=HOSTS, default=None, help="Explicit host to launch.")
     coord_parser.add_argument(
@@ -217,24 +219,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Coordinator workstream name (default: {DEFAULT_WORKSTREAM}).",
     )
     coord_parser.add_argument("--prompt", default=None, help="Optional initial prompt for a new baton.")
-    claude_mode_group = coord_parser.add_mutually_exclusive_group()
-    claude_mode_group.add_argument(
-        "--claude-bg",
-        action="store_true",
-        default=False,
-        help="Use `claude --bg` + `claude attach` when launching Claude Code.",
-    )
-    claude_mode_group.add_argument(
-        "--claude-interactive",
-        action="store_true",
-        default=False,
-        help="Use `claude --session-id` / `--resume` directly when launching Claude Code.",
-    )
     coord_parser.add_argument(
         "--no-attach",
         action="store_true",
         default=False,
-        help="Record the baton and emit attach details without launching a TUI.",
+        help="Start the coordinator tmux session detached without attaching this terminal.",
     )
     coord_parser.add_argument(
         "--force-new",
@@ -247,7 +236,7 @@ def build_parser() -> argparse.ArgumentParser:
     attach_parser = subparsers.add_parser(
         "attach",
         parents=[common],
-        help="Attach to the current active or pending coordinator baton holder.",
+        help="Attach to the coordinator tmux session, recreating it from the persisted baton if needed.",
     )
     attach_parser.add_argument(
         "--workstream",
@@ -258,14 +247,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-loop",
         action="store_true",
         default=False,
-        help="Exit after the current TUI exits instead of switching across handoffs.",
+        help="When (re)creating the tmux session, exit after the current TUI instead of switching across handoffs.",
     )
     attach_parser.add_argument(
         "--print-command",
         action="store_true",
         default=False,
-        help="Print the resolved host attach command without launching a TUI.",
+        help="Print the resolved `tmux -L <socket> attach-session -t =<session>` command without launching.",
     )
+
+    # agrein _coord-run (internal: the coordinator loop executed inside the tmux pane)
+    coord_run_parser = subparsers.add_parser("_coord-run", parents=[common])
+    coord_run_parser.add_argument("--workstream", default=DEFAULT_WORKSTREAM)
+    coord_run_parser.add_argument("--no-loop", action="store_true", default=False)
+    coord_run_parser.add_argument("--tmux-socket", default=None)
+    coord_run_parser.add_argument("--tmux-session", default=None)
+    coord_run_parser.add_argument("--cwd", default=None)
+    coord_run_parser.add_argument("--env-file", default=None)
 
     # agrein handoff
     handoff_parser = subparsers.add_parser(
@@ -433,7 +431,6 @@ def _format_config_text(config: Config) -> str:
             f"  low_headroom_pct = {config.coord.low_headroom_pct}",
             f"  min_target_headroom_pct = {config.coord.min_target_headroom_pct}",
             f"  cooldown_seconds = {config.coord.cooldown_seconds}",
-            f"  claude_launch_mode = {config.coord.claude_launch_mode}",
         ]
     )
     return "\n".join(lines) + "\n"
@@ -474,8 +471,6 @@ def _format_baton_text(baton: Mapping[str, object]) -> str:
     ]
     if baton["session_id"]:
         bits.append(f"session={baton['session_id']}")
-    if baton["attach_id"]:
-        bits.append(f"attach_id={baton['attach_id']}")
     if baton["pending_prompt"]:
         bits.append("pending_prompt=yes")
     return " ".join(bits) + "\n"
@@ -537,16 +532,19 @@ def _format_coord_text(result: Mapping[str, object]) -> str:
     if not result["attached"]:
         assert isinstance(baton, Mapping)
         plan = result["attach_plan"]
-        assert isinstance(plan, Mapping)
-        lines = [
-            f"baton: {_format_baton_text(baton).rstrip()}",
-            f"action: {result['action']}",
-        ]
-        if plan.get("pre_launch_command"):
-            lines.append(f"launch_command: {plan['pre_launch_command']}")
-        lines.append(f"attach_command: {plan['command']}")
-        lines.append(f"attach: {result['attach_hint']}")
-        return "\n".join(lines) + "\n"
+        tmux = result["tmux"]
+        assert isinstance(plan, Mapping) and isinstance(tmux, Mapping)
+        state = "started" if tmux.get("started") else "already running"
+        return "\n".join(
+            [
+                f"baton: {_format_baton_text(baton).rstrip()}",
+                f"action: {result['action']}",
+                f"tmux_session: {tmux['session']} (socket {tmux['socket']}, {state})",
+                f"host_command: {plan['command']}",
+                f"attach_command: {tmux['attach_command']}",
+                f"attach: {result['attach_hint']}",
+            ]
+        ) + "\n"
     return _format_attach_exit_text(result)
 
 
@@ -555,9 +553,10 @@ def _format_attach_exit_text(result: Mapping[str, object]) -> str:
     hint = result.get("attach_hint")
     if baton is None or baton["status"] == "released":
         return f"Coordinator baton for workstream {result['workstream']!r} is released.\n"
+    running = "running" if result.get("session_running") else "stopped"
     return (
         f"Coordinator baton for workstream {result['workstream']!r} remains {baton['status']} on "
-        f"{baton['host']} (gen={baton['generation']}). Re-attach with: {hint}\n"
+        f"{baton['host']} (gen={baton['generation']}; tmux session {running}). Re-attach with: {hint}\n"
     )
 
 
@@ -654,6 +653,17 @@ def main(
         return int(code) if isinstance(code, int) else 1
 
     try:
+        if args.command == "_coord-run":
+            # Before anything reads the environment or the working directory.
+            if args.env_file is not None:
+                env_map = load_env_snapshot(Path(args.env_file), env_map)
+            if args.cwd is not None:
+                try:
+                    os.chdir(args.cwd)
+                except OSError as exc:
+                    raise AgReinError(f"_coord-run: cannot enter {args.cwd}: {exc}") from exc
+                env_map = {**env_map, "PWD": args.cwd}
+                cwd = Path(args.cwd)
         start_dir = cwd if cwd is not None else _working_directory(env_map)
         if args.command == "pre-plan":
             raw_stdin = in_stream.read()
@@ -813,24 +823,17 @@ def main(
             return 0
 
         if args.command == "coord":
-            claude_mode: str | None = None
-            if args.claude_bg:
-                claude_mode = "bg"
-            elif args.claude_interactive:
-                claude_mode = "interactive"
             result = coord_start(
                 store=store,
                 config=config,
                 workstream=args.workstream,
                 host=args.host,
                 prompt=args.prompt,
-                claude_launch_mode=claude_mode,
                 no_attach=args.no_attach,
                 force_new=args.force_new,
                 cwd=start_dir,
                 env=env_map,
                 now=args.now,
-                status_stream=None if args.as_json else err_stream,
             )
             if args.as_json:
                 _write_json(out_stream, result)
@@ -839,46 +842,47 @@ def main(
             return 0
 
         if args.command == "attach":
-            norm_ws = normalize_workstream(args.workstream)
-            if args.as_json or args.print_command:
-                baton = store.get_baton(norm_ws)
-                if baton is None or baton["status"] == "released":
-                    raise AgReinError(
-                        f"attach: no active or pending coordinator baton for workstream {norm_ws!r}; "
-                        "start one with `agrein coord`"
-                    )
-                plan = build_attach_plan(baton, state_root=config.roots.state_root)
-                if args.as_json:
-                    _write_json(
-                        out_stream,
-                        {
-                            "format": "agrein-attach-v1",
-                            "workstream": norm_ws,
-                            "baton": baton,
-                            "argv": plan["argv"],
-                            "command": plan["command"],
-                            "pre_launch_argv": plan["pre_launch_argv"],
-                            "pre_launch_command": plan["pre_launch_command"],
-                            "env": plan["env"],
-                        },
-                    )
-                else:
-                    if plan["pre_launch_command"]:
-                        out_stream.write(f"# launch: {plan['pre_launch_command']}\n")
-                    out_stream.write(f"{plan['command']}\n")
-                return 0
-
-            result = run_attach_loop(
+            result = coord_attach(
                 store=store,
                 config=config,
-                workstream=norm_ws,
+                workstream=args.workstream,
+                no_loop=args.no_loop,
+                print_only=args.as_json or args.print_command,
+                cwd=start_dir,
+                env=env_map,
+            )
+            if args.as_json:
+                _write_json(out_stream, result)
+            elif args.print_command:
+                out_stream.write(f"{result['command']}\n")
+            else:
+                out_stream.write(_format_attach_exit_text(result))
+            return 0
+
+        if args.command == "_coord-run":
+            tmux_target = None
+            if args.tmux_socket is not None and args.tmux_session is not None:
+                tmux_target = resolve_tmux_target(
+                    state_root=config.roots.state_root,
+                    workstream=args.workstream,
+                    env=env_map,
+                    action="_coord-run",
+                )
+                if (tmux_target.socket, tmux_target.session) != (args.tmux_socket, args.tmux_session):
+                    raise AgReinError("_coord-run: tmux socket/session do not match the state root")
+            result = run_coord_loop(
+                store=store,
+                config=config,
+                workstream=args.workstream,
                 cwd=start_dir,
                 env=env_map,
                 loop=not args.no_loop,
                 now=args.now,
                 status_stream=err_stream,
+                tmux_target=tmux_target,
             )
-            out_stream.write(_format_attach_exit_text(result))
+            if args.as_json:
+                _write_json(out_stream, result)
             return 0
 
         if args.command == "handoff":
@@ -977,4 +981,9 @@ def main(
     except AgReinError as exc:
         prefix = "agrein pre-plan" if getattr(args, "command", None) == "pre-plan" else "agrein"
         err_stream.write(f"{prefix}: {exc}\n")
+        if args.command == "_coord-run" and args.tmux_socket is not None and in_stream.isatty():
+            # Keep the managed pane open so the failure is readable before tmux closes it.
+            err_stream.write("Press Enter to close this agrein coord pane.\n")
+            err_stream.flush()
+            in_stream.readline()
         return 1

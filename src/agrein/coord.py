@@ -1,13 +1,20 @@
-"""Opt-in single-baton coordinator launcher, attach loop, and cross-host handoff."""
+"""Opt-in single-baton coordinator: isolated tmux session, in-pane host loop, and handoff."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+import contextlib
+from dataclasses import dataclass
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
+import sys
+import tempfile
 from typing import TextIO
 import urllib.error
 import urllib.parse
@@ -15,13 +22,13 @@ import urllib.request
 import uuid
 
 from .config import Config
+from .files import atomic_write
 from .quota import evaluate_handoff, fetch_usage_snapshot, select_initial_host
 from .store import TopologyStore
 from .validation import (
     DEFAULT_WORKSTREAM,
     AgReinError,
     has_control_chars,
-    normalize_claude_launch_mode,
     normalize_generation,
     normalize_host,
     normalize_host_session_id,
@@ -45,16 +52,6 @@ _SESSION_ENV_KEYS_TO_STRIP: tuple[str, ...] = (
     "AGY_CONVERSATION_ID",
     "ANTIGRAVITY_CONVERSATION_ID",
 )
-_ATTACH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{3,63}$")
-_CLAUDE_ATTACH_CMD_RE = re.compile(
-    r"\bclaude\s+attach\s+([A-Za-z0-9][A-Za-z0-9_-]{3,63})",
-    re.IGNORECASE,
-)
-_LABELED_ID_RE = re.compile(
-    r"\b(?:attach[_ ]?id|session[_ ]?id|background\s+session|id)\s*(?:[:=]|\s)\s*([A-Za-z0-9][A-Za-z0-9_-]{3,63})",
-    re.IGNORECASE,
-)
-
 
 def detect_caller_identity(
     env: Mapping[str, str],
@@ -152,18 +149,6 @@ def _append_positional_prompt(argv: list[str], prompt: str | None) -> list[str]:
     return [*argv, prompt]
 
 
-def build_claude_bg_argv(
-    *,
-    prompt: str | None = None,
-    resume_session_id: str | None = None,
-) -> list[str]:
-    """Build the ``claude --bg`` argv for starting or resuming a detached Claude session."""
-    argv = ["claude", "--bg"]
-    if resume_session_id:
-        argv.extend(["--resume", resume_session_id])
-    return _append_positional_prompt(argv, prompt)
-
-
 def build_codex_queue_argv(*, thread_id: str, prompt: str) -> list[str]:
     """Build the ``codex queue`` argv for waking an existing Codex coordinator thread."""
     if prompt.startswith("-"):
@@ -181,54 +166,45 @@ def _build_agy_argv(*, session_id: str | None, prompt: str | None) -> list[str]:
     return argv
 
 
+def claude_session_title(workstream: str, generation: object) -> str:
+    """Return the Claude Code session name (``-n``) identifying a managed coordinator."""
+    return f"agrein coord ({workstream} · gen {generation})"
+
+
+def build_host_argv(
+    baton: Mapping[str, object],
+    *,
+    claude_session_id: str | None = None,
+) -> list[str]:
+    """Build the interactive host argv the coordinator tmux pane runs for *baton*."""
+    host = str(baton["host"])
+    session_id = baton["session_id"]
+    prompt = str(baton["pending_prompt"]) if baton["pending_prompt"] is not None else None
+    if host == "claude":
+        title = claude_session_title(str(baton["workstream"]), baton["generation"])
+        if session_id:
+            argv = ["claude", "--resume", str(session_id), "-n", title]
+        else:
+            argv = ["claude", "--session-id", claude_session_id or "<session_uuid>", "-n", title]
+        return _append_positional_prompt(argv, prompt)
+    if host == "codex":
+        base = ["codex", "resume", str(session_id)] if session_id else ["codex"]
+        return _append_positional_prompt(base, prompt)
+    if host == "agy":
+        return _build_agy_argv(session_id=str(session_id) if session_id else None, prompt=prompt)
+    raise AgReinError(f"attach: unsupported host {host!r}")
+
+
 def build_attach_plan(
     baton: Mapping[str, object],
     *,
     state_root: Path,
 ) -> dict[str, object]:
-    """Build the non-destructive command plan to launch/attach *baton*."""
-    host = str(baton["host"])
-    launch_mode = str(baton["launch_mode"])
-    session_id = baton["session_id"]
-    attach_id = baton["attach_id"]
-    prompt = str(baton["pending_prompt"]) if baton["pending_prompt"] is not None else None
-
-    pre_launch_argv: list[str] | None = None
-    if host == "claude":
-        if launch_mode == "claude-bg":
-            if attach_id:
-                argv = ["claude", "attach", str(attach_id)]
-            else:
-                pre_launch_argv = build_claude_bg_argv(
-                    prompt=prompt,
-                    resume_session_id=str(session_id) if session_id is not None else None,
-                )
-                argv = ["claude", "attach", "<attach_id>"]
-        else:
-            if session_id:
-                argv = ["claude", "--resume", str(session_id)]
-            else:
-                argv = ["claude", "--session-id", "<session_uuid>"]
-            argv = _append_positional_prompt(argv, prompt)
-    elif host == "codex":
-        if session_id:
-            argv = ["codex", "resume", str(session_id)]
-        else:
-            argv = ["codex"]
-        argv = _append_positional_prompt(argv, prompt)
-    elif host == "agy":
-        argv = _build_agy_argv(
-            session_id=str(session_id) if session_id else None,
-            prompt=prompt,
-        )
-    else:
-        raise AgReinError(f"attach: unsupported host {host!r}")
-
+    """Build the non-destructive host command plan the coordinator pane runs for *baton*."""
+    argv = build_host_argv(baton)
     return {
         "argv": argv,
         "command": shlex.join(argv),
-        "pre_launch_argv": pre_launch_argv,
-        "pre_launch_command": shlex.join(pre_launch_argv) if pre_launch_argv is not None else None,
         "env": build_baton_env_vars(baton, state_root=state_root),
     }
 
@@ -240,143 +216,406 @@ def _resolve_executable(name: str, env: Mapping[str, str], *, action: str) -> st
     return resolved
 
 
-def parse_claude_bg_attach_id(output: str) -> str:
-    """Extract the short attach ID printed by ``claude --bg``."""
-    stripped = output.strip()
-    if not stripped:
-        raise AgReinError("claude --bg: command produced no output; could not determine attach_id")
+# ---------------------------------------------------------------------------
+# Isolated ("canned") tmux session
+# ---------------------------------------------------------------------------
 
-    if stripped.startswith("{"):
-        try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError:
-            parsed = None
-        if isinstance(parsed, dict):
-            for key in ("attach_id", "attachId", "id", "short_id", "shortId", "session_id"):
-                val = parsed.get(key)
-                if isinstance(val, str) and _ATTACH_ID_RE.fullmatch(val.strip()):
-                    return val.strip()
+TMUX_CONF_NAME = "tmux.conf"
+STATUS_RIGHT = " detach: Ctrl+] d "
+TMUX_CONF_TEXT = f"""\
+# Generated by `agrein coord`; rewritten on every launch. Edits are overwritten.
+# Applies only to the isolated `tmux -L agrein-<hash>` server, never your own tmux.
+set -g default-terminal "tmux-256color"
+set -as terminal-features ",*:RGB"
+set -s extended-keys on
+set -sq extended-keys-format csi-u
+set -g allow-passthrough on
+set -g focus-events on
+set -s set-clipboard on
+set -g mouse on
+set -s escape-time 10
+set -g history-limit 50000
+set -ga update-environment PYTHONPATH
+unbind C-b
+set -g prefix C-]
+bind C-] send-prefix
+bind d detach-client
+set -g status on
+set -g status-position top
+set -g status-interval 0
+set -g status-justify left
+set -g status-style "bg=colour236,fg=colour252"
+set -g window-status-format ""
+set -g window-status-current-format ""
+set -g status-left-length 200
+set -g status-right-length 40
+set -g status-left "#[bg=colour31,fg=colour231,bold] [agrein coord] #[default] "
+set -g status-right "#[fg=colour245]{STATUS_RIGHT}"
+"""
+_TMUX_STRIP_ENV: tuple[str, ...] = ("TMUX", "TMUX_PANE")
+# Variables tmux itself sets for a pane; everything else comes from the caller's snapshot.
+_PANE_OWNED_ENV: tuple[str, ...] = ("TMUX", "TMUX_PANE", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION")
+_PANE_ENV_EXCLUDE: frozenset[str] = frozenset({*_PANE_OWNED_ENV, *_SESSION_ENV_KEYS_TO_STRIP})
+_ENV_SNAPSHOT_PREFIX = ".coord-env."
+_ENV_SNAPSHOT_SUFFIX = ".json"
+_SESSION_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_-]")
 
-    if _ATTACH_ID_RE.fullmatch(stripped):
-        return stripped
 
-    for line in stripped.splitlines():
-        match = _CLAUDE_ATTACH_CMD_RE.search(line)
-        if match:
-            return match.group(1)
+@dataclass(frozen=True)
+class TmuxTarget:
+    """Resolved isolated tmux server socket, config, and session for one workstream."""
 
-    for line in stripped.splitlines():
-        match = _LABELED_ID_RE.search(line)
-        if match:
-            return match.group(1)
+    executable: str
+    socket: str
+    config_path: Path
+    session: str
 
-    for line in stripped.splitlines():
-        tokens = [tok.strip(".,:;()[]{}'\"") for tok in line.split()]
-        for tok in reversed(tokens):
-            if _ATTACH_ID_RE.fullmatch(tok) and any(ch.isdigit() for ch in tok):
-                return tok
+    def base_argv(self) -> list[str]:
+        return [self.executable, "-L", self.socket, "-f", str(self.config_path)]
 
-    raise AgReinError(
-        f"claude --bg: could not parse attach_id from output: {stripped[:200]!r}"
+    @property
+    def pane_target(self) -> str:
+        return f"={self.session}:"
+
+    def attach_argv(self) -> list[str]:
+        """Return the user-facing attach command (bare ``tmux`` for display)."""
+        return ["tmux", "-L", self.socket, "attach-session", "-t", f"={self.session}"]
+
+    def to_dict(self, *, started: bool | None = None) -> dict[str, object]:
+        info: dict[str, object] = {
+            "socket": self.socket,
+            "session": self.session,
+            "config_path": str(self.config_path),
+            "attach_argv": self.attach_argv(),
+            "attach_command": shlex.join(self.attach_argv()),
+        }
+        if started is not None:
+            info["started"] = started
+        return info
+
+
+def tmux_socket_name(state_root: Path) -> str:
+    """Return the deterministic isolated tmux socket name for *state_root*."""
+    digest = hashlib.sha256(str(Path(state_root).resolve()).encode("utf-8")).hexdigest()[:12]
+    return f"agrein-{digest}"
+
+
+def tmux_session_name(workstream: str) -> str:
+    """Return a deterministic tmux session name safe from ``.``/``:`` target parsing."""
+    norm = normalize_workstream(workstream)
+    safe = _SESSION_UNSAFE_RE.sub("_", norm)
+    if safe != norm:
+        safe = f"{safe}-{hashlib.sha256(norm.encode('utf-8')).hexdigest()[:8]}"
+    return f"agrein-{safe}"
+
+
+def tmux_env(env: Mapping[str, str]) -> dict[str, str]:
+    """Return *env* without ``TMUX``/``TMUX_PANE`` so nested tmux clients attach seamlessly."""
+    return {k: v for k, v in env.items() if k not in _TMUX_STRIP_ENV}
+
+
+def resolve_tmux_target(
+    *,
+    state_root: Path,
+    workstream: str,
+    env: Mapping[str, str],
+    action: str,
+) -> TmuxTarget:
+    """Resolve ``tmux`` on PATH (required, no fallback) and the isolated target names."""
+    exe = shutil.which("tmux", path=env.get("PATH"))
+    if exe is None:
+        raise AgReinError(
+            f"{action}: tmux is required but was not found on PATH; install tmux to run "
+            "`agrein coord` / `agrein attach`"
+        )
+    return TmuxTarget(
+        executable=exe,
+        socket=tmux_socket_name(state_root),
+        config_path=Path(state_root) / TMUX_CONF_NAME,
+        session=tmux_session_name(workstream),
     )
 
 
-def resolve_claude_session_id(
-    attach_id: str,
+def write_tmux_conf(state_root: Path) -> Path:
+    """Atomically write the minimal isolated ``<state-root>/tmux.conf`` (refusing symlinks)."""
+    path = Path(state_root) / TMUX_CONF_NAME
+    atomic_write(path, TMUX_CONF_TEXT, label="tmux.conf")
+    return path
+
+
+def _tmux_arg(value: str) -> str:
+    """Escape a trailing ``;``, which tmux otherwise parses as a command separator."""
+    return f"{value[:-1]}\\;" if value.endswith(";") else value
+
+
+def _run_tmux(
+    target: TmuxTarget,
+    args: list[str],
     *,
-    cwd: Path,
     env: Mapping[str, str],
-    timeout: float = 15.0,
-) -> str | None:
-    """Best-effort resolution of a full Claude session UUID via ``claude agents --json``."""
-    exe = shutil.which("claude", path=env.get("PATH"))
-    if exe is None:
-        return None
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
     try:
         proc = subprocess.run(
-            [exe, "agents", "--json"],
-            cwd=cwd,
-            env=dict(env),
+            [*target.base_argv(), *map(_tmux_arg, args)],
+            env=tmux_env(env),
             capture_output=True,
             text=True,
-            timeout=timeout,
+            timeout=30,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return None
-    try:
-        payload = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return None
-
-    entries: list[object]
-    if isinstance(payload, list):
-        entries = payload
-    elif isinstance(payload, dict):
-        raw_list = payload.get("agents") or payload.get("sessions") or payload.get("items")
-        entries = raw_list if isinstance(raw_list, list) else []
-    else:
-        return None
-
-    for item in entries:
-        if not isinstance(item, dict):
-            continue
-        short_candidates = [
-            str(item[k]).strip()
-            for k in ("id", "attach_id", "attachId", "short_id", "shortId")
-            if isinstance(item.get(k), str) and item[k].strip()
-        ]
-        full_sid: str | None = None
-        for k in ("session_id", "sessionId", "uuid"):
-            val = item.get(k)
-            if isinstance(val, str) and val.strip():
-                full_sid = val.strip()
-                break
-        if attach_id in short_candidates or (full_sid is not None and full_sid.startswith(attach_id)):
-            if full_sid is not None:
-                try:
-                    return normalize_host_session_id(full_sid, field="session_id")
-                except AgReinError:
-                    return None
-    return None
-
-
-def launch_claude_bg(
-    *,
-    prompt: str | None,
-    resume_session_id: str | None,
-    cwd: Path,
-    env: Mapping[str, str],
-    timeout: float = 30.0,
-) -> tuple[str, str | None]:
-    """Start a detached Claude Code background session and resolve its attach and session IDs."""
-    exe = _resolve_executable("claude", env, action="claude --bg")
-    argv = [exe, *build_claude_bg_argv(prompt=prompt, resume_session_id=resume_session_id)[1:]]
-    try:
-        proc = subprocess.run(
-            argv,
-            cwd=cwd,
-            env=dict(env),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise AgReinError(f"claude --bg timed out after {timeout:g}s") from exc
-    except OSError as exc:
-        raise AgReinError(f"claude --bg failed to execute: {exc}") from exc
-
-    if proc.returncode != 0:
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AgReinError(f"tmux {args[0]} failed: {exc}") from exc
+    if check and proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}"
-        raise AgReinError(f"claude --bg failed (exit {proc.returncode}): {detail}")
+        raise AgReinError(f"tmux {args[0]} failed (exit {proc.returncode}): {detail}")
+    return proc
 
-    combined = proc.stdout if proc.stdout.strip() else proc.stderr
-    attach_id = parse_claude_bg_attach_id(combined)
-    resolved_sid = resolve_claude_session_id(attach_id, cwd=cwd, env=env)
-    return attach_id, resolved_sid or resume_session_id
+
+def tmux_session_state(target: TmuxTarget, *, env: Mapping[str, str]) -> str:
+    """Return ``absent``, ``alive``, or ``dead`` (pane kept after a failed exit)."""
+    # `display-message` exits 0 with empty output for a missing target while any other session
+    # runs on the socket, so only `has-session` can tell whether this session exists.
+    exists = _run_tmux(target, ["has-session", "-t", f"={target.session}"], env=env, check=False)
+    if exists.returncode != 0:
+        return "absent"
+    proc = _run_tmux(
+        target, ["display-message", "-p", "-t", target.pane_target, "#{pane_dead}"], env=env, check=False
+    )
+    pane_dead = proc.stdout.strip()
+    if proc.returncode != 0 or not pane_dead:
+        return "absent"  # the session ended between the two calls
+    return "dead" if pane_dead == "1" else "alive"
+
+
+def tmux_kill_session(target: TmuxTarget, *, env: Mapping[str, str]) -> bool:
+    """Kill the workstream's tmux session if present; return whether one was killed."""
+    return _run_tmux(target, ["kill-session", "-t", f"={target.session}"], env=env, check=False).returncode == 0
+
+
+def _status_text(text: str) -> str:
+    """Escape tmux format and strftime characters and drop control characters in status text."""
+    printable = "".join(ch if ch.isprintable() else "?" for ch in text)
+    return printable.replace("#", "##").replace("%", "%%")
+
+
+def format_status_left(*, repo: str, workstream: str, generation: object, host: str) -> str:
+    """Render the managed coordinator ``status-left`` (``#`` and ``%`` escaped by doubling)."""
+    body = _status_text(f"{repo} · ws:{workstream} · gen:{generation} · {host}")
+    return f"#[bg=colour31,fg=colour231,bold] [agrein coord] #[default] {body} "
+
+
+def tmux_set_status(
+    target: TmuxTarget,
+    *,
+    repo: str,
+    baton: Mapping[str, object],
+    env: Mapping[str, str],
+) -> None:
+    """Best-effort live update of the session ``status-left`` for *baton*."""
+    _run_tmux(
+        target,
+        [
+            "set-option",
+            "-t",
+            target.pane_target,
+            "status-left",
+            format_status_left(
+                repo=repo,
+                workstream=str(baton["workstream"]),
+                generation=baton["generation"],
+                host=str(baton["host"]),
+            ),
+        ],
+        env=env,
+        check=False,
+    )
+
+
+def write_env_snapshot(state_root: Path, session: str, env: Mapping[str, str]) -> Path:
+    """Write the caller's environment to a new private file for ``_coord-run`` to consume.
+
+    Values must not go through tmux argv: the server keeps its first client's argv for its
+    lifetime (readable by other users in ``/proc``), and tmux caps the length of a command.
+    """
+    snapshot = {k: v for k, v in env.items() if k not in _PANE_ENV_EXCLUDE}
+    path: Path | None = None
+    try:
+        # mkstemp creates the file 0600 with O_EXCL, so it never follows or reuses a symlink.
+        fd, name = tempfile.mkstemp(
+            prefix=f"{_ENV_SNAPSHOT_PREFIX}{session}.", suffix=_ENV_SNAPSHOT_SUFFIX, dir=state_root
+        )
+        path = Path(name)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(snapshot, handle)
+    except OSError as exc:
+        if path is not None:
+            path.unlink(missing_ok=True)
+        raise AgReinError(f"env-file: cannot write environment snapshot in {state_root}: {exc}") from exc
+    return path
+
+
+def _sweep_env_snapshots(state_root: Path, session: str) -> None:
+    """Remove snapshots left by *session* panes that were killed before ``_coord-run`` read them.
+
+    Only call while holding ``_session_start_lock`` and with *session* absent. Session names never
+    contain ``.``, so the prefix cannot match another workstream's snapshots.
+    """
+    prefix = f"{_ENV_SNAPSHOT_PREFIX}{session}."
+    for path in Path(state_root).iterdir():
+        if not (path.name.startswith(prefix) and path.name.endswith(_ENV_SNAPSHOT_SUFFIX)):
+            continue
+        try:
+            if stat.S_ISREG(path.lstat().st_mode):
+                path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise AgReinError(f"env-file: cannot remove stale environment snapshot {path}: {exc}") from exc
+
+
+@contextlib.contextmanager
+def _session_start_lock(state_root: Path) -> Iterator[None]:
+    """Serialize session starts, so a sweep cannot delete another caller's unstarted snapshot."""
+    try:
+        fd = os.open(state_root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        raise AgReinError(f"coord: cannot open state root {state_root}: {exc}") from exc
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def load_env_snapshot(path: Path, pane_env: Mapping[str, str]) -> dict[str, str]:
+    """Read and remove a ``write_env_snapshot`` file, returning the pane's environment.
+
+    The result is the caller's environment plus the variables tmux set for this pane. Nothing
+    else is taken from *pane_env*, which includes the environment of the tmux server's first caller.
+    """
+    if not (path.name.startswith(_ENV_SNAPSHOT_PREFIX) and path.name.endswith(_ENV_SNAPSHOT_SUFFIX)):
+        raise AgReinError(f"_coord-run: {path} is not an agrein environment snapshot")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise AgReinError(f"_coord-run: cannot read environment snapshot {path}: {exc}") from exc
+    finally:
+        with contextlib.suppress(OSError):
+            path.unlink()
+    if not isinstance(snapshot, dict) or not all(isinstance(v, str) for v in snapshot.values()):
+        raise AgReinError(f"_coord-run: invalid environment snapshot {path}")
+    return {**snapshot, **{k: pane_env[k] for k in _PANE_OWNED_ENV if k in pane_env}}
+
+
+def build_coord_run_argv(
+    *,
+    config: Config,
+    workstream: str,
+    target: TmuxTarget,
+    cwd: Path,
+    env_file: Path,
+    no_loop: bool = False,
+) -> list[str]:
+    """Build the internal ``agrein _coord-run`` argv the tmux pane executes."""
+    # -P keeps the pane's working directory (the repository) off sys.path, so a file such as
+    # json.py in the repository is not imported and executed in place of a real module.
+    argv = [sys.executable, "-P", "-m", "agrein", "_coord-run"]
+    if config.config_path is not None:
+        argv.extend(["--config", str(config.config_path)])
+    argv.extend(
+        [
+            "--state-dir",
+            str(config.roots.state_root),
+            "--workstream",
+            workstream,
+            "--tmux-socket",
+            target.socket,
+            "--tmux-session",
+            target.session,
+            "--cwd",
+            str(cwd),
+            "--env-file",
+            str(env_file),
+        ]
+    )
+    if no_loop:
+        argv.append("--no-loop")
+    return argv
+
+
+def tmux_start_session(
+    target: TmuxTarget,
+    *,
+    config: Config,
+    workstream: str,
+    cwd: Path,
+    env: Mapping[str, str],
+    no_loop: bool = False,
+) -> None:
+    """Create the detached isolated tmux session running the coordinator loop."""
+    write_tmux_conf(config.roots.state_root)
+    env_file = write_env_snapshot(config.roots.state_root, target.session, env)
+    command = build_coord_run_argv(
+        config=config, workstream=workstream, target=target, cwd=cwd, env_file=env_file, no_loop=no_loop
+    )
+    # tmux format-expands `-c`, including `#(...)` shell jobs, so `#` must be escaped. The escaping
+    # does not round-trip `#[`, so `_coord-run` also enters the exact directory itself (`--cwd`).
+    start_directory = str(cwd).replace("#", "##")
+    try:
+        _run_tmux(
+            target,
+            ["new-session", "-d", "-s", target.session, "-c", start_directory, "--", *command],
+            env=env,
+        )
+    except BaseException:
+        env_file.unlink(missing_ok=True)
+        raise
+
+
+def ensure_tmux_session(
+    target: TmuxTarget,
+    *,
+    baton: Mapping[str, object],
+    config: Config,
+    workstream: str,
+    cwd: Path,
+    env: Mapping[str, str],
+    no_loop: bool = False,
+) -> bool:
+    """Start the coordinator tmux session unless it is already running; return whether started."""
+    with _session_start_lock(config.roots.state_root):
+        state = tmux_session_state(target, env=env)
+        if state == "alive":
+            return False
+        if state == "dead":
+            tmux_kill_session(target, env=env)
+        _sweep_env_snapshots(config.roots.state_root, target.session)
+        _resolve_executable(str(baton["host"]), env, action="coord")
+        tmux_start_session(
+            target, config=config, workstream=workstream, cwd=cwd, env=env, no_loop=no_loop
+        )
+    return True
+
+
+def tmux_attach(target: TmuxTarget, *, env: Mapping[str, str]) -> int:
+    """Attach the current terminal to the isolated session (``TMUX`` unset for nesting)."""
+    try:
+        proc = subprocess.run(
+            [*target.base_argv(), "attach-session", "-t", f"={target.session}"],
+            env=tmux_env(env),
+            check=False,
+        )
+    except OSError as exc:
+        raise AgReinError(f"tmux attach-session failed to execute: {exc}") from exc
+    return proc.returncode
+
+
+def repo_label(config: Config) -> str:
+    """Return the short repository label shown in the coordinator status bar."""
+    return config.roots.capture_root.name or str(config.roots.capture_root)
 
 
 def precreate_codex_queue(
@@ -506,6 +745,7 @@ def precreate_agy_conversation(
     return normalize_host_session_id(conv_id, field="conversation.id")
 
 
+
 def _attach_hint(workstream: str) -> str:
     if workstream == DEFAULT_WORKSTREAM:
         return "agrein attach"
@@ -523,14 +763,10 @@ def _transition_instructions(
     target = str(baton["host"])
     gen = baton["generation"]
     if managed:
-        if from_host == "claude":
-            exit_hint = "Exit this Claude TUI cleanly (/exit, Ctrl+D, or Ctrl+Z on claude attach; never call claude stop on your own session)"
-        else:
-            exit_hint = f"Exit this {from_host} TUI cleanly (/exit or Ctrl+D)"
         return (
             f"Baton transferred to {target} (workstream={workstream}, generation={gen}). "
-            f"{exit_hint} so `agrein coord` switches directly to {target} "
-            f"(or re-attach later with `{hint}`)."
+            f"Exit this {from_host} TUI cleanly (/exit or Ctrl+D) so `agrein coord` launches "
+            f"{target} in the same tmux pane (or re-attach later with `{hint}`)."
         )
     return (
         f"Baton transferred to {target} (workstream={workstream}, generation={gen}). "
@@ -538,7 +774,7 @@ def _transition_instructions(
     )
 
 
-def run_attach_loop(
+def run_coord_loop(
     *,
     store: TopologyStore,
     config: Config,
@@ -548,12 +784,14 @@ def run_attach_loop(
     loop: bool = True,
     now: str | None = None,
     status_stream: TextIO | None = None,
+    tmux_target: TmuxTarget | None = None,
     max_switches: int = 100,
 ) -> dict[str, object]:
-    """Attach the current terminal to the active baton holder, switching on handoffs."""
+    """Run the baton holder's TUI in this terminal (the tmux pane), switching on handoffs."""
     norm_ws = normalize_workstream(workstream)
     attachments: list[dict[str, object]] = []
-    exited_reason = "detached"
+    exited_reason = "exited"
+    repo = repo_label(config)
 
     for _ in range(max_switches + 1):
         baton = store.get_baton(norm_ws)
@@ -568,7 +806,6 @@ def run_attach_loop(
 
         attached_gen = int(baton["generation"])
         host = str(baton["host"])
-        launch_mode = str(baton["launch_mode"])
         prompt_to_send = str(baton["pending_prompt"]) if baton["pending_prompt"] is not None else None
         child_env = build_child_env(baton, state_root=config.roots.state_root, base_env=env)
 
@@ -578,92 +815,23 @@ def run_attach_loop(
         exe = _resolve_executable(host, child_env, action="attach")
 
         try:
-            if host == "claude" and launch_mode == "claude-bg":
-                if baton["attach_id"] is None:
-                    attach_id, resolved_sid = launch_claude_bg(
-                        prompt=prompt_to_send,
-                        resume_session_id=(
-                            str(baton["session_id"]) if baton["session_id"] is not None else None
-                        ),
-                        cwd=cwd,
-                        env=child_env,
-                    )
-                    baton = store.activate_baton(
-                        workstream=norm_ws,
-                        expected_generation=attached_gen,
-                        session_id=resolved_sid,
-                        attach_id=attach_id,
-                        clear_pending_prompt=True,
-                        now=now,
-                    )
-                    child_env = build_child_env(
-                        baton, state_root=config.roots.state_root, base_env=env
-                    )
-                elif baton["status"] == "pending_launch" or baton["pending_prompt"] is not None:
-                    baton = store.activate_baton(
-                        workstream=norm_ws,
-                        expected_generation=attached_gen,
-                        clear_pending_prompt=True,
-                        now=now,
-                    )
-                attach_argv = ["claude", "attach", str(baton["attach_id"])]
-
-            elif host == "claude":
-                if baton["session_id"] is None:
-                    new_sid = str(uuid.uuid4())
-                    baton = store.activate_baton(
-                        workstream=norm_ws,
-                        expected_generation=attached_gen,
-                        session_id=new_sid,
-                        clear_pending_prompt=True,
-                        now=now,
-                    )
-                    child_env = build_child_env(
-                        baton, state_root=config.roots.state_root, base_env=env
-                    )
-                    attach_argv = _append_positional_prompt(
-                        ["claude", "--session-id", new_sid], prompt_to_send
-                    )
-                else:
-                    if baton["status"] == "pending_launch" or baton["pending_prompt"] is not None:
-                        baton = store.activate_baton(
-                            workstream=norm_ws,
-                            expected_generation=attached_gen,
-                            clear_pending_prompt=True,
-                            now=now,
-                        )
-                    attach_argv = _append_positional_prompt(
-                        ["claude", "--resume", str(baton["session_id"])], prompt_to_send
-                    )
-
-            elif host == "codex":
-                if baton["status"] == "pending_launch" or baton["pending_prompt"] is not None:
-                    baton = store.activate_baton(
-                        workstream=norm_ws,
-                        expected_generation=attached_gen,
-                        clear_pending_prompt=True,
-                        now=now,
-                    )
-                base_argv = (
-                    ["codex", "resume", str(baton["session_id"])]
-                    if baton["session_id"] is not None
-                    else ["codex"]
+            new_sid: str | None = None
+            if host == "claude" and baton["session_id"] is None:
+                new_sid = str(uuid.uuid4())
+            if (
+                new_sid is not None
+                or baton["status"] == "pending_launch"
+                or baton["pending_prompt"] is not None
+            ):
+                baton = store.activate_baton(
+                    workstream=norm_ws,
+                    expected_generation=attached_gen,
+                    session_id=new_sid,
+                    clear_pending_prompt=True,
+                    now=now,
                 )
-                attach_argv = _append_positional_prompt(base_argv, prompt_to_send)
-
-            else:
-                if baton["status"] == "pending_launch" or baton["pending_prompt"] is not None:
-                    baton = store.activate_baton(
-                        workstream=norm_ws,
-                        expected_generation=attached_gen,
-                        clear_pending_prompt=True,
-                        now=now,
-                    )
-                attach_argv = _build_agy_argv(
-                    session_id=(
-                        str(baton["session_id"]) if baton["session_id"] is not None else None
-                    ),
-                    prompt=prompt_to_send,
+                child_env = build_child_env(
+                    baton, state_root=config.roots.state_root, base_env=env
                 )
         except AgReinError as exc:
             if loop and "generation conflict" in str(exc):
@@ -676,6 +844,24 @@ def run_attach_loop(
                     continue
             raise
 
+        launch_baton = {**baton, "pending_prompt": prompt_to_send}
+        if new_sid is not None:
+            launch_baton["session_id"] = None
+        attach_argv = build_host_argv(launch_baton, claude_session_id=new_sid)
+
+        if tmux_target is not None:
+            # Best-effort: a tmux timeout must not strand the baton without a running host.
+            try:
+                tmux_set_status(tmux_target, repo=repo, baton=baton, env=env)
+            except AgReinError as exc:
+                if status_stream is not None:
+                    status_stream.write(f"[agrein coord] status bar not updated: {exc}\n")
+        if status_stream is not None:
+            status_stream.write(
+                f"[agrein coord] {repo} · ws:{norm_ws} · gen:{attached_gen} · {host}\n"
+            )
+            status_stream.flush()
+
         run_argv = [exe, *attach_argv[1:]]
         try:
             proc = subprocess.run(run_argv, cwd=cwd, env=child_env, check=False)
@@ -687,8 +873,7 @@ def run_attach_loop(
                 "generation": attached_gen,
                 "host": host,
                 "session_id": baton["session_id"],
-                "attach_id": baton["attach_id"],
-                "launch_mode": launch_mode,
+                "launch_mode": baton["launch_mode"],
                 "argv": attach_argv,
                 "returncode": proc.returncode,
             }
@@ -704,13 +889,14 @@ def run_attach_loop(
                 break
             if status_stream is not None:
                 status_stream.write(
-                    f"agrein: switching workstream {norm_ws!r} "
+                    f"[agrein coord] switching workstream {norm_ws!r} "
                     f"(gen {attached_gen} -> {latest['generation']}): "
                     f"{host} -> {latest['host']}\n"
                 )
+                status_stream.flush()
             continue
 
-        exited_reason = "detached"
+        exited_reason = "exited"
         break
     else:
         raise AgReinError(
@@ -733,6 +919,22 @@ def run_attach_loop(
     }
 
 
+def _final_attach_result(
+    store: TopologyStore, workstream: str, target: TmuxTarget, *, env: Mapping[str, str]
+) -> dict[str, object]:
+    final_baton = store.get_baton(workstream)
+    alive = tmux_session_state(target, env=env) != "absent"
+    return {
+        "baton": final_baton,
+        "session_running": alive,
+        "attach_hint": (
+            _attach_hint(workstream)
+            if final_baton is not None and final_baton["status"] != "released"
+            else None
+        ),
+    }
+
+
 def coord_start(
     *,
     store: TopologyStore,
@@ -740,22 +942,18 @@ def coord_start(
     workstream: str = DEFAULT_WORKSTREAM,
     host: str | None = None,
     prompt: str | None = None,
-    claude_launch_mode: str | None = None,
     no_attach: bool = False,
     force_new: bool = False,
     cwd: Path,
     env: Mapping[str, str],
     now: str | None = None,
-    status_stream: TextIO | None = None,
 ) -> dict[str, object]:
-    """Start or re-attach a single-baton coordinator session for *workstream*."""
+    """Start or re-attach a single-baton coordinator inside its isolated tmux session."""
     norm_ws = normalize_workstream(workstream)
     norm_host = normalize_host(host, field="--host") if host is not None else None
     norm_prompt = normalize_prompt(prompt, field="--prompt") if prompt is not None else None
-    eff_claude_mode = (
-        normalize_claude_launch_mode(claude_launch_mode)
-        if claude_launch_mode is not None
-        else config.coord.claude_launch_mode
+    target = resolve_tmux_target(
+        state_root=config.roots.state_root, workstream=norm_ws, env=env, action="coord"
     )
 
     existing = store.get_baton(norm_ws)
@@ -775,14 +973,6 @@ def coord_start(
                 f"{existing['host']} (generation {existing['generation']}); "
                 "omit --prompt to re-attach or pass --force-new to start a new baton"
             )
-        if claude_launch_mode is not None and existing["host"] == "claude":
-            requested_mode = "claude-bg" if eff_claude_mode == "bg" else "interactive"
-            if requested_mode != existing["launch_mode"]:
-                raise AgReinError(
-                    f"coord: workstream {norm_ws!r} already has an active/pending claude baton "
-                    f"using launch_mode={existing['launch_mode']!r}; omit --claude-bg / "
-                    "--claude-interactive to re-attach or pass --force-new to override"
-                )
         baton = existing
         action = "reattach"
     else:
@@ -795,51 +985,94 @@ def coord_start(
             )
             selected_host, quota_selection = select_initial_host(snapshot, coord=config.coord)
 
-        launch_mode = (
-            ("claude-bg" if eff_claude_mode == "bg" else "interactive")
-            if selected_host == "claude"
-            else "interactive"
-        )
+        # Fail closed before mutating the baton when the host TUI cannot launch.
+        _resolve_executable(selected_host, env, action="coord")
         baton, audit = store.start_baton(
             workstream=norm_ws,
             host=selected_host,
-            launch_mode=launch_mode,
+            launch_mode="tmux",
             status="pending_launch",
             pending_prompt=norm_prompt,
             force_new=force_new,
             now=now,
+            # A session left over from a replaced or released baton must not adopt the new one.
+            # Its loop follows any newer generation it can see (and would consume the pending
+            # prompt), so it is killed before the new generation is committed.
+            before_commit=lambda: tmux_kill_session(target, env=env),
         )
         action = "override" if audit["trigger"] == "attach-override" else "created"
 
-    if no_attach:
-        plan = build_attach_plan(baton, state_root=config.roots.state_root)
-        return {
-            "format": "agrein-coord-v1",
-            "action": action,
-            "attached": False,
-            "workstream": norm_ws,
-            "baton": baton,
-            "attach_plan": plan,
-            "attach_hint": _attach_hint(norm_ws),
-            "quota_selection": quota_selection,
-        }
-
-    loop_result = run_attach_loop(
-        store=store,
-        config=config,
-        workstream=norm_ws,
-        cwd=cwd,
-        env=env,
-        loop=True,
-        now=now,
-        status_stream=status_stream,
+    started = ensure_tmux_session(
+        target, baton=baton, config=config, workstream=norm_ws, cwd=cwd, env=env
     )
-    return {
+    result: dict[str, object] = {
         "format": "agrein-coord-v1",
         "action": action,
-        "attached": True,
+        "attached": False,
+        "workstream": norm_ws,
+        "baton": baton,
+        "attach_plan": build_attach_plan(baton, state_root=config.roots.state_root),
+        "tmux": target.to_dict(started=started),
+        "attach_hint": _attach_hint(norm_ws),
         "quota_selection": quota_selection,
-        **loop_result,
+    }
+    if no_attach:
+        return result
+
+    returncode = tmux_attach(target, env=env)
+    if returncode != 0:
+        raise AgReinError(f"coord: tmux attach-session exited with status {returncode}")
+    return {**result, "attached": True, **_final_attach_result(store, norm_ws, target, env=env)}
+
+
+def coord_attach(
+    *,
+    store: TopologyStore,
+    config: Config,
+    workstream: str = DEFAULT_WORKSTREAM,
+    no_loop: bool = False,
+    print_only: bool = False,
+    cwd: Path,
+    env: Mapping[str, str],
+) -> dict[str, object]:
+    """Attach to (or recreate from the persisted baton) the workstream's tmux session."""
+    norm_ws = normalize_workstream(workstream)
+    target = resolve_tmux_target(
+        state_root=config.roots.state_root, workstream=norm_ws, env=env, action="attach"
+    )
+    baton = store.get_baton(norm_ws)
+    if baton is None or baton["status"] == "released":
+        raise AgReinError(
+            f"attach: no active or pending coordinator baton for workstream {norm_ws!r}; "
+            "start one with `agrein coord`"
+        )
+    plan = build_attach_plan(baton, state_root=config.roots.state_root)
+    result: dict[str, object] = {
+        "format": "agrein-attach-v1",
+        "workstream": norm_ws,
+        "baton": baton,
+        "argv": target.attach_argv(),
+        "command": shlex.join(target.attach_argv()),
+        "host_argv": plan["argv"],
+        "host_command": plan["command"],
+        "env": plan["env"],
+        "tmux": target.to_dict(),
+        "attached": False,
+    }
+    if print_only:
+        return result
+
+    started = ensure_tmux_session(
+        target, baton=baton, config=config, workstream=norm_ws, cwd=cwd, env=env, no_loop=no_loop
+    )
+    returncode = tmux_attach(target, env=env)
+    if returncode != 0:
+        raise AgReinError(f"attach: tmux attach-session exited with status {returncode}")
+    return {
+        **result,
+        "attached": True,
+        "tmux": target.to_dict(started=started),
+        **_final_attach_result(store, norm_ws, target, env=env),
     }
 
 
@@ -1024,29 +1257,16 @@ def handoff_execute(
     )
 
     to_session_id: str | None = norm_resume
-    to_attach_id: str | None = None
     pending_prompt: str | None = norm_prompt
     pre_created = False
     pre_create_skipped_reason: str | None = None
 
     if target_host == "claude":
-        if config.coord.claude_launch_mode == "bg":
-            launch_mode = "claude-bg"
-            if pre_create:
-                to_attach_id, to_session_id = launch_claude_bg(
-                    prompt=norm_prompt,
-                    resume_session_id=norm_resume,
-                    cwd=cwd,
-                    env=pre_env,
-                )
-                pending_prompt = None
-                pre_created = True
-        else:
-            launch_mode = "interactive"
-            if pre_create:
-                pre_create_skipped_reason = (
-                    "claude_launch_mode is 'interactive'; successor launches on attach"
-                )
+        launch_mode = "tmux"
+        if pre_create:
+            pre_create_skipped_reason = (
+                "claude successors launch directly in the agrein coord tmux pane"
+            )
     elif target_host == "codex":
         if pre_create:
             if norm_resume is not None and norm_prompt is not None:
@@ -1061,16 +1281,16 @@ def handoff_execute(
                 pending_prompt = None
                 pre_created = True
             else:
-                launch_mode = "interactive"
+                launch_mode = "tmux"
                 pre_create_skipped_reason = (
                     "codex pre-create requires both --resume-session-id and a prompt"
                 )
         else:
-            launch_mode = "interactive"
+            launch_mode = "tmux"
     elif target_host == "agy":
         if pre_create:
             if norm_resume is not None:
-                launch_mode = "interactive"
+                launch_mode = "tmux"
                 pre_create_skipped_reason = (
                     "--resume-session-id was specified; preserving existing conversation for "
                     "`agy -r` instead of creating a new conversation"
@@ -1090,13 +1310,13 @@ def handoff_execute(
                     pending_prompt = None
                     pre_created = True
                 else:
-                    launch_mode = "interactive"
+                    launch_mode = "tmux"
                     pre_create_skipped_reason = (
                         "ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are not set; "
                         "successor launches via agy -i on attach"
                     )
         else:
-            launch_mode = "interactive"
+            launch_mode = "tmux"
     else:
         raise AgReinError(f"handoff: unsupported target host {target_host!r}")
 
@@ -1104,7 +1324,6 @@ def handoff_execute(
         workstream=norm_ws,
         to_host=target_host,
         to_session_id=to_session_id,
-        to_attach_id=to_attach_id,
         launch_mode=launch_mode,
         pending_prompt=pending_prompt,
         trigger=trigger,
@@ -1179,21 +1398,36 @@ def handoff_release(
 
 
 __all__ = [
+    "TMUX_CONF_TEXT",
+    "TmuxTarget",
     "build_attach_plan",
     "build_baton_env_vars",
     "build_child_env",
-    "build_claude_bg_argv",
     "build_codex_queue_argv",
+    "build_coord_run_argv",
+    "build_host_argv",
+    "claude_session_title",
+    "coord_attach",
     "coord_start",
     "detect_caller_identity",
     "detect_caller_role",
+    "ensure_tmux_session",
+    "format_status_left",
     "handoff_check",
     "handoff_execute",
     "handoff_release",
-    "launch_claude_bg",
-    "parse_claude_bg_attach_id",
+    "load_env_snapshot",
     "precreate_agy_conversation",
     "precreate_codex_queue",
-    "resolve_claude_session_id",
-    "run_attach_loop",
+    "resolve_tmux_target",
+    "run_coord_loop",
+    "tmux_attach",
+    "tmux_env",
+    "tmux_kill_session",
+    "tmux_session_name",
+    "tmux_session_state",
+    "tmux_set_status",
+    "tmux_socket_name",
+    "write_env_snapshot",
+    "write_tmux_conf",
 ]
