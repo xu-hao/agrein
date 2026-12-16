@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-15)
 
 - Add Layer 2 cross-host runtime lifecycle hooks (`agrein hook {session-start,
   pre-tool,post-tool,pre-invocation,stop,session-end} [--host {agy,claude,codex}]`
