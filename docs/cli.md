@@ -110,8 +110,9 @@ All commands accept `--config PATH`, `--state-dir PATH`, `--now ISO_UTC`, and `-
   active or pending baton when it is not running. `--no-loop` applies when the
   session is recreated: the pane exits after the current TUI instead of switching
   across handoffs. `--print-command` prints
-  `tmux -L <socket> attach-session -t <session>`; `--json` also includes the host
-  command the pane runs. Neither launches anything.
+  `tmux -L <socket> attach-session -t =<session>` (the `=` makes tmux match the
+  session name exactly, never a longer name it is a prefix of); `--json` also
+  includes the host command the pane runs. Neither launches anything.
 - `agrein handoff (--check | --release | --to {agy,claude,codex} | --auto) [--workstream NAME] [--prompt TEXT | --prompt-file PATH] [--reason TEXT] [--expected-generation N] [--resume-session-id ID] [--pre-create] [--force] [--json]` —
   evaluate quota/cooldown/hysteresis (`--check`, read-only), release the active
   baton cleanly (`--release`), or atomically transfer the baton (`--to` manually
@@ -147,11 +148,16 @@ tmux server, never your own:
   `agrein attach` also work from inside another tmux session.
 - **Status bar:** a top bar shows
   `[agrein coord] <repo> · ws:<workstream> · gen:<N> · <host>` and
-  `detach: Ctrl+] d`, updated each time the pane launches a host. `#` in
-  repository or workstream names is escaped so it cannot expand tmux formats.
-- **Environment:** the pane receives the caller's environment (except `TMUX`,
-  `TMUX_PANE`, `TERM*`, and host session IDs), so `claude`, `codex`, and `agy`
-  resolve from the same `PATH`.
+  `detach: Ctrl+] d`, updated each time the pane launches a host. `#` and `%`
+  in repository or workstream names are escaped, so they render literally
+  instead of expanding as tmux formats or dates.
+- **Environment:** the pane receives the environment of the `agrein coord` or
+  `agrein attach` call that starts its session (except `TMUX`, `TMUX_PANE`,
+  `TERM*`, and host session IDs), even when the repository's tmux server is
+  already running, so `claude`, `codex`, and `agy` resolve from the same `PATH`.
+  It is handed over in a private (`0600`) file in the state root, which the pane
+  deletes as it starts; values are never passed as tmux arguments, where other
+  local users could read them.
 
 The pane runs the internal `agrein _coord-run` loop. When a host exits, the loop
 re-reads `coordinator_baton`: if `baton.generation > attached_generation` and

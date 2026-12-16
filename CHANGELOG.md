@@ -8,7 +8,10 @@
   not on `PATH`. The internal `agrein _coord-run` loop launches every host
   directly in one pane, relaunches the successor there after a handoff (attached
   or detached), and exits `0` on `/exit` or `--release` so the terminal returns
-  to the shell instead of Claude Code's background-agent picker (`#77`).
+  to the shell instead of Claude Code's background-agent picker. Each session
+  gets its caller's environment through a private `0600` file, so values such as
+  API keys are never passed as tmux arguments, and runs its loop with
+  `python -P`, so modules in the repository are not imported (`#77`).
 - Show a live top status bar (`[agrein coord] <repo> · ws:<workstream> ·
   gen:<N> · <host>`, `detach: Ctrl+] d`) with the non-colliding `Ctrl+]` prefix;
   name Claude sessions `agrein coord (<workstream> · gen <N>)` via `-n`; and add

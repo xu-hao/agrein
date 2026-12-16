@@ -213,7 +213,7 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
             f"#!{sys.executable}\n"
             "import json, sys\n"
             f"open({str(tmux_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-            "sys.exit(1 if 'display-message' in sys.argv else 0)\n",
+            "sys.exit(1 if 'has-session' in sys.argv else 0)\n",
             encoding="utf-8",
         )
         (fake_bin / "codex").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -377,7 +377,7 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
             if "new-session" in call
         ]
         assert len(new_session) == 1
-        assert new_session[0][new_session[0].index("--") + 2 :][:3] == ["-m", "agrein", "_coord-run"]
+        assert new_session[0][new_session[0].index("--") + 2 :][:4] == ["-P", "-m", "agrein", "_coord-run"]
 
         attach_out = json.loads(
             subprocess.check_output(
@@ -389,7 +389,7 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
         )
         assert attach_out["format"] == "agrein-attach-v1"
         assert attach_out["host_argv"] == ["codex"]
-        assert attach_out["argv"][3:] == ["attach-session", "-t", "agrein-default"]
+        assert attach_out["argv"][3:] == ["attach-session", "-t", "=agrein-default"]
 
         handoff_out = json.loads(
             subprocess.check_output(

@@ -137,7 +137,7 @@ args = sys.argv[1:]
 with open(Path(__file__).with_name("tmux_calls.jsonl"), "a", encoding="utf-8") as fh:
     fh.write(json.dumps({"argv": args, "TMUX": os.environ.get("TMUX")}) + "\\n")
 # No real server: every session reads as absent; every mutation succeeds.
-sys.exit(1 if "display-message" in args else 0)
+sys.exit(1 if "has-session" in args or "display-message" in args else 0)
 """
 
 
@@ -331,11 +331,11 @@ def test_baton_lifecycle_reattach_force_new_release_and_status(
     assert created["tmux"]["started"] is True
     socket = created["tmux"]["socket"]
     assert socket.startswith("agrein-") and len(socket) == len("agrein-") + 12
-    assert created["tmux"]["attach_command"] == f"tmux -L {socket} attach-session -t agrein-default"
+    assert created["tmux"]["attach_command"] == f"tmux -L {socket} attach-session -t =agrein-default"
     new_sessions = [c for c in tmux_calls(fake_tmux_bin) if "new-session" in c]
     assert len(new_sessions) == 1
     run_argv = new_sessions[0][new_sessions[0].index("--") + 1 :]
-    assert run_argv[1:4] == ["-m", "agrein", "_coord-run"]
+    assert run_argv[1:5] == ["-P", "-m", "agrein", "_coord-run"]
     assert run_argv[run_argv.index("--workstream") + 1] == "default"
     assert run_argv[run_argv.index("--tmux-session") + 1] == "agrein-default"
 
@@ -1166,7 +1166,7 @@ with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
     code, cmd_text, err = run_cli(["attach", "--print-command"], cwd=repo, env=env)
     assert code == 0, err
     assert cmd_text.startswith("tmux -L agrein-")
-    assert cmd_text.rstrip().endswith("attach-session -t agrein-default")
+    assert cmd_text.rstrip().endswith("attach-session -t =agrein-default")
 
 
 def test_codex_queue_precreate_and_no_loop_stop(tmp_path: Path) -> None:
@@ -1227,7 +1227,7 @@ subprocess.run(
     assert attach_info["baton"]["pending_prompt"] is None
     assert attach_info["host_argv"] == ["codex", "resume", "thread-xyz-789"]
     assert attach_info["argv"][:2] == ["tmux", "-L"]
-    assert attach_info["argv"][3:] == ["attach-session", "-t", "agrein-default"]
+    assert attach_info["argv"][3:] == ["attach-session", "-t", "=agrein-default"]
 
     # Subsequent pane launch runs `codex resume thread-xyz-789`.
     code, _, err = run_cli(["_coord-run"], cwd=repo, env=env)
@@ -1494,6 +1494,106 @@ def test_relative_quota_cmd_claude_resume_session_and_release(
     code, status_out, err = run_cli(["status", "--json"], cwd=repo)
     assert code == 0, err
     assert json.loads(status_out)["active_sessions"] == []
+
+
+def test_env_snapshot_is_private_and_removed_when_tmux_new_session_fails(
+    tmp_path: Path, fake_tmux_bin: Path
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    seen_file = tmp_path / "new_session.json"
+    write_executable(
+        fake_tmux_bin / "tmux",
+        f"""
+import json, os, stat, sys
+from pathlib import Path
+args = sys.argv[1:]
+if "new-session" not in args:
+    sys.exit(1 if "has-session" in args or "display-message" in args else 0)
+seen = {{"argv": args}}
+if "--env-file" in args:
+    path = args[args.index("--env-file") + 1]
+    seen["path"] = path
+    seen["mode"] = stat.S_IMODE(os.lstat(path).st_mode)
+    seen["env"] = json.loads(Path(path).read_text(encoding="utf-8"))
+Path({str(seen_file)!r}).write_text(json.dumps(seen), encoding="utf-8")
+sys.stderr.write("simulated new-session failure\\n")
+sys.exit(1)
+""",
+    )
+    canary = "sk-review-canary"
+    old_umask = os.umask(0)  # 0600 must come from agrein, not from a restrictive umask
+    try:
+        code, _, err = run_cli(
+            ["coord", "--host", "codex", "--no-attach"], cwd=repo, env={"FAKE_API_KEY": canary}
+        )
+    finally:
+        os.umask(old_umask)
+    assert code == 1
+    assert "simulated new-session failure" in err
+
+    seen = json.loads(seen_file.read_text(encoding="utf-8"))
+    assert not any(canary in arg for arg in seen["argv"]), "secret value was passed in tmux argv"
+    assert "-e" not in seen["argv"]
+    assert seen["mode"] == 0o600
+    assert seen["env"]["FAKE_API_KEY"] == canary
+    snapshot = Path(seen["path"])
+    assert snapshot.parent == (repo / ".git" / "agrein").resolve()
+    assert not snapshot.exists()
+
+
+def test_coord_run_consumes_only_its_own_env_snapshots(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    bin_dir = tmp_path / "bin"
+    log_file = tmp_path / "codex_env.json"
+    write_executable(
+        bin_dir / "codex",
+        f"""
+import json, os
+with open({str(log_file)!r}, "w", encoding="utf-8") as fh:
+    json.dump(os.environ.get("FAKE_API_KEY"), fh)
+""",
+    )
+    path_env = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+    code, _, err = run_cli(["coord", "--host", "codex", "--no-attach"], cwd=repo, env={"PATH": path_env})
+    assert code == 0, err
+    state_root = (repo / ".git" / "agrein").resolve()
+
+    # A file that is not an agrein snapshot is neither read nor deleted.
+    bystander = tmp_path / "settings.json"
+    bystander.write_text("{}", encoding="utf-8")
+    code, _, err = run_cli(["_coord-run", "--env-file", str(bystander)], cwd=repo)
+    assert code == 1
+    assert "not an agrein environment snapshot" in err
+    assert bystander.read_text(encoding="utf-8") == "{}"
+
+    # A symlink with a snapshot name is refused without following it.
+    link = state_root / ".coord-env.agrein-default.link.json"
+    link.symlink_to(bystander)
+    code, _, err = run_cli(["_coord-run", "--env-file", str(link)], cwd=repo)
+    assert code == 1
+    assert "cannot read environment snapshot" in err
+    assert bystander.read_text(encoding="utf-8") == "{}"
+    assert not link.is_symlink()
+
+    # A snapshot that cannot be used is still removed, and no host is launched.
+    for bad in ("not json", "[]", '{"PATH": 1}'):
+        broken = state_root / ".coord-env.agrein-default.broken.json"
+        broken.write_text(bad, encoding="utf-8")
+        code, _, err = run_cli(["_coord-run", "--env-file", str(broken)], cwd=repo)
+        assert code == 1
+        assert "environment snapshot" in err
+        assert not broken.exists()
+        assert not log_file.exists()
+
+    # A valid snapshot is the host's environment, and is gone once it has been read.
+    good = state_root / ".coord-env.agrein-default.good.json"
+    good.write_text(json.dumps({"PATH": path_env, "FAKE_API_KEY": "from-snapshot"}), encoding="utf-8")
+    code, _, err = run_cli(
+        ["_coord-run", "--env-file", str(good)], cwd=repo, env={"FAKE_API_KEY": "from-tmux-server"}
+    )
+    assert code == 0, err
+    assert json.loads(log_file.read_text(encoding="utf-8")) == "from-snapshot"
+    assert not good.exists()
 
 
 # ---------------------------------------------------------------------------

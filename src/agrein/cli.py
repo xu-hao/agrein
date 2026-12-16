@@ -16,6 +16,7 @@ from .coord import (
     handoff_check,
     handoff_execute,
     handoff_release,
+    load_env_snapshot,
     resolve_tmux_target,
     run_coord_loop,
 )
@@ -252,7 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--print-command",
         action="store_true",
         default=False,
-        help="Print the resolved `tmux -L <socket> attach-session -t <session>` command without launching.",
+        help="Print the resolved `tmux -L <socket> attach-session -t =<session>` command without launching.",
     )
 
     # agrein _coord-run (internal: the coordinator loop executed inside the tmux pane)
@@ -261,6 +262,8 @@ def build_parser() -> argparse.ArgumentParser:
     coord_run_parser.add_argument("--no-loop", action="store_true", default=False)
     coord_run_parser.add_argument("--tmux-socket", default=None)
     coord_run_parser.add_argument("--tmux-session", default=None)
+    coord_run_parser.add_argument("--cwd", default=None)
+    coord_run_parser.add_argument("--env-file", default=None)
 
     # agrein handoff
     handoff_parser = subparsers.add_parser(
@@ -650,6 +653,17 @@ def main(
         return int(code) if isinstance(code, int) else 1
 
     try:
+        if args.command == "_coord-run":
+            # Before anything reads the environment or the working directory.
+            if args.env_file is not None:
+                env_map = load_env_snapshot(Path(args.env_file), env_map)
+            if args.cwd is not None:
+                try:
+                    os.chdir(args.cwd)
+                except OSError as exc:
+                    raise AgReinError(f"_coord-run: cannot enter {args.cwd}: {exc}") from exc
+                env_map = {**env_map, "PWD": args.cwd}
+                cwd = Path(args.cwd)
         start_dir = cwd if cwd is not None else _working_directory(env_map)
         if args.command == "pre-plan":
             raw_stdin = in_stream.read()
@@ -856,26 +870,17 @@ def main(
                 )
                 if (tmux_target.socket, tmux_target.session) != (args.tmux_socket, args.tmux_session):
                     raise AgReinError("_coord-run: tmux socket/session do not match the state root")
-            try:
-                result = run_coord_loop(
-                    store=store,
-                    config=config,
-                    workstream=args.workstream,
-                    cwd=start_dir,
-                    env=env_map,
-                    loop=not args.no_loop,
-                    now=args.now,
-                    status_stream=err_stream,
-                    tmux_target=tmux_target,
-                )
-            except AgReinError as exc:
-                if tmux_target is None or not in_stream.isatty():
-                    raise
-                # Keep the managed pane open so the failure is readable before tmux closes it.
-                err_stream.write(f"agrein: {exc}\nPress Enter to close this agrein coord pane.\n")
-                err_stream.flush()
-                in_stream.readline()
-                return 1
+            result = run_coord_loop(
+                store=store,
+                config=config,
+                workstream=args.workstream,
+                cwd=start_dir,
+                env=env_map,
+                loop=not args.no_loop,
+                now=args.now,
+                status_stream=err_stream,
+                tmux_target=tmux_target,
+            )
             if args.as_json:
                 _write_json(out_stream, result)
             return 0
@@ -976,4 +981,9 @@ def main(
     except AgReinError as exc:
         prefix = "agrein pre-plan" if getattr(args, "command", None) == "pre-plan" else "agrein"
         err_stream.write(f"{prefix}: {exc}\n")
+        if args.command == "_coord-run" and args.tmux_socket is not None and in_stream.isatty():
+            # Keep the managed pane open so the failure is readable before tmux closes it.
+            err_stream.write("Press Enter to close this agrein coord pane.\n")
+            err_stream.flush()
+            in_stream.readline()
         return 1

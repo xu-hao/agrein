@@ -1,15 +1,18 @@
 """Opt-in single-baton coordinator: isolated tmux session, in-pane host loop, and handoff."""
 
 from collections.abc import Mapping
+import contextlib
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import TextIO
 import urllib.error
 import urllib.parse
@@ -230,6 +233,7 @@ set -s set-clipboard on
 set -g mouse on
 set -s escape-time 10
 set -g history-limit 50000
+set -ga update-environment PYTHONPATH
 unbind C-b
 set -g prefix C-]
 bind C-] send-prefix
@@ -247,10 +251,11 @@ set -g status-left "#[bg=colour31,fg=colour231,bold] [agrein coord] #[default] "
 set -g status-right "#[fg=colour245]{STATUS_RIGHT}"
 """
 _TMUX_STRIP_ENV: tuple[str, ...] = ("TMUX", "TMUX_PANE")
-_PANE_ENV_EXCLUDE: frozenset[str] = frozenset(
-    {"TMUX", "TMUX_PANE", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", *_SESSION_ENV_KEYS_TO_STRIP}
-)
-_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Variables tmux itself sets for a pane; everything else comes from the caller's snapshot.
+_PANE_OWNED_ENV: tuple[str, ...] = ("TMUX", "TMUX_PANE", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION")
+_PANE_ENV_EXCLUDE: frozenset[str] = frozenset({*_PANE_OWNED_ENV, *_SESSION_ENV_KEYS_TO_STRIP})
+_ENV_SNAPSHOT_PREFIX = ".coord-env."
+_ENV_SNAPSHOT_SUFFIX = ".json"
 _SESSION_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_-]")
 
 
@@ -272,7 +277,7 @@ class TmuxTarget:
 
     def attach_argv(self) -> list[str]:
         """Return the user-facing attach command (bare ``tmux`` for display)."""
-        return ["tmux", "-L", self.socket, "attach-session", "-t", self.session]
+        return ["tmux", "-L", self.socket, "attach-session", "-t", f"={self.session}"]
 
     def to_dict(self, *, started: bool | None = None) -> dict[str, object]:
         info: dict[str, object] = {
@@ -336,6 +341,11 @@ def write_tmux_conf(state_root: Path) -> Path:
     return path
 
 
+def _tmux_arg(value: str) -> str:
+    """Escape a trailing ``;``, which tmux otherwise parses as a command separator."""
+    return f"{value[:-1]}\\;" if value.endswith(";") else value
+
+
 def _run_tmux(
     target: TmuxTarget,
     args: list[str],
@@ -345,7 +355,7 @@ def _run_tmux(
 ) -> subprocess.CompletedProcess[str]:
     try:
         proc = subprocess.run(
-            [*target.base_argv(), *args],
+            [*target.base_argv(), *map(_tmux_arg, args)],
             env=tmux_env(env),
             capture_output=True,
             text=True,
@@ -362,12 +372,18 @@ def _run_tmux(
 
 def tmux_session_state(target: TmuxTarget, *, env: Mapping[str, str]) -> str:
     """Return ``absent``, ``alive``, or ``dead`` (pane kept after a failed exit)."""
+    # `display-message` exits 0 with empty output for a missing target while any other session
+    # runs on the socket, so only `has-session` can tell whether this session exists.
+    exists = _run_tmux(target, ["has-session", "-t", f"={target.session}"], env=env, check=False)
+    if exists.returncode != 0:
+        return "absent"
     proc = _run_tmux(
         target, ["display-message", "-p", "-t", target.pane_target, "#{pane_dead}"], env=env, check=False
     )
-    if proc.returncode != 0:
-        return "absent"
-    return "dead" if proc.stdout.strip() == "1" else "alive"
+    pane_dead = proc.stdout.strip()
+    if proc.returncode != 0 or not pane_dead:
+        return "absent"  # the session ended between the two calls
+    return "dead" if pane_dead == "1" else "alive"
 
 
 def tmux_kill_session(target: TmuxTarget, *, env: Mapping[str, str]) -> bool:
@@ -376,13 +392,13 @@ def tmux_kill_session(target: TmuxTarget, *, env: Mapping[str, str]) -> bool:
 
 
 def _status_text(text: str) -> str:
-    """Escape tmux format characters and drop control characters in status text."""
+    """Escape tmux format and strftime characters and drop control characters in status text."""
     printable = "".join(ch if ch.isprintable() else "?" for ch in text)
-    return printable.replace("#", "##")
+    return printable.replace("#", "##").replace("%", "%%")
 
 
 def format_status_left(*, repo: str, workstream: str, generation: object, host: str) -> str:
-    """Render the managed coordinator ``status-left`` (``#`` escaped to ``##``)."""
+    """Render the managed coordinator ``status-left`` (``#`` and ``%`` escaped by doubling)."""
     body = _status_text(f"{repo} · ws:{workstream} · gen:{generation} · {host}")
     return f"#[bg=colour31,fg=colour231,bold] [agrein coord] #[default] {body} "
 
@@ -414,15 +430,64 @@ def tmux_set_status(
     )
 
 
+def write_env_snapshot(state_root: Path, session: str, env: Mapping[str, str]) -> Path:
+    """Write the caller's environment to a new private file for ``_coord-run`` to consume.
+
+    Values must not go through tmux argv: the server keeps its first client's argv for its
+    lifetime (readable by other users in ``/proc``), and tmux caps the length of a command.
+    """
+    snapshot = {k: v for k, v in env.items() if k not in _PANE_ENV_EXCLUDE}
+    path: Path | None = None
+    try:
+        # mkstemp creates the file 0600 with O_EXCL, so it never follows or reuses a symlink.
+        fd, name = tempfile.mkstemp(
+            prefix=f"{_ENV_SNAPSHOT_PREFIX}{session}.", suffix=_ENV_SNAPSHOT_SUFFIX, dir=state_root
+        )
+        path = Path(name)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(snapshot, handle)
+    except OSError as exc:
+        if path is not None:
+            path.unlink(missing_ok=True)
+        raise AgReinError(f"env-file: cannot write environment snapshot in {state_root}: {exc}") from exc
+    return path
+
+
+def load_env_snapshot(path: Path, pane_env: Mapping[str, str]) -> dict[str, str]:
+    """Read and remove a ``write_env_snapshot`` file, returning the pane's environment.
+
+    The result is the caller's environment plus the variables tmux set for this pane. Nothing
+    else is taken from *pane_env*, which includes the environment of the tmux server's first caller.
+    """
+    if not (path.name.startswith(_ENV_SNAPSHOT_PREFIX) and path.name.endswith(_ENV_SNAPSHOT_SUFFIX)):
+        raise AgReinError(f"_coord-run: {path} is not an agrein environment snapshot")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise AgReinError(f"_coord-run: cannot read environment snapshot {path}: {exc}") from exc
+    finally:
+        with contextlib.suppress(OSError):
+            path.unlink()
+    if not isinstance(snapshot, dict) or not all(isinstance(v, str) for v in snapshot.values()):
+        raise AgReinError(f"_coord-run: invalid environment snapshot {path}")
+    return {**snapshot, **{k: pane_env[k] for k in _PANE_OWNED_ENV if k in pane_env}}
+
+
 def build_coord_run_argv(
     *,
     config: Config,
     workstream: str,
     target: TmuxTarget,
+    cwd: Path,
+    env_file: Path,
     no_loop: bool = False,
 ) -> list[str]:
     """Build the internal ``agrein _coord-run`` argv the tmux pane executes."""
-    argv = [sys.executable, "-m", "agrein", "_coord-run"]
+    # -P keeps the pane's working directory (the repository) off sys.path, so a file such as
+    # json.py in the repository is not imported and executed in place of a real module.
+    argv = [sys.executable, "-P", "-m", "agrein", "_coord-run"]
     if config.config_path is not None:
         argv.extend(["--config", str(config.config_path)])
     argv.extend(
@@ -435,6 +500,10 @@ def build_coord_run_argv(
             target.socket,
             "--tmux-session",
             target.session,
+            "--cwd",
+            str(cwd),
+            "--env-file",
+            str(env_file),
         ]
     )
     if no_loop:
@@ -453,14 +522,22 @@ def tmux_start_session(
 ) -> None:
     """Create the detached isolated tmux session running the coordinator loop."""
     write_tmux_conf(config.roots.state_root)
-    args = ["new-session", "-d", "-s", target.session, "-c", str(cwd)]
-    for key, value in sorted(env.items()):
-        if key in _PANE_ENV_EXCLUDE or not _ENV_NAME_RE.fullmatch(key):
-            continue
-        args.extend(["-e", f"{key}={value}"])
-    args.append("--")
-    args.extend(build_coord_run_argv(config=config, workstream=workstream, target=target, no_loop=no_loop))
-    _run_tmux(target, args, env=env)
+    env_file = write_env_snapshot(config.roots.state_root, target.session, env)
+    command = build_coord_run_argv(
+        config=config, workstream=workstream, target=target, cwd=cwd, env_file=env_file, no_loop=no_loop
+    )
+    # tmux format-expands `-c`, including `#(...)` shell jobs, so `#` must be escaped. The escaping
+    # does not round-trip `#[`, so `_coord-run` also enters the exact directory itself (`--cwd`).
+    start_directory = str(cwd).replace("#", "##")
+    try:
+        _run_tmux(
+            target,
+            ["new-session", "-d", "-s", target.session, "-c", start_directory, "--", *command],
+            env=env,
+        )
+    except BaseException:
+        env_file.unlink(missing_ok=True)
+        raise
 
 
 def ensure_tmux_session(
@@ -874,10 +951,12 @@ def coord_start(
             pending_prompt=norm_prompt,
             force_new=force_new,
             now=now,
+            # A session left over from a replaced or released baton must not adopt the new one.
+            # Its loop follows any newer generation it can see (and would consume the pending
+            # prompt), so it is killed before the new generation is committed.
+            before_commit=lambda: tmux_kill_session(target, env=env),
         )
         action = "override" if audit["trigger"] == "attach-override" else "created"
-        # A session left over from a replaced or released baton must not adopt the new one.
-        tmux_kill_session(target, env=env)
 
     started = ensure_tmux_session(
         target, baton=baton, config=config, workstream=norm_ws, cwd=cwd, env=env
@@ -1293,6 +1372,7 @@ __all__ = [
     "handoff_check",
     "handoff_execute",
     "handoff_release",
+    "load_env_snapshot",
     "precreate_agy_conversation",
     "precreate_codex_queue",
     "resolve_tmux_target",
@@ -1304,5 +1384,6 @@ __all__ = [
     "tmux_session_state",
     "tmux_set_status",
     "tmux_socket_name",
+    "write_env_snapshot",
     "write_tmux_conf",
 ]

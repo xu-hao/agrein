@@ -1,6 +1,6 @@
 """Durable SQLite topology state store (``<state_root>/topology.sqlite3``)."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1083,8 +1083,13 @@ class TopologyStore:
         reason: str | None = None,
         force_new: bool = False,
         now: str | None = None,
+        before_commit: Callable[[], object] | None = None,
     ) -> tuple[dict[str, object], dict[str, object]]:
-        """Create or override a single-baton coordinator record and append an audit row."""
+        """Create or override a single-baton coordinator record and append an audit row.
+
+        *before_commit* runs once the write is validated and before it becomes visible to
+        other processes; if it raises, the write is rolled back.
+        """
         norm_ws = normalize_workstream(workstream)
         norm_host = normalize_host(host)
         norm_sid = (
@@ -1223,6 +1228,8 @@ class TopologyStore:
                 (audit_cur.lastrowid,),
             ).fetchone()
             assert baton_row is not None and audit_row is not None
+            if before_commit is not None:
+                before_commit()
             return _baton_dict(baton_row), _handoff_dict(audit_row)
 
     def activate_baton(
