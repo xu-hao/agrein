@@ -24,7 +24,11 @@
   record `launch_mode = "tmux"`, and existing `topology.sqlite3` baton tables are
   migrated in place on the next write. `agrein attach --json` now reports the tmux
   attach command as `argv` / `command` and the host command as `host_argv` /
-  `host_command` (`#77`).
+  `host_command`. `agrein attach --print-command` now prints the
+  `tmux -L ... attach-session -t =...` command instead of the bare host command,
+  and `agrein coord --no-attach` now starts the host TUI, detached in tmux.
+  Targets tmux 3.4+ (tested on 3.4 only); `extended-keys-format csi-u` exists only in tmux 3.5+
+  and is set with `-q`, so 3.4 skips it (`#77`).
 
 ## 0.7.0 (2026-12-15)
 

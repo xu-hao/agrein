@@ -6,6 +6,7 @@ created in ``finally``, so no personal tmux server, ``~/.tmux.conf``, or host co
 
 from collections.abc import Callable, Iterator
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -176,6 +177,21 @@ class TmuxHarness:
     def server_running(self) -> bool:
         return self.tmux("list-sessions").returncode == 0
 
+    @property
+    def socket_path(self) -> Path:
+        return Path(self.env["TMUX_TMPDIR"]) / f"tmux-{os.getuid()}" / self.socket
+
+    def assert_server_cleaned_up(self) -> None:
+        """Assert the server is dead, then remove its socket file and assert nothing is left.
+
+        tmux leaves the socket file behind when its server exits. The liveness check must come
+        first: once the file is unlinked, `list-sessions` fails even against a live server.
+        """
+        wait_for(lambda: not self.server_running(), what=f"tmux server {self.socket} to exit")
+        self.socket_path.unlink(missing_ok=True)
+        assert self.tmux("list-sessions").returncode != 0
+        assert not os.path.lexists(self.socket_path)
+
 
 def status_bar(text: str) -> re.Pattern[bytes]:
     """Match *text* as drawn in the status bar of an attached terminal.
@@ -210,9 +226,17 @@ def make_harness(tmp_path: Path) -> Iterator[Callable[[str], TmuxHarness]]:
     try:
         yield factory
     finally:
+        leaks: list[str] = []
         for h in created:
             h.tmux("kill-server")
+            try:
+                h.assert_server_cleaned_up()
+            except AssertionError as exc:
+                leaks.append(str(exc))
+        leaks.extend(f"untracked tmux socket: {path}" for path in sock_dir.glob("tmux-*/*"))
         shutil.rmtree(sock_dir, ignore_errors=True)
+        assert leaks == []
+        assert not sock_dir.exists()
 
 
 @pytest.fixture
@@ -323,7 +347,9 @@ def test_session_names_and_status_text_cannot_break_tmux_targets_or_formats() ->
     assert dotted.startswith("agrein-a_b_c-") and "." not in dotted and ":" not in dotted
     assert dotted == tmux_session_name("a.b:c")
     assert dotted != tmux_session_name("a_b_c") == "agrein-a_b_c"
-    assert tmux_socket_name(Path("/x/state")) == tmux_socket_name(Path("/x/state"))
+    for state_root in (Path("/x/state"), Path("relative/../state")):
+        digest = hashlib.sha256(str(state_root.resolve()).encode()).hexdigest()[:12]
+        assert tmux_socket_name(state_root) == f"agrein-{digest}"
     assert tmux_socket_name(Path("/x/state")) != tmux_socket_name(Path("/y/state"))
     rendered = format_status_left(repo="r#(touch pwned)", workstream="w#{pane_id}", generation=3, host="agy")
     assert "r##(touch pwned) · ws:w##{pane_id} · gen:3 · agy" in rendered
@@ -378,7 +404,9 @@ def test_canned_tmux_status_detach_reattach_handoff_switch_and_clean_exit(
     assert h.tmux("show-options", "-sv", "extended-keys").stdout.strip() == "on"
     assert h.tmux("show-options", "-gv", "history-limit").stdout.strip() == "50000"
     assert "detach: Ctrl+] d" in h.tmux("show-options", "-gv", "status-right").stdout
-    assert h.tmux("show-options", "-gv", "window-status-current-format").stdout.strip() == ""
+    for option in ("window-status-format", "window-status-current-format"):
+        shown = h.tmux("show-options", "-gv", option)
+        assert (shown.returncode, shown.stdout.strip()) == (0, ""), option
     assert "C-] send-prefix" in h.tmux("list-keys", "-T", "prefix", "C-]").stdout
     assert "detach-client" in h.tmux("list-keys", "-T", "prefix", "d").stdout
 
@@ -428,7 +456,7 @@ def test_canned_tmux_status_detach_reattach_handoff_switch_and_clean_exit(
     finally:
         client.kill()
     assert b"tmux session stopped" in client.output
-    wait_for(lambda: not h.server_running(), what="no leaked tmux server")
+    h.assert_server_cleaned_up()
 
 
 @requires_tmux
@@ -454,7 +482,7 @@ def test_force_new_kills_prior_session_and_release_closes_cleanly(harness: TmuxH
     code, _, err = h.cli("handoff", "--release")
     assert code == 0, err
     h.release("claude")
-    wait_for(lambda: not h.server_running(), what="server exit after release")
+    h.assert_server_cleaned_up()
 
 
 # ---------------------------------------------------------------------------
@@ -711,6 +739,107 @@ def test_attached_terminal_follows_a_handoff_to_the_successor_without_detaching(
         assert client.wait() == 0
     finally:
         client.kill()
+
+
+@requires_tmux
+def test_attach_from_a_pane_of_the_same_server_strips_tmux_from_the_attach_client(
+    harness: TmuxHarness, tmp_path: Path
+) -> None:
+    """tmux refuses `attach-session` when TMUX is set and the client's tty is one of its panes."""
+    assert TMUX is not None
+    h = harness
+    code, _, err = h.cli("coord", "--host", "codex", "--no-attach")
+    assert code == 0, err
+    h.wait_for_launch("codex")
+
+    # A `tmux` that records what the attach-session child receives, then runs the real one.
+    shim_dir = tmp_path / "shim"
+    child_env = tmp_path / "attach-child-env.json"
+    write_executable(
+        shim_dir / "tmux",
+        f"""
+import json, os, sys
+if "attach-session" in sys.argv:
+    with open({str(child_env)!r}, "a", encoding="utf-8") as fh:
+        seen = {{k: k in os.environ for k in ("TMUX", "TMUX_PANE")}}
+        fh.write(json.dumps(seen) + "\\n")
+os.execv({TMUX!r}, ["tmux", *sys.argv[1:]])
+""",
+    )
+    result = tmp_path / "attach-result.json"
+    runner = tmp_path / "run-attach"
+    write_executable(
+        runner,
+        f"""
+import json, os, subprocess, sys
+env = {h.env!r}
+env["PATH"] = {str(shim_dir)!r} + os.pathsep + env["PATH"]
+env["TMUX"], env["TMUX_PANE"] = os.environ["TMUX"], os.environ["TMUX_PANE"]
+proc = subprocess.run(
+    [sys.executable, "-m", "agrein", "attach"],
+    cwd={str(h.repo)!r}, env=env, stderr=subprocess.PIPE, text=True,
+)
+tmp = {str(result) + ".tmp"!r}
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump({{"code": proc.returncode, "stderr": proc.stderr,
+               "tmux": env["TMUX"], "pane": env["TMUX_PANE"]}}, fh)
+os.replace(tmp, {str(result)!r})
+""",
+    )
+    created = h.tmux(
+        "new-session", "-d", "-s", "outer", "-P", "-F", "#{pane_id}", "--",
+        sys.executable, str(runner),
+    )
+    assert created.returncode == 0, created.stderr
+    pane_id = created.stdout.strip()
+
+    def attached() -> bool:
+        clients = h.tmux("list-clients", "-F", "#{session_name}").stdout.split()
+        return clients == ["agrein-default"]
+
+    wait_for(lambda: attached() or result.exists(), what="nested attach or its failure")
+    assert not result.exists(), result.read_text(encoding="utf-8")
+    assert h.tmux("detach-client", "-s", "=agrein-default").returncode == 0
+    wait_for(result.exists, what="agrein attach to return after detach")
+
+    outcome = json.loads(result.read_text(encoding="utf-8"))
+    assert outcome["code"] == 0, outcome["stderr"]
+    # `agrein attach` itself ran with the live server's socket and a real pane of it.
+    assert outcome["tmux"].split(",")[0] == str(h.socket_path)
+    assert outcome["pane"] == pane_id
+    seen = [json.loads(line) for line in child_env.read_text(encoding="utf-8").splitlines()]
+    assert seen == [{"TMUX": False, "TMUX_PANE": False}]
+
+
+@requires_tmux
+def test_stale_env_snapshots_of_an_absent_session_are_swept_on_the_next_start(
+    harness: TmuxHarness, tmp_path: Path
+) -> None:
+    h = harness
+    code, _, err = h.cli("coord", "--workstream", "a", "--host", "codex", "--no-attach")
+    assert code == 0, err
+    h.wait_for_launch("codex")
+
+    # Left behind by a pane that was killed before `_coord-run` read its snapshot.
+    stale = h.state_root / ".coord-env.agrein-b.killed01.json"
+    stale.write_text('{"FAKE_API_KEY": "sk-stale"}', encoding="utf-8")
+    other = h.state_root / ".coord-env.agrein-b-2.pending1.json"
+    other.write_text("{}", encoding="utf-8")
+    victim = tmp_path / "victim.json"
+    victim.write_text("{}", encoding="utf-8")
+    link = h.state_root / ".coord-env.agrein-b.planted1.json"
+    link.symlink_to(victim)
+
+    code, _, err = h.cli("coord", "--workstream", "a", "--no-attach")
+    assert code == 0, err
+    assert stale.exists(), "re-attaching another workstream must not sweep this one"
+
+    code, _, err = h.cli("coord", "--workstream", "b", "--host", "agy", "--no-attach")
+    assert code == 0, err
+    h.wait_for_launch("agy")
+    assert not stale.exists()
+    assert other.exists(), "a snapshot belonging to another session was swept"
+    assert link.is_symlink() and victim.read_text(encoding="utf-8") == "{}"
 
 
 # ---------------------------------------------------------------------------

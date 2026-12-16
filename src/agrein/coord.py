@@ -1,8 +1,9 @@
 """Opt-in single-baton coordinator: isolated tmux session, in-pane host loop, and handoff."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 import contextlib
 from dataclasses import dataclass
+import fcntl
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -453,6 +455,39 @@ def write_env_snapshot(state_root: Path, session: str, env: Mapping[str, str]) -
     return path
 
 
+def _sweep_env_snapshots(state_root: Path, session: str) -> None:
+    """Remove snapshots left by *session* panes that were killed before ``_coord-run`` read them.
+
+    Only call while holding ``_session_start_lock`` and with *session* absent. Session names never
+    contain ``.``, so the prefix cannot match another workstream's snapshots.
+    """
+    prefix = f"{_ENV_SNAPSHOT_PREFIX}{session}."
+    for path in Path(state_root).iterdir():
+        if not (path.name.startswith(prefix) and path.name.endswith(_ENV_SNAPSHOT_SUFFIX)):
+            continue
+        try:
+            if stat.S_ISREG(path.lstat().st_mode):
+                path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise AgReinError(f"env-file: cannot remove stale environment snapshot {path}: {exc}") from exc
+
+
+@contextlib.contextmanager
+def _session_start_lock(state_root: Path) -> Iterator[None]:
+    """Serialize session starts, so a sweep cannot delete another caller's unstarted snapshot."""
+    try:
+        fd = os.open(state_root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        raise AgReinError(f"coord: cannot open state root {state_root}: {exc}") from exc
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def load_env_snapshot(path: Path, pane_env: Mapping[str, str]) -> dict[str, str]:
     """Read and remove a ``write_env_snapshot`` file, returning the pane's environment.
 
@@ -551,13 +586,17 @@ def ensure_tmux_session(
     no_loop: bool = False,
 ) -> bool:
     """Start the coordinator tmux session unless it is already running; return whether started."""
-    state = tmux_session_state(target, env=env)
-    if state == "alive":
-        return False
-    if state == "dead":
-        tmux_kill_session(target, env=env)
-    _resolve_executable(str(baton["host"]), env, action="coord")
-    tmux_start_session(target, config=config, workstream=workstream, cwd=cwd, env=env, no_loop=no_loop)
+    with _session_start_lock(config.roots.state_root):
+        state = tmux_session_state(target, env=env)
+        if state == "alive":
+            return False
+        if state == "dead":
+            tmux_kill_session(target, env=env)
+        _sweep_env_snapshots(config.roots.state_root, target.session)
+        _resolve_executable(str(baton["host"]), env, action="coord")
+        tmux_start_session(
+            target, config=config, workstream=workstream, cwd=cwd, env=env, no_loop=no_loop
+        )
     return True
 
 
@@ -811,7 +850,12 @@ def run_coord_loop(
         attach_argv = build_host_argv(launch_baton, claude_session_id=new_sid)
 
         if tmux_target is not None:
-            tmux_set_status(tmux_target, repo=repo, baton=baton, env=env)
+            # Best-effort: a tmux timeout must not strand the baton without a running host.
+            try:
+                tmux_set_status(tmux_target, repo=repo, baton=baton, env=env)
+            except AgReinError as exc:
+                if status_stream is not None:
+                    status_stream.write(f"[agrein coord] status bar not updated: {exc}\n")
         if status_stream is not None:
             status_stream.write(
                 f"[agrein coord] {repo} · ws:{norm_ws} · gen:{attached_gen} · {host}\n"

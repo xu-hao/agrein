@@ -14,6 +14,7 @@ import uuid
 
 import pytest
 
+from agrein import coord
 from agrein.cli import main as cli_main
 from agrein.config import load_config
 from agrein.quota import evaluate_handoff, parse_usage_snapshot
@@ -1599,6 +1600,39 @@ with open({str(log_file)!r}, "w", encoding="utf-8") as fh:
 # ---------------------------------------------------------------------------
 # 5. Review-driven regression tests (caller safety, attach atomicity, edge cases)
 # ---------------------------------------------------------------------------
+
+
+def test_status_bar_failure_does_not_abort_the_handoff_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    config = load_config(start_dir=repo, env={})
+    store = TopologyStore(config.roots)
+    store.start_baton(workstream="default", host="codex")
+    launched: list[str] = []
+
+    def fake_host(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        launched.append(Path(argv[0]).name)
+        if launched == ["codex"]:
+            store.start_baton(workstream="default", host="agy", force_new=True)
+        return subprocess.CompletedProcess(argv, 0)
+
+    def failing_status(*args: object, **kwargs: object) -> None:
+        raise AgReinError("tmux set-option failed: timed out")
+
+    monkeypatch.setattr(coord, "_resolve_executable", lambda name, env, *, action: name)
+    monkeypatch.setattr(coord, "tmux_set_status", failing_status)
+    monkeypatch.setattr(coord.subprocess, "run", fake_host)
+    target = coord.TmuxTarget(
+        executable="tmux", socket="unused", config_path=tmp_path / "tmux.conf", session="unused"
+    )
+
+    result = coord.run_coord_loop(
+        store=store, config=config, workstream="default", cwd=repo, env={}, tmux_target=target
+    )
+
+    assert launched == ["codex", "agy"]
+    assert result["exited_reason"] == "exited"
 
 
 def test_caller_session_mismatch_without_host_and_delegated_role_rejection(tmp_path: Path) -> None:
