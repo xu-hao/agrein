@@ -327,9 +327,8 @@ errors so broken payloads never block interactive sessions:
   denial JSON: `{"decision": "deny", "reason": "..."}` on Antigravity;
   `hookSpecificOutput.permissionDecision = "deny"` on Claude Code and Codex):
   1. **Non-delegation for `leaf-worker` and `reviewer`:** resolves active subagent
-     callers from top-level `agent_id`/`agentId` (pre-binding foreground synchronous
-     subagents against the parent session's admitted dispatch when needed, and never
-     defaulting unregistered subagents to `workstream-coordinator`) and denies native
+     callers from top-level `agent_id`/`agentId` (see **Subagent role resolution**
+     below) and, for callers known to be a `leaf-worker` or `reviewer`, denies native
      spawns (`swarm` `action="add"`, `invoke_subagent`, `Agent`, `spawn_agent`) and CLI
      worker/planning commands (`agr plan`, `agr exec`, `codex exec`, `claude -p`,
      `agy -p`), including `"$(...)"` substitutions, `(( ... << ... ))` arithmetic scripts,
@@ -345,11 +344,45 @@ errors so broken payloads never block interactive sessions:
      swarm `name` or a unique unlinked admitted dispatch (already-`bound` route tokens
      cannot authorize a second spawn); unrouted native or raw CLI worker spawns are denied
      with `agr candidates` -> `howhard` -> `agr plan --meta role=...` guidance.
+
+  **Subagent role resolution.** A subagent's role comes from its registered session row,
+  from an explicit `AGREIN_ROLE` that applies to it (`AGREIN_SESSION_ID` unset or equal to
+  its ID), or from binding it to an admitted dispatch. Binding is attempted on each matched
+  hook call until the subagent has a session row, so a subagent that is unresolved at first
+  can bind on a later call, for example once its dispatch is admitted:
+
+  - On Claude Code and Codex, `agrein hook` reads the initial user prompt from the
+    subagent's own transcript: `agent_transcript_path` (or `agentTranscriptPath`), else
+    `<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl` on Claude Code,
+    and the rollout at `transcript_path` on Codex. Only a bounded head is read, developer
+    messages and injected `AGENTS.md` / environment context are skipped. A transcript is
+    untrusted, and binds nothing, if its path has `..` components, if the transcript file or
+    its immediate directory is a symlink or the transcript is not a regular file, if it cannot
+    be read, if it identifies another agent, or if it has content but no prompt within that
+    head. Symlinked parent directories such as a symlinked `~/.claude` or `~/.codex` are
+    host storage and are followed.
+  - A prompt with exactly one `agroute-route: route-<12hex>` token binds the admitted
+    dispatch with that route ID under the parent or one of its active coordinator
+    descendants, including when several dispatches are admitted in parallel. A token
+    matching no such dispatch, or several different tokens, binds nothing. If the matched
+    dispatch cannot be registered (for example, the worker it replaces still actively owns
+    the ticket), no session is created but the dispatch's role still applies to the subagent.
+  - A readable prompt without a token binds only a unique candidate dispatch that has
+    no route ID yet. When no transcript is named, or the named one is missing or empty,
+    a unique candidate dispatch binds.
+
+  A subagent that none of this resolves (ad-hoc, unrouted, stale, or ambiguous) is **not**
+  assigned a guessed role: rule 1 does not apply to it, and only rule 2, when enabled,
+  gates its worker spawns (`agr plan` stays allowed). Include the dispatch's
+  `agroute-route: route-<id>` token in every routed native subagent prompt so that
+  parallel workers bind unambiguously.
 - `post-tool` — ignores errored tool calls, binds `decision_id -> route_id` on `agr plan`
   and `routes.sqlite3`, binds spawned child IDs (`swarm` `action="add"` including
   `members.json` fallback, `invoke_subagent` including `subagents/*.json` fallback,
   `Agent` auto-releasing synchronous `completed` calls, `spawn_agent`, and `agr exec`),
   and releases active child locks on `swarm` `action="kill"`, `manage_subagents`
-  `kill`/`kill_all`, `TaskStop`, and `close_agent`.
+  `kill`/`kill_all`, `TaskStop`, and `close_agent`. An `Agent` or `spawn_agent` call with no
+  route token does not bind or release a dispatch that already has a route ID, unless
+  `require_routed_spawns = true` admitted it as that dispatch's spawn.
 - `stop` & `session-end` — `stop` returns `{}`; `session-end` releases active session
   ownership locks while retaining historical `leaf-worker` and `reviewer` roles.

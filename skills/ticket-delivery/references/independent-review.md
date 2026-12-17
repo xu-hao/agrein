@@ -38,7 +38,9 @@ Give the reviewer the ticket text with any linked design notes, the change revie
 its exact head commit, read access to the repository at that commit, and an
 instruction to review without editing. Do not give it the change review summary or the
 implementer's account of the work: the reviewer judges the diff against the
-ticket, not against a description of the diff.
+ticket, not against a description of the diff. When the reviewer is a routed native
+subagent, also put that dispatch's own `agroute-route: route-<id>` token (and no other)
+in the brief, so `agrein hook` binds the reviewer to its dispatch.
 
 ## What the reviewer checks
 

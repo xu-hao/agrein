@@ -132,6 +132,10 @@ Each coordinator dispatches the relevant next level, including child epic
 coordinators when nested spawning is supported. If nested spawning is unavailable,
 return complete child briefs to the parent for dispatch.
 
+A routed native subagent's prompt also carries its own dispatch's
+`agroute-route: route-<id>` token, which is how `agrein hook` tells parallel subagents
+apart; see [subagent role resolution](cli.md).
+
 Delegated execution splits cleanly by node type: an assigned **leaf-ticket
 worker** executes its ticket end-to-end directly without recursively delegating
 it (handing back its ready change review when an independent review is required), whereas a
