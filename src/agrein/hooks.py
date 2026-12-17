@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import stat
 
 from .config import Config, load_config
 from .files import atomic_write, refuse_symlink
@@ -505,6 +506,10 @@ def _read_transcript_route_id(path: Path) -> str | None:
     return next(iter(found)) if len(found) == 1 else None
 
 
+class _UntrustedTranscript(Exception):
+    """A subagent transcript that exists or was named but must not bind a dispatch."""
+
+
 def _message_texts(content: object) -> list[str]:
     if isinstance(content, str):
         return [content]
@@ -553,13 +558,18 @@ def _subagent_transcript_path(
     subagent_sid: str,
     base_dir: Path,
 ) -> Path | None:
-    """Locate the subagent's own transcript, refusing symlinks and ``..`` components."""
+    """Locate the subagent's own transcript; ``None`` when the payload names none.
+
+    Raises ``_UntrustedTranscript`` for symlinks, ``..`` components, and unsafe names.
+    """
     if host == "claude":
         raw = _first_nonempty_str(payload, ("agent_transcript_path", "agentTranscriptPath"))
         if raw is None:
             parent_raw = _first_nonempty_str(payload, ("transcript_path",))
-            if parent_raw is None or not _SAFE_AGENT_FILE_ID_RE.fullmatch(subagent_sid):
+            if parent_raw is None:
                 return None
+            if not _SAFE_AGENT_FILE_ID_RE.fullmatch(subagent_sid):
+                raise _UntrustedTranscript
             parent = Path(parent_raw)
             if parent.suffix != ".jsonl":
                 return None
@@ -568,11 +578,13 @@ def _subagent_transcript_path(
         raw = _first_nonempty_str(payload, ("transcript_path",))
     else:
         return None
-    if raw is None or "\0" in raw or ".." in Path(raw).parts:
+    if raw is None:
         return None
+    if "\0" in raw or ".." in Path(raw).parts:
+        raise _UntrustedTranscript
     path = _resolve_hook_path(raw, base_dir=base_dir)
-    if path is None or path.suffix != ".jsonl" or not path.is_file():
-        return None
+    if path is None or path.suffix != ".jsonl":
+        raise _UntrustedTranscript
     return path
 
 
@@ -585,19 +597,31 @@ def _read_subagent_prompt_route_ids(
 ) -> set[str] | None:
     """Route tokens in the subagent's initial user prompt.
 
-    ``None`` means no prompt could be read (no evidence); an empty set means the prompt
-    was read and carries no ``agroute-route:`` token.
+    ``None`` means there is no transcript yet (none named, missing, or empty); an empty set
+    means the prompt was read and carries no ``agroute-route:`` token. A transcript that is
+    unsafe, unreadable, another agent's, or has no prompt within the head bound raises
+    ``_UntrustedTranscript``.
     """
-    path = _subagent_transcript_path(host, payload, subagent_sid=subagent_sid, base_dir=base_dir)
-    if path is None:
-        return None
     try:
+        path = _subagent_transcript_path(host, payload, subagent_sid=subagent_sid, base_dir=base_dir)
+        if path is None:
+            return None
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(mode):
+            raise _UntrustedTranscript
         with path.open("rb") as handle:
             remaining = _SUBAGENT_HEAD_BYTES
-            for _ in range(_SUBAGENT_HEAD_LINES):
+            for index in range(_SUBAGENT_HEAD_LINES):
                 line = handle.readline(remaining)
+                if not line:
+                    if index == 0:
+                        return None
+                    break
                 remaining -= len(line)
-                if not line or remaining <= 0:
+                if remaining <= 0:
                     break
                 try:
                     record = json.loads(line.decode("utf-8", errors="replace"))
@@ -607,12 +631,13 @@ def _read_subagent_prompt_route_ids(
                     continue
                 texts, foreign = _initial_prompt_texts(record, host=host, subagent_sid=subagent_sid)
                 if foreign:
-                    return None
+                    raise _UntrustedTranscript
                 if texts:
                     return set(_ROUTE_TOKEN_RE.findall("\n".join(texts)))
-    except OSError:
-        return None
-    return None
+    except (OSError, RuntimeError, ValueError) as exc:
+        # EACCES from stat/open/is_symlink, an unresolvable ``~user``, a symlink loop.
+        raise _UntrustedTranscript from exc
+    raise _UntrustedTranscript
 
 
 def _read_agy_swarm_members(agy_state_dir: Path, parent_sid: str) -> dict[str, str]:
@@ -1732,24 +1757,34 @@ def _resolve_subagent_session(
     base_dir: Path,
     env: Mapping[str, str],
     now: str | None,
-) -> tuple[dict[str, object] | None, TopologySnapshot | None]:
+) -> tuple[dict[str, object] | None, TopologySnapshot | None, dict[str, object] | None]:
     """Look up an active subagent session, or pre-bind it to the admitted dispatch it belongs to.
 
     A route token in the subagent's own initial prompt selects the dispatch exactly. Without
-    a readable prompt, only a unique candidate binds; a readable prompt without a token binds
-    only a unique candidate that has no route id yet. Anything else stays unresolved.
+    a transcript, only a unique candidate binds; a readable prompt without a token binds only
+    a unique candidate that has no route id yet. An untrusted transcript binds nothing.
+    Anything else stays unresolved.
+
+    Returns ``(session, snapshot, identified)``. *identified* is the dispatch a token matched
+    exactly when the session could not be registered for it (e.g. its ticket is still owned
+    by the worker it replaces): the caller's role is known even though it owns nothing.
     """
     if not store.db_path.exists():
-        return None, None
+        return None, None, None
     existing = store.get_session(host=host, session_id=subagent_sid)
     if existing is not None:
-        return existing, None
+        return existing, None, None
     router_root = _resolve_router_state_root(config, env)
     snap = reconcile_dispatches_with_router(store, router_root, now=now)
     if not any(d["status"] == "admitted" and d["target_agent"] == host for d in snap.dispatches):
-        return None, snap
+        return None, snap, None
 
-    route_ids = _read_subagent_prompt_route_ids(host, payload, subagent_sid=subagent_sid, base_dir=base_dir)
+    try:
+        route_ids = _read_subagent_prompt_route_ids(
+            host, payload, subagent_sid=subagent_sid, base_dir=base_dir
+        )
+    except _UntrustedTranscript:
+        return None, snap, None
     dispatch: dict[str, object] | None = None
     if route_ids:
         if len(route_ids) == 1:
@@ -1761,12 +1796,12 @@ def _resolve_subagent_session(
         if len(candidates) == 1 and (route_ids is None or not candidates[0]["route_id"]):
             dispatch = candidates[0]
     if dispatch is None:
-        return None, snap
+        return None, snap, None
 
     eff_parent = str(dispatch["owner_session_id"]) if dispatch["owner_session_id"] else parent_sid
-    if dispatch["owner_session_id"] is None and eff_parent is not None:
-        store.bind_dispatch(int(dispatch["dispatch_id"]), owner_session_id=eff_parent, now=now)
     try:
+        if dispatch["owner_session_id"] is None and eff_parent is not None:
+            store.bind_dispatch(int(dispatch["dispatch_id"]), owner_session_id=eff_parent, now=now)
         registered = _register_child_from_dispatch(
             store,
             config,
@@ -1777,8 +1812,8 @@ def _resolve_subagent_session(
             now=now,
         )
     except AgReinError:
-        return None, snap
-    return registered, None
+        return None, snap, dispatch if route_ids else None
+    return registered, None, None
 
 
 def _handle_pre_tool(
@@ -1802,8 +1837,9 @@ def _handle_pre_tool(
     sid, parent_sid, is_subagent = _extract_tool_actor(payload)
     snap: TopologySnapshot | None = None
     session: dict[str, object] | None = None
+    identified: dict[str, object] | None = None
     if is_subagent and sid is not None:
-        session, snap = _resolve_subagent_session(
+        session, snap, identified = _resolve_subagent_session(
             config,
             store,
             host=host,
@@ -1825,6 +1861,9 @@ def _handle_pre_tool(
     if session is not None:
         caller_role = str(session["role"])
         caller_ticket = str(session["ticket"]) if session["ticket"] else None
+    elif identified is not None:
+        caller_role = str(identified["child_role"])
+        caller_ticket = str(identified["ticket"]) if identified["ticket"] else None
     elif is_subagent:
         raw_role = env.get("AGREIN_ROLE")
         raw_env_sid = (env.get("AGREIN_SESSION_ID") or "").strip()
@@ -2151,6 +2190,16 @@ def _handle_post_tool(
         route_id=token_rid,
         parent_sid=sid,
     )
+    if (
+        tool_name in ("Agent", "spawn_agent")
+        and token_rid is None
+        and dispatch is not None
+        and dispatch["route_id"]
+        and not config.policy.require_routed_spawns
+    ):
+        # A tokenless spawn is ad-hoc and must not take or release a routed dispatch. Under
+        # require_routed_spawns, pre-tool already admitted it as the lone dispatch's spawn.
+        dispatch = None
 
     if tool_name == "Agent":
         agent_id = _first_nonempty_str(result_dict, ("agentId", "agent_id"))
