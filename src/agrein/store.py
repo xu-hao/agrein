@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     status TEXT NOT NULL CHECK (status IN ('active', 'released', 'completed')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    hosted_by TEXT,
+    baton_released_at TEXT,
     PRIMARY KEY (host, session_id)
 );
 
@@ -270,6 +272,17 @@ def _migrate_baton_launch_modes(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE coordinator_baton_migrated RENAME TO coordinator_baton")
 
 
+_SESSION_COLUMNS_ADDED_LATER = (("hosted_by", "TEXT"), ("baton_released_at", "TEXT"))
+
+
+def _migrate_session_columns(conn: sqlite3.Connection) -> None:
+    """Add the internal ``sessions`` columns that databases written by older releases lack."""
+    present = {str(row["name"]) for row in conn.execute("PRAGMA table_info(sessions)")}
+    for name, declaration in _SESSION_COLUMNS_ADDED_LATER:
+        if name not in present:
+            conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {declaration}")
+
+
 def _release_session_row_in_tx(
     conn: sqlite3.Connection,
     *,
@@ -301,17 +314,31 @@ def _release_session_row_in_tx(
             """,
             (timestamp, existing["route_id"]),
         )
+    role = existing["role"]
+    # Another root's claim may carry the same worker name, ticket, or epic: only the claims this
+    # session's own parent (or nobody) owns are its to release.
+    parent = existing["parent_session_id"]
     if existing["worker_name"]:
         conn.execute(
             """
             UPDATE planned_dispatches
             SET status = 'released', updated_at = later_timestamp(updated_at, ?)
             WHERE worker_name = ? AND status IN ('admitted', 'bound')
+              AND target_agent = ? AND child_role = ? AND epic IS ? AND ticket IS ?
+              AND (? IS NULL OR owner_session_id IS NULL OR owner_session_id = ?)
             """,
-            (timestamp, existing["worker_name"]),
+            (
+                timestamp,
+                existing["worker_name"],
+                host,
+                role,
+                existing["epic"],
+                existing["ticket"],
+                parent,
+                parent,
+            ),
         )
 
-    role = existing["role"]
     if role in ("leaf-worker", "reviewer") and existing["ticket"]:
         other = conn.execute(
             """
@@ -327,8 +354,9 @@ def _release_session_row_in_tx(
                 UPDATE planned_dispatches
                 SET status = 'released', updated_at = later_timestamp(updated_at, ?)
                 WHERE child_role = ? AND ticket = ? AND status = 'bound'
+                  AND (? IS NULL OR owner_session_id IS NULL OR owner_session_id = ?)
                 """,
-                (timestamp, role, existing["ticket"]),
+                (timestamp, role, existing["ticket"], parent, parent),
             )
     elif role == "epic-coordinator" and existing["epic"]:
         other = conn.execute(
@@ -345,8 +373,9 @@ def _release_session_row_in_tx(
                 UPDATE planned_dispatches
                 SET status = 'released', updated_at = later_timestamp(updated_at, ?)
                 WHERE child_role = 'epic-coordinator' AND epic = ? AND status = 'bound'
+                  AND (? IS NULL OR owner_session_id IS NULL OR owner_session_id = ?)
                 """,
-                (timestamp, existing["epic"]),
+                (timestamp, existing["epic"], parent, parent),
             )
 
     updated = conn.execute(
@@ -357,7 +386,12 @@ def _release_session_row_in_tx(
 
 
 def _coordinator_superseded_in_tx(conn: sqlite3.Connection, *, host: str, session_id: str) -> bool:
-    """Whether a coordinator baton or its handoff log names this session but no open baton is held by it."""
+    """Whether a baton has left this coordinator session and no open baton is held by it.
+
+    A baton leaving a coordinator row marks the row (``baton_released_at``), so later holders of
+    the workstream cannot erase the fact. Rows written before the mark existed fall back to what
+    the baton row and handoff log still say about the session.
+    """
     holder = conn.execute(
         """
         SELECT 1 FROM coordinator_baton
@@ -368,6 +402,12 @@ def _coordinator_superseded_in_tx(conn: sqlite3.Connection, *, host: str, sessio
     ).fetchone()
     if holder is not None:
         return False
+    marked = conn.execute(
+        "SELECT 1 FROM sessions WHERE host = ? AND session_id = ? AND baton_released_at IS NOT NULL",
+        (host, session_id),
+    ).fetchone()
+    if marked is not None:
+        return True
     named = conn.execute(
         """
         SELECT 1 FROM coordinator_baton
@@ -394,12 +434,17 @@ def _release_owned_dispatches_in_tx(
 ) -> None:
     """Release open claims of an ended owner that no remaining active session backs.
 
-    Admissions for another target host may belong to a detached CLI worker and are never
-    released here; route close or ``agrein dispatch release`` retires them.
+    A native admission is one the owner would have spawned in-process; it can never be spawned
+    once the owner is dead. An admission for another target host, or one carrying a route, may
+    belong to a detached CLI worker that is still starting; route close or
+    ``agrein dispatch release`` retires those.
     """
     status_clause = "status = 'bound'"
     if include_native_admissions:
-        status_clause = "(status = 'bound' OR (status = 'admitted' AND target_agent = host_agent))"
+        status_clause = (
+            "(status = 'bound' OR "
+            "(status = 'admitted' AND target_agent = host_agent AND route_id IS NULL))"
+        )
     conn.execute(
         f"""
         UPDATE planned_dispatches
@@ -522,6 +567,7 @@ class TopologyStore:
                     if statement.strip():
                         conn.execute(statement)
                 _migrate_baton_launch_modes(conn)
+                _migrate_session_columns(conn)
                 self._canonicalize_stored_refs(conn)
                 yield conn
                 conn.commit()
@@ -584,9 +630,14 @@ class TopologyStore:
         handoff: bool = False,
         forbid_duplicate_ownership: bool = True,
         unless_baton_superseded: bool = False,
+        hosted_by: str | None = None,
         now: str | None = None,
     ) -> dict[str, object]:
         """Register or update a session row, enforcing active ownership uniqueness.
+
+        *hosted_by* names the session whose process hosts this one in-process (a native subagent);
+        its end releases the row. A detached worker has no host and outlives its parent. Once set,
+        the value is kept across re-registrations that pass none.
 
         With *unless_baton_superseded*, an existing row that a coordinator baton or its handoff
         log names, but that holds no open baton, is returned unchanged. The check shares the
@@ -599,6 +650,9 @@ class TopologyStore:
             normalize_identifier(parent_session_id, field="parent_session_id")
             if parent_session_id is not None
             else None
+        )
+        norm_hosted_by = (
+            normalize_identifier(hosted_by, field="hosted_by") if hosted_by is not None else None
         )
         norm_route = (
             normalize_identifier(route_id, field="route_id") if route_id is not None else None
@@ -671,8 +725,8 @@ class TopologyStore:
                 """
                 INSERT INTO sessions (
                     host, session_id, role, parent_session_id, route_id, worker_name,
-                    epic, ticket, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+                    epic, ticket, status, created_at, updated_at, hosted_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
                 ON CONFLICT(host, session_id) DO UPDATE SET
                     role = excluded.role,
                     parent_session_id = excluded.parent_session_id,
@@ -681,7 +735,8 @@ class TopologyStore:
                     epic = excluded.epic,
                     ticket = excluded.ticket,
                     status = 'active',
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    hosted_by = COALESCE(excluded.hosted_by, sessions.hosted_by)
                 """,
                 (
                     norm_host,
@@ -694,6 +749,7 @@ class TopologyStore:
                     norm_ticket,
                     created_at,
                     timestamp,
+                    norm_hosted_by,
                 ),
             )
 
@@ -845,11 +901,14 @@ class TopologyStore:
         session_id: str,
         now: str | None = None,
     ) -> None:
-        """Release an ended session and the active delegated sessions below it, atomically.
+        """Release an ended session and the in-process subagents it hosts, atomically.
 
-        Descendants are followed through ``parent_session_id`` at any depth, including through
-        rows that are already released or completed. A ``workstream-coordinator`` row and its
-        subtree are never treated as owned by another session.
+        Only a row recorded as hosted by the ending session (``hosted_by``) dies with it, at any
+        depth and through rows already released or completed. A detached worker outlives the
+        session that launched it: a CLI-registered or route-launched worker, a detached
+        coordinator and the workers under it. It is retired by its own end, its route closing, or
+        ``agrein dispatch release``. A ``workstream-coordinator`` row and its subtree are never
+        treated as owned by another session.
         """
         norm_host = normalize_host(host)
         norm_sid = normalize_identifier(session_id, field="session_id")
@@ -857,45 +916,58 @@ class TopologyStore:
 
         with self.write_transaction() as conn:
             rows = conn.execute(
-                "SELECT host, session_id, role, parent_session_id FROM sessions"
+                "SELECT host, session_id, role, parent_session_id, hosted_by FROM sessions"
             ).fetchall()
             hosts_with_id = {row["host"] for row in rows if row["session_id"] == norm_sid}
             if hosts_with_id and norm_host not in hosts_with_id:
                 # The same ID belongs to another host's session, and so do its children.
                 return
 
-            children: dict[str, list[sqlite3.Row]] = {}
+            ended = next(
+                (r for r in rows if r["host"] == norm_host and r["session_id"] == norm_sid), None
+            )
+            # A subagent-scoped end names a subagent; the host process it runs in registers the
+            # subagents it spawns, so those carry the host's ID rather than the subagent's.
+            scope = ended["hosted_by"] if ended is not None else None
+            by_host: dict[str, list[sqlite3.Row]] = {}
+            by_parent: dict[str, list[sqlite3.Row]] = {}
             for row in rows:
-                if row["parent_session_id"] is not None and row["role"] != "workstream-coordinator":
-                    children.setdefault(row["parent_session_id"], []).append(row)
-            descendants: list[tuple[str, str]] = []
-            seen = {(norm_host, norm_sid)}
+                if (
+                    row["host"] != norm_host
+                    or row["hosted_by"] is None
+                    or row["role"] == "workstream-coordinator"
+                ):
+                    continue
+                by_host.setdefault(row["hosted_by"], []).append(row)
+                if scope is not None and row["hosted_by"] == scope and row["parent_session_id"] is not None:
+                    by_parent.setdefault(row["parent_session_id"], []).append(row)
+            descendants: list[str] = []
+            seen = {norm_sid}
             frontier = [norm_sid]
             while frontier:
-                for row in children.get(frontier.pop(), ()):
-                    key = (str(row["host"]), str(row["session_id"]))
-                    if key in seen or key[1] == norm_sid:
+                current = frontier.pop()
+                for row in (*by_host.get(current, ()), *by_parent.get(current, ())):
+                    if row["session_id"] in seen:
                         continue
-                    seen.add(key)
-                    descendants.append(key)
-                    frontier.append(key[1])
+                    seen.add(row["session_id"])
+                    descendants.append(row["session_id"])
+                    frontier.append(row["session_id"])
 
-            subtree = [(norm_host, norm_sid), *descendants]
-            for row_host, row_sid in subtree:
+            for row_sid in (norm_sid, *descendants):
                 active = conn.execute(
                     "SELECT 1 FROM sessions WHERE host = ? AND session_id = ? AND status = 'active'",
-                    (row_host, row_sid),
+                    (norm_host, row_sid),
                 ).fetchone()
                 if active is not None:
                     _release_session_row_in_tx(
-                        conn, host=row_host, session_id=row_sid, status="released", timestamp=timestamp
+                        conn, host=norm_host, session_id=row_sid, status="released", timestamp=timestamp
                     )
-            for row_host, row_sid in subtree:
+            for row_sid in (norm_sid, *descendants):
                 _release_owned_dispatches_in_tx(
                     conn,
-                    host=row_host,
+                    host=norm_host,
                     session_id=row_sid,
-                    include_native_admissions=(row_host, row_sid) != (norm_host, norm_sid),
+                    include_native_admissions=row_sid != norm_sid,
                     timestamp=timestamp,
                 )
 
@@ -1198,11 +1270,13 @@ class TopologyStore:
                 "SELECT role, status FROM sessions WHERE host = ? AND session_id = ?",
                 (host, sid),
             ).fetchone()
-            if (
-                existing is not None
-                and existing["status"] == "active"
-                and existing["role"] == "workstream-coordinator"
-            ):
+            if existing is None or existing["role"] != "workstream-coordinator":
+                continue
+            conn.execute(
+                "UPDATE sessions SET baton_released_at = ? WHERE host = ? AND session_id = ?",
+                (timestamp, host, sid),
+            )
+            if existing["status"] == "active":
                 _release_session_row_in_tx(
                     conn,
                     host=host,

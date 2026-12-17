@@ -16,6 +16,7 @@ from typing import BinaryIO
 from .config import Config, load_config
 from .files import atomic_write, refuse_symlink
 from .pre_plan import reconcile_dispatches_with_router
+from .shellscan import EXPANSION_WORDS, ScanBudgetExceeded, scan_shell
 from .state import _check_non_symlink_path
 from .store import TopologySnapshot, TopologyStore
 from .validation import (
@@ -85,7 +86,8 @@ _SHELL_COMPOUND_KEYWORDS = frozenset(
     {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!"}
 )
 _SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash"})
-_MAX_SUBST_DEPTH = 32
+# Whether each wrapper reads ``-c`` text as POSIX shell (no ``$[``, ``$'...'`` or ``<(...)``).
+_SHELL_DIALECTS = {"bash": (False,), "zsh": (False,), "dash": (True,), "sh": (False, True)}
 _AGR_VALUE_FLAGS = frozenset({"--config", "--state-dir", "--now", "--cwd", "--output-file", "--stderr-file"})
 _CODEX_VALUE_FLAGS = frozenset(
     {
@@ -783,411 +785,6 @@ def _find_agy_invoke_subagent_child(
 # ---------------------------------------------------------------------------
 
 
-def _consume_backtick(command_str: str, start: int) -> tuple[str, int] | None:
-    end = start + 1
-    n = len(command_str)
-    while end < n and command_str[end] != "`":
-        if command_str[end] == "\\" and end + 1 < n:
-            end += 2
-        else:
-            end += 1
-    if end < n:
-        return command_str[start + 1 : end], end + 1
-    return None
-
-
-def _parse_heredoc_delim(command_str: str, start: int) -> tuple[str, bool, int] | None:
-    n = len(command_str)
-    if command_str[start : start + 2] != "<<" or (start + 2 < n and command_str[start + 2] == "<"):
-        return None
-    pos = start + 2
-    strip_tabs = False
-    if pos < n and command_str[pos] == "-":
-        strip_tabs = True
-        pos += 1
-    while pos < n and command_str[pos] in " \t":
-        pos += 1
-    if pos >= n or command_str[pos] in " \t\r\n;&|()<>":
-        return None
-    delim_chars: list[str] = []
-    in_single = False
-    in_double = False
-    while pos < n:
-        ch = command_str[pos]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            else:
-                delim_chars.append(ch)
-            pos += 1
-            continue
-        if in_double:
-            if ch == "\\" and pos + 1 < n:
-                nxt = command_str[pos + 1]
-                if nxt in '$`"\\\n':
-                    if nxt != "\n":
-                        delim_chars.append(nxt)
-                    pos += 2
-                    continue
-            if ch == '"':
-                in_double = False
-            else:
-                delim_chars.append(ch)
-            pos += 1
-            continue
-        if ch in " \t\r\n;&|()<>":
-            break
-        if ch == "'":
-            in_single = True
-            pos += 1
-        elif ch == '"':
-            in_double = True
-            pos += 1
-        elif ch == "\\" and pos + 1 < n:
-            if command_str[pos + 1] != "\n":
-                delim_chars.append(command_str[pos + 1])
-            pos += 2
-        else:
-            delim_chars.append(ch)
-            pos += 1
-    if in_single or in_double or not delim_chars:
-        return None
-    return "".join(delim_chars), strip_tabs, pos
-
-
-def _consume_heredocs(command_str: str, pos: int, pending: list[tuple[str, bool]]) -> int:
-    n = len(command_str)
-    for delim, strip_tabs in pending:
-        while pos < n:
-            nl = command_str.find("\n", pos)
-            if nl == -1:
-                line = command_str[pos:]
-                pos = n
-            else:
-                line = command_str[pos:nl]
-                pos = nl + 1
-            if line.endswith("\r"):
-                line = line[:-1]
-            cand = line.lstrip("\t") if strip_tabs else line
-            if cand == delim:
-                break
-    pending.clear()
-    return pos
-
-
-_EXPANSION_UNSAFE_CHARS = str.maketrans(dict.fromkeys(";&|()<>#'\"\\` \t\r\n", "_"))
-
-
-def _scan_expansion(
-    command_str: str,
-    start: int,
-    *,
-    in_double: bool,
-    _depth: int,
-) -> tuple[str, list[str], int] | None:
-    """Scan the ``${...}`` or ``$[...]`` expansion that opens at *start*.
-
-    Returns ``(word, subcommands, end)``: *word* is the expansion as one inert shell word, so
-    neither ``<<`` nor operators inside it are read as shell syntax, and *subcommands* are the
-    command substitutions it would run. ``None`` when *start* opens no terminated expansion
-    (including a ``${ cmd; }`` command block), leaving the text to the caller.
-    """
-    if _depth > _MAX_SUBST_DEPTH:
-        return None
-    opener = command_str[start : start + 2]
-    n = len(command_str)
-    i = start + 2
-    if opener == "${":
-        closer = "}"
-        if i >= n or command_str[i] in " \t\r\n|":
-            return None
-    elif opener == "$[":
-        closer = "]"
-    else:
-        return None
-    subcommands: list[str] = []
-    brackets = 0
-    quoted = False
-    while i < n:
-        ch = command_str[i]
-        pair = command_str[i : i + 2]
-        if ch == "\\":
-            i += 2
-        elif ch == "`":
-            bt = _consume_backtick(command_str, i)
-            if bt is None:
-                return None
-            subcommands.append(bt[0])
-            i = bt[1]
-        elif pair == "$(":
-            is_arith = command_str[i : i + 3] == "$(("
-            sub = _scan_shell_span(
-                command_str,
-                i + (3 if is_arith else 2),
-                stop_on_rparen=True,
-                _init_arith=is_arith,
-                _depth=_depth + 1,
-            )
-            if sub is None:
-                return None
-            subcommands.append(sub[0])
-            i = sub[2]
-        elif pair in ("${", "$["):
-            nested = _scan_expansion(command_str, i, in_double=in_double or quoted, _depth=_depth + 1)
-            if nested is None:
-                return None
-            subcommands.extend(nested[1])
-            i = nested[2]
-        elif pair == "$$":
-            i += 2
-        elif pair == "$'" and not quoted and not in_double:
-            # ANSI-C quoting: unlike a plain single-quoted string, ``\'`` does not close it.
-            i += 2
-            while i < n and command_str[i] != "'":
-                i += 2 if command_str[i] == "\\" else 1
-            if i >= n:
-                return None
-            i += 1
-        elif ch == '"':
-            # Bash allows nested double quotes in ``${...}``; in ``$[...]`` a quote that would
-            # close the surrounding string means this was never an expansion.
-            if closer == "]" and in_double:
-                return None
-            quoted = not quoted
-            i += 1
-        elif ch == "'" and not quoted and not in_double:
-            end = command_str.find("'", i + 1)
-            if end < 0:
-                return None
-            i = end + 1
-        elif quoted:
-            i += 1
-        elif ch == "[" and closer == "]":
-            brackets += 1
-            i += 1
-        elif ch == closer:
-            if brackets == 0:
-                word = command_str[start : i + 1].translate(_EXPANSION_UNSAFE_CHARS)
-                return word, subcommands, i + 1
-            brackets -= 1
-            i += 1
-        else:
-            i += 1
-    return None
-
-
-def _scan_shell_span(
-    command_str: str,
-    start: int,
-    *,
-    stop_on_rparen: bool,
-    _init_arith: bool = False,
-    _depth: int = 0,
-) -> tuple[str, list[str], int] | None:
-    if _depth > _MAX_SUBST_DEPTH:
-        return None
-    out: list[str] = []
-    subcommands: list[str] = []
-    pending_heredocs: list[tuple[str, bool]] = []
-    paren_depth = 2 if _init_arith else 1
-    arith_parens = 2 if _init_arith else 0
-    span_start = start - 2 if _init_arith else start
-    in_single = False
-    in_double = False
-    in_comment = False
-    i = start
-    n = len(command_str)
-    while i < n:
-        ch = command_str[i]
-        if in_comment:
-            if ch == "\n":
-                in_comment = False
-                if not stop_on_rparen:
-                    out.append(" ; ")
-                i += 1
-                if pending_heredocs:
-                    i = _consume_heredocs(command_str, i, pending_heredocs)
-            else:
-                i += 1
-            continue
-        if in_single:
-            if not stop_on_rparen:
-                out.append(ch)
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-        if ch == "\\":
-            if i + 1 < n and command_str[i + 1] == "\n":
-                i += 2
-                continue
-            if i + 1 < n:
-                if not stop_on_rparen:
-                    out.append(command_str[i : i + 2])
-                i += 2
-                continue
-            if not stop_on_rparen:
-                out.append(ch)
-            i += 1
-            continue
-        if in_double:
-            if ch == "`":
-                bt = _consume_backtick(command_str, i)
-                if bt is not None:
-                    if not stop_on_rparen:
-                        subcommands.append(bt[0])
-                        out.append("_bt_")
-                    i = bt[1]
-                    continue
-            elif command_str[i : i + 2] == "$(":
-                is_arith = command_str[i : i + 3] == "$(("
-                sub = _scan_shell_span(
-                    command_str,
-                    i + (3 if is_arith else 2),
-                    stop_on_rparen=True,
-                    _init_arith=is_arith,
-                    _depth=_depth + 1,
-                )
-                if sub is not None:
-                    if not stop_on_rparen:
-                        subcommands.append(sub[0])
-                        out.append("_sub_")
-                    i = sub[2]
-                    continue
-            elif command_str[i : i + 2] in ("${", "$["):
-                expansion = _scan_expansion(command_str, i, in_double=True, _depth=_depth + 1)
-                if expansion is not None:
-                    if not stop_on_rparen:
-                        subcommands.extend(expansion[1])
-                        out.append(expansion[0])
-                    i = expansion[2]
-                    continue
-            elif command_str[i : i + 2] == "$$":
-                if not stop_on_rparen:
-                    out.append("$$")
-                i += 2
-                continue
-            if not stop_on_rparen:
-                out.append(ch)
-            if ch == '"':
-                in_double = False
-            i += 1
-            continue
-        if ch == "'":
-            in_single = True
-            if not stop_on_rparen:
-                out.append(ch)
-            i += 1
-        elif ch == '"':
-            in_double = True
-            if not stop_on_rparen:
-                out.append(ch)
-            i += 1
-        elif ch == "`":
-            bt = _consume_backtick(command_str, i)
-            if bt is not None:
-                if not stop_on_rparen:
-                    subcommands.append(bt[0])
-                    out.append("_bt_")
-                i = bt[1]
-            else:
-                if not stop_on_rparen:
-                    out.append(ch)
-                i += 1
-        elif command_str[i : i + 2] == "$(":
-            is_arith = command_str[i : i + 3] == "$(("
-            sub = _scan_shell_span(
-                command_str,
-                i + (3 if is_arith else 2),
-                stop_on_rparen=True,
-                _init_arith=is_arith,
-                _depth=_depth + 1,
-            )
-            if sub is not None:
-                if not stop_on_rparen:
-                    subcommands.append(sub[0])
-                    out.append("_sub_")
-                i = sub[2]
-            else:
-                if not stop_on_rparen:
-                    out.append(ch)
-                i += 1
-        elif command_str[i : i + 2] == "$$":
-            if not stop_on_rparen:
-                out.append("$$")
-            i += 2
-        elif command_str[i : i + 2] in ("${", "$[") and (
-            expansion := _scan_expansion(command_str, i, in_double=False, _depth=_depth + 1)
-        ):
-            if not stop_on_rparen:
-                subcommands.extend(expansion[1])
-                out.append(expansion[0])
-            i = expansion[2]
-        elif arith_parens < 2 and command_str[i : i + 2] == "<<" and (i + 2 >= n or command_str[i + 2] != "<"):
-            parsed = _parse_heredoc_delim(command_str, i)
-            if parsed is not None:
-                delim, strip_tabs, next_pos = parsed
-                pending_heredocs.append((delim, strip_tabs))
-                if not stop_on_rparen:
-                    out.append(" ")
-                i = next_pos
-            else:
-                if not stop_on_rparen:
-                    out.append("<<")
-                i += 2
-        elif ch == "#" and (i == start or command_str[i - 1] in " \t\r\n;|&("):
-            in_comment = True
-            i += 1
-        elif ch == "\n":
-            if not stop_on_rparen:
-                out.append(" ; ")
-            i += 1
-            if pending_heredocs:
-                i = _consume_heredocs(command_str, i, pending_heredocs)
-        elif arith_parens == 0 and command_str[i : i + 2] == "((":
-            arith_parens = 2
-            if stop_on_rparen:
-                paren_depth += 2
-            else:
-                out.append("((")
-            i += 2
-        elif ch == "(":
-            if arith_parens > 0:
-                arith_parens += 1
-            if stop_on_rparen:
-                paren_depth += 1
-            else:
-                out.append("(")
-            i += 1
-        elif ch == ")":
-            if arith_parens > 0:
-                arith_parens -= 1
-                if arith_parens == 1 and (i + 1 >= n or command_str[i + 1] != ")"):
-                    arith_parens = 0
-            if stop_on_rparen:
-                paren_depth -= 1
-                if paren_depth == 0:
-                    ret = command_str[span_start : i + 1] if _init_arith else command_str[start:i]
-                    return ret, [], i + 1
-            else:
-                out.append(")")
-            i += 1
-        else:
-            if not stop_on_rparen:
-                out.append(ch)
-            i += 1
-    if stop_on_rparen:
-        return None
-    return "".join(out), subcommands, n
-
-
-def _prepare_shell_script(command_str: str) -> tuple[str, list[str]]:
-    """Strip heredocs, normalize newlines/continuations, and extract subcommands."""
-    scanned = _scan_shell_span(command_str, 0, stop_on_rparen=False)
-    assert scanned is not None
-    return scanned[0], scanned[1]
-
-
 def _tokenize_shell_segments(script: str) -> list[list[str]]:
     try:
         lexer = shlex.shlex(script, posix=True, punctuation_chars=";&|()")
@@ -1210,12 +807,17 @@ def _tokenize_shell_segments(script: str) -> list[list[str]]:
 
 
 def _unwrap_env_and_prefixes(tokens: list[str], base_env: Mapping[str, str]) -> tuple[list[str], dict[str, str]]:
-    """Strip shell prefixes, leading ``VAR=VAL`` assignments, and ``env`` wrappers."""
+    """Strip shell prefixes, leading ``VAR=VAL`` assignments, ``env`` wrappers, and empty expansions."""
     inline_env = dict(base_env)
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
-        if tok in ("{", "}") or tok in _SHELL_COMPOUND_KEYWORDS or tok in _SHELL_PREFIX_CMDS:
+        if (
+            tok in ("{", "}")
+            or tok in _SHELL_COMPOUND_KEYWORDS
+            or tok in _SHELL_PREFIX_CMDS
+            or tok in EXPANSION_WORDS  # an unset variable or empty substitution: the command follows
+        ):
             idx += 1
             continue
         if tok == "nice":
@@ -1350,7 +952,12 @@ def _classify_command(
                 continue
             break
         if has_c and i < len(args):
-            return parse_shell_actions(args[i], env=eff_env, _depth=depth + 1)
+            # ``sh`` is dash on some systems and bash on others: a command is reported if either
+            # shell would run it.
+            found: list[ShellAction] = []
+            for posix in _SHELL_DIALECTS[cmd_base]:
+                found.extend(parse_shell_actions(args[i], env=eff_env, _depth=depth + 1, _posix=posix))
+            return found
         return []
 
     # Unwrap python -m agroute ...
@@ -1411,17 +1018,31 @@ def parse_shell_actions(
     *,
     env: Mapping[str, str] | None = None,
     _depth: int = 0,
+    _posix: bool = False,
 ) -> list[ShellAction]:
-    """Parse shell command string into delegation/routing actions."""
+    """Parse shell command string into delegation/routing actions.
+
+    A command too adversarial to scan within budget is reported as an unroutable CLI worker:
+    the hooks cannot prove it safe, so they must not let it through.
+    """
     if not command_str or not command_str.strip() or _depth > 3:
         return []
     env_map = os.environ if env is None else env
-    prepared, backticks = _prepare_shell_script(command_str)
+    try:
+        scan = scan_shell(command_str, posix=_posix)
+    except ScanBudgetExceeded:
+        return [
+            ShellAction(
+                kind="cli_worker",
+                description="a shell command too convoluted to scan for delegation",
+            )
+        ]
     actions: list[ShellAction] = []
-    for segment in _tokenize_shell_segments(prepared):
-        actions.extend(_classify_command(segment, env_map, depth=_depth))
-    for sub in backticks:
-        actions.extend(parse_shell_actions(sub, env=env_map, _depth=_depth + 1))
+    for script in (scan.script, *scan.spans):
+        for segment in _tokenize_shell_segments(script):
+            actions.extend(_classify_command(segment, env_map, depth=_depth))
+    for sub in scan.raw:
+        actions.extend(parse_shell_actions(sub, env=env_map, _depth=_depth + 1, _posix=_posix))
     return actions
 
 
@@ -1540,9 +1161,13 @@ def _register_child_from_dispatch(
     parent_session_id: str | None = None,
     route_id: str | None = None,
     worker_name: str | None = None,
+    hosted_by: str | None = None,
     now: str | None = None,
 ) -> dict[str, object]:
-    """Register a spawned child session inheriting role and ownership from *dispatch*."""
+    """Register a spawned child session inheriting role and ownership from *dispatch*.
+
+    Pass *hosted_by* only for an in-process subagent: the session whose process runs it.
+    """
     eff_parent = parent_session_id or (
         str(dispatch["owner_session_id"]) if dispatch["owner_session_id"] else None
     )
@@ -1559,6 +1184,7 @@ def _register_child_from_dispatch(
         ticket=str(dispatch["ticket"]) if dispatch["ticket"] else None,
         handoff=bool(dispatch["handoff"]),
         forbid_duplicate_ownership=config.policy.forbid_duplicate_ownership,
+        hosted_by=hosted_by,
         now=now,
     )
 
@@ -1703,6 +1329,7 @@ def _handle_session_start(
                         parent_session_id=parent_sid,
                         route_id=found_route,
                         worker_name=worker_name,
+                        hosted_by=parent_sid,
                         now=now,
                     )
                 elif is_child:
@@ -1968,6 +1595,7 @@ def _resolve_subagent_session(
             child_session_id=subagent_sid,
             dispatch=dispatch,
             parent_session_id=eff_parent,
+            hosted_by=parent_sid,
             now=now,
         )
     except AgReinError:
@@ -2196,6 +1824,8 @@ def _handle_post_tool(
         return {}
 
     sid, parent_sid, is_subagent = _extract_tool_actor(payload)
+    # The session whose process runs the tool call, and so the subagents it spawns.
+    host_sid = parent_sid if is_subagent else sid
     if is_subagent and sid is not None:
         _resolve_subagent_session(
             config,
@@ -2375,6 +2005,7 @@ def _handle_post_tool(
                     dispatch=dispatch,
                     parent_session_id=sid,
                     route_id=eff_route,
+                    hosted_by=host_sid,
                     now=now,
                 )
                 if result_dict.get("status") == "completed":
@@ -2403,6 +2034,7 @@ def _handle_post_tool(
                     parent_session_id=sid,
                     route_id=eff_route,
                     worker_name=wname,
+                    hosted_by=host_sid,
                     now=now,
                 )
             elif wname is not None:
@@ -2418,6 +2050,7 @@ def _handle_post_tool(
                         epic=str(existing_child["epic"]) if existing_child["epic"] else None,
                         ticket=str(existing_child["ticket"]) if existing_child["ticket"] else None,
                         forbid_duplicate_ownership=config.policy.forbid_duplicate_ownership,
+                        hosted_by=host_sid,
                         now=now,
                     )
         return {}
@@ -2447,6 +2080,7 @@ def _handle_post_tool(
                 parent_session_id=sid,
                 route_id=eff_route,
                 worker_name=worker_name,
+                hosted_by=host_sid,
                 now=now,
             )
         elif worker_name is not None:
@@ -2479,6 +2113,7 @@ def _handle_post_tool(
                 dispatch=dispatch,
                 parent_session_id=sid,
                 route_id=eff_route,
+                hosted_by=host_sid,
                 now=now,
             )
         return {}

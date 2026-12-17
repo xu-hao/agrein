@@ -2,21 +2,33 @@
 
 ## Unreleased
 
-- `agrein hook session-end` now also releases the active delegated sessions below the
-  ended session, at any depth, together with their open same-host claims, so a
-  subagent whose outer `PostToolUse` never fired no longer blocks re-planning its
-  ticket. Admissions for another target host and descendant coordinators are left
-  alone (`#68`).
+- `agrein hook session-end` now also releases the in-process subagents the ended session
+  hosts (the sessions its own spawn hooks registered), at any depth, together with their
+  open same-host claims, so a subagent whose outer `PostToolUse` never fired no longer
+  blocks re-planning its ticket. A session that outlives its parent is kept: a worker
+  registered with `agrein session register`, a route-launched `codex exec` / `claude -p`
+  worker, a detached epic coordinator and its workers, and any `workstream-coordinator`
+  subtree. Admissions for another target host or with a route ID are also left alone
+  (`#68`).
+- Releasing a session no longer releases another session's claim that happens to share its
+  worker name, ticket, or epic; only claims owned by its own parent (or by nobody) go
+  (`#68`).
 - An admitted dispatch with no owner session binds to a subagent only by its
   `agroute-route: route-<id>` token. Previously an unrelated session's subagent could
-  claim it on its first hook and cause the owning session's routed spawn to be denied
-  (`#68`).
-- `agrein hook pre-tool` no longer reads `<<` inside `$[ ... ]` or `${ ... }` as a
-  heredoc opener, which hid the commands on the following lines from delegation
-  checks, and no longer treats `#` or operators inside `${ ... }` as shell syntax
-  (`#68`).
+  claim it on its first hook and cause the owning session's routed spawn to be denied.
+  A route-less ownerless admission binds to nothing; retire it with
+  `agrein dispatch release --dispatch-id <id>` (`#68`).
+- `agrein hook pre-tool` scans shell commands in one linear pass, in a new
+  `agrein.shellscan` module. `<<` inside `$[ ... ]`, `${ ... }`, an array subscript, or
+  `<<<` is no longer read as a heredoc opener that hides the following lines; `$'...'`
+  strings, double quotes nested inside expansions, `<( ... )` inside `${ ... }`, and a
+  `${x:-cmd}` or empty expansion in command position are read as bash does; `sh -c` is
+  scanned as both bash and POSIX shell. An expansion that never closes is read as plain
+  text without rescanning, so scan time stays linear in the command length, substitutions
+  nest to any depth, and a command too convoluted to scan is denied (`#68`).
 - `agrein hook session-start` no longer reactivates a released coordinator session on
-  resume after that session handed off or released its coordinator baton (`#68`).
+  resume after that session handed off or released its coordinator baton, even once later
+  coordinators have used the workstream (`#68`).
 
 ## 0.8.0 (2026-12-17)
 

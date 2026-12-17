@@ -336,6 +336,16 @@ errors so broken payloads never block interactive sessions:
      bodies and allowing inspection/validation commands (`agy plugin validate`,
      `claude plugin validate`, `agr list`, `agr show`, `pytest`, `git`, and non-spawn
      `swarm` actions).
+
+     The shell scan is a single linear pass, however deeply `$(...)`, `${...}`, `$[...]`,
+     and backticks nest. It follows bash: `$'...'` is a string, double quotes nest inside
+     `${...}` and `$[...]` even within a string, and `<<` inside an expansion, an arithmetic
+     expression, an array subscript (`a[1<<2]=5`), or `<<<` is not a heredoc. A `${x:-cmd}`
+     in command position, or a variable or substitution that may expand to nothing in front of
+     a command, still reports the command. An opener that never closes is read as plain
+     text. `sh -c` is scanned as both bash and POSIX shell, since `sh` is often dash, which
+     has no `$[...]` or `$'...'`; `dash -c` as POSIX shell only. A command too convoluted to
+     scan within its fixed work budget is denied as an unroutable CLI worker.
   2. **Optional `[policy] require_routed_spawns = true`:** when enabled for
      coordinators, allows `agr plan`, coordinator stateless baselines
      (`agy --disable-slash-commands -p` or `AGREIN_STATELESS_BASELINE=1`), `agr exec` for
@@ -371,7 +381,9 @@ errors so broken payloads never block interactive sessions:
     no route ID yet. When no transcript is named, or the named one is missing or empty,
     a unique candidate dispatch binds. Candidates are dispatches owned by the parent or
     by one of its active child coordinators. An admitted dispatch with no owner session is
-    never a candidate: it binds only by its route token.
+    never a candidate: it binds only by its route token. A route-less
+    ownerless admission therefore binds to nothing and is never retired by a session ending
+    or a route closing: retire it with `agrein dispatch release --dispatch-id <id>`.
 
   A subagent that none of this resolves (ad-hoc, unrouted, stale, or ambiguous) is **not**
   assigned a guessed role: rule 1 does not apply to it, and only rule 2, when enabled,
@@ -387,15 +399,24 @@ errors so broken payloads never block interactive sessions:
   route token does not bind or release a dispatch that already has a route ID, unless
   `require_routed_spawns = true` admitted it as that dispatch's spawn.
 - `stop` & `session-end` — `stop` returns `{}`; `session-end` releases the ended session
-  and the active `epic-coordinator`, `leaf-worker`, and `reviewer` sessions below it
-  (following `parent_session_id` at any depth, including through sessions that already
-  ended), while retaining their historical roles. It also releases `bound` dispatches
-  those sessions own and same-host `admitted` dispatches owned by the released
-  descendants, unless another active session still backs the claim. A descendant
-  `workstream-coordinator` and its subtree are left alone, as are admissions for another
-  target host, which may belong to a detached CLI worker. A payload that carries a
-  subagent's `agent_id` ends only that subagent's subtree.
+  and the in-process subagents it hosts: the `epic-coordinator`, `leaf-worker`, and
+  `reviewer` sessions that its own hooks registered when it spawned them (`Agent`,
+  `spawn_agent`, `swarm` `action="add"`, `invoke_subagent`), at any depth and including
+  through sessions that already ended, while retaining their historical roles. It also
+  releases `bound` dispatches those sessions own and same-host `admitted` dispatches
+  without a route ID owned by the released subagents, unless another active session still
+  backs the claim. A session that outlives its parent is **not** released: a worker
+  registered with `agrein session register`, one started by `agr exec` or any other route
+  (`AGREIN_ROUTE_ID`, `AGREIN_ROLE`), a detached epic coordinator and the workers under it,
+  and any `workstream-coordinator` and its subtree. They end with their own `session-end`,
+  their route closing, or `agrein session release`. Admissions for another target host or
+  with a route ID may belong to such a worker and are left for the route to close or for
+  `agrein dispatch release`. A payload that carries a subagent's `agent_id` ends only that
+  subagent's subtree. Releasing a session releases only the claims its own parent (or
+  nobody) owns, so another session's claim with the same worker name, ticket, or epic stays.
 
   On resume, `session-start` reactivates a released `workstream-coordinator` session
-  unless a coordinator baton or its handoff history names that session and it no longer
-  holds a pending or active baton, for example after it handed off or released the baton.
+  unless a baton has left it and it no longer holds a pending or active baton, for example
+  after it handed off or released the baton. Handing a baton on or releasing it marks the
+  outgoing session row, so the check still holds after later coordinators have reused the
+  workstream; rows from before the mark fall back to the baton and handoff history.
