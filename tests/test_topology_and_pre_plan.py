@@ -11,11 +11,11 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-from threading import Event
+from threading import Event, Thread
 
 import pytest
 
-from agrein import pre_plan, validation
+from agrein import pre_plan, state as state_module, validation
 from agrein.cli import main as cli_main
 from agrein.config import load_config
 from agrein.store import TopologyStore
@@ -1313,6 +1313,266 @@ def test_concurrent_first_init_subprocesses(tmp_path: Path, git_project: bool) -
     code, out, err = run_cli(["status", "--state-dir", str(state), "--json"], cwd=repo)
     assert code == 0, err
     assert len(json.loads(out)["admitted_dispatches"]) == 8
+
+
+def _first_init_project(tmp_path: Path, git_project: bool) -> Path:
+    if git_project:
+        return init_git_repo(tmp_path / "repo")
+    (tmp_path / "repo").mkdir()
+    return tmp_path / "repo"
+
+
+@contextmanager
+def _paused_writer(monkeypatch, lock_name: str, write):
+    """Run *write(pause)* in a thread and resume it once a reader blocks on *lock_name*.
+
+    Yields ``(start, blocked)``. ``start()`` returns once the writer has reached ``pause()``;
+    ``blocked`` records each time a shared lock on *lock_name* found the writer holding it.
+    """
+    paused, resume = Event(), Event()
+    blocked: list[bool] = []
+    errors: list[BaseException] = []
+    real_flock = fcntl.flock
+
+    def flock(handle, operation: int) -> None:
+        if operation == fcntl.LOCK_SH and Path(handle.name).name == lock_name:
+            try:
+                real_flock(handle, operation | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                blocked.append(True)
+                resume.set()
+        real_flock(handle, operation)
+
+    def pause() -> None:
+        paused.set()
+        assert resume.wait(10), "writer was never resumed"
+
+    def target() -> None:
+        try:
+            write(pause)
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            paused.set()
+
+    thread = Thread(target=target)
+
+    def start() -> None:
+        thread.start()
+        assert paused.wait(10), "writer never reached its pause point"
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    try:
+        yield start, blocked
+    finally:
+        resume.set()
+        if thread.ident is not None:
+            thread.join(10)
+            assert not thread.is_alive()
+    assert errors == []
+
+
+@pytest.mark.parametrize("git_project", [True, False])
+@pytest.mark.parametrize("claim_after", ["read_identity", "read_store_project"])
+def test_resolve_roots_with_claim_between_identity_reads(
+    tmp_path: Path, monkeypatch, git_project: bool, claim_after: str,
+) -> None:
+    repo = _first_init_project(tmp_path, git_project)
+    state = tmp_path / "new-state"
+    env = subprocess_env()
+    writer_roots = state_module.resolve_roots(repo, state_dir=state, env=env)
+    fired: list[bool] = []
+    real = getattr(state_module, claim_after)
+
+    def read_then_claim(path: Path):
+        value = real(path)
+        target = writer_roots.identity_path if claim_after == "read_identity" else writer_roots.state_root
+        if not fired and path == target:
+            fired.append(True)
+            with TopologyStore(writer_roots).write_transaction():
+                pass
+        return value
+
+    monkeypatch.setattr(state_module, claim_after, read_then_claim)
+    roots = state_module.resolve_roots(repo, state_dir=state, env=env)
+    assert fired
+    # The lock files appeared during the lockless pass, so the result must come from a locked one.
+    assert roots.project_identity == writer_roots.project_identity != ""
+
+
+@pytest.mark.parametrize("git_project", [True, False])
+def test_check_identity_read_order_tolerates_concurrent_claim(
+    tmp_path: Path, monkeypatch, git_project: bool,
+) -> None:
+    repo = _first_init_project(tmp_path, git_project)
+    env = subprocess_env()
+    writer_roots = state_module.resolve_roots(repo, state_dir=tmp_path / "new-state", env=env)
+    reader_roots = state_module.resolve_roots(repo, state_dir=tmp_path / "new-state", env=env)
+    fired: list[bool] = []
+
+    def claim_after_first(real):
+        def wrapped(path: Path):
+            value = real(path)
+            if not fired:
+                fired.append(True)
+                with TopologyStore(writer_roots).write_transaction():
+                    pass
+            return value
+        return wrapped
+
+    for name in ("read_identity", "read_store_project"):
+        monkeypatch.setattr(state_module, name, claim_after_first(getattr(state_module, name)))
+    state_module.check_identity(reader_roots)
+    assert fired
+
+
+@pytest.mark.parametrize("reader", ["resolve_roots", "validate_store_dir", "snapshot"])
+def test_lockless_reader_waits_when_store_lock_appears(
+    tmp_path: Path, monkeypatch, reader: str,
+) -> None:
+    repo = _first_init_project(tmp_path, git_project=False)
+    state = tmp_path / "new-state"
+    state.mkdir()
+    env = subprocess_env()
+    writer_roots = state_module.resolve_roots(repo, state_dir=state, env=env)
+    reader_store = TopologyStore(state_module.resolve_roots(repo, state_dir=state, env=env))
+    readers = {
+        "resolve_roots": lambda: state_module.resolve_roots(repo, state_dir=state, env=env),
+        "validate_store_dir": lambda: state_module.validate_store_dir(state, repo),
+        "snapshot": reader_store.snapshot,
+    }
+
+    def write(pause) -> None:
+        # Paused here: the store is claimed, the database exists, and its schema is uncommitted.
+        with TopologyStore(writer_roots).write_transaction():
+            pause()
+
+    real = state_module.read_store_project
+    fired: list[bool] = []
+
+    with _paused_writer(monkeypatch, "store.lock", write) as (start, blocked):
+        def start_writer_then_read(path: Path):
+            if not fired:
+                fired.append(True)
+                assert not (state / "store.lock").exists()
+                start()
+            return real(path)
+
+        monkeypatch.setattr(state_module, "read_store_project", start_writer_then_read)
+        result = readers[reader]()
+        assert fired
+        assert blocked == [True]
+
+    if reader == "resolve_roots":
+        assert result.project_identity == writer_roots.project_identity != ""
+    elif reader == "snapshot":
+        assert result.sessions == []
+
+
+def test_lockless_reader_retries_error_when_identity_lock_appears(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    # A non-git project keeps its identity in the default store directory, even when the
+    # first writer claims an override store and so never creates <default>/store.lock.
+    repo = _first_init_project(tmp_path, git_project=False)
+    (repo / ".agrein").mkdir()
+    env = subprocess_env()
+    writer_roots = state_module.resolve_roots(repo, state_dir=tmp_path / "override", env=env)
+    real_replace = os.replace
+
+    def write(pause) -> None:
+        def replace(source, target) -> None:
+            if Path(target) == writer_roots.identity_path:
+                pause()
+            real_replace(source, target)
+
+        monkeypatch.setattr(os, "replace", replace)
+        with TopologyStore(writer_roots).write_transaction():
+            pass
+
+    real_validate = state_module.validate_store_dir
+    fired: list[bool] = []
+
+    with _paused_writer(monkeypatch, "agrein-project.lock", write) as (start, blocked):
+        def start_writer_then_validate(*args, **kwargs):
+            if not fired:
+                fired.append(True)
+                start()
+                assert list((repo / ".agrein").glob(".agrein-project.json.*.tmp"))
+            return real_validate(*args, **kwargs)
+
+        monkeypatch.setattr(state_module, "validate_store_dir", start_writer_then_validate)
+        roots = state_module.resolve_roots(repo, env=env)
+        assert fired
+        assert blocked == [True]
+
+    assert roots.project_identity == writer_roots.project_identity != ""
+
+
+def test_lockless_reader_fails_closed_when_foreign_project_claims_mid_read(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    repos = [init_git_repo(tmp_path / f"repo-{idx}") for idx in range(2)]
+    state = tmp_path / "shared"
+    env = subprocess_env()
+    foreign_roots = state_module.resolve_roots(repos[1], state_dir=state, env=env)
+    real = state_module.read_identity
+    fired: list[bool] = []
+
+    def read_then_foreign_claim(path: Path) -> str:
+        value = real(path)
+        if not fired and path == repos[0].resolve() / ".git" / "agrein-project.json":
+            fired.append(True)
+            with TopologyStore(foreign_roots).write_transaction():
+                pass
+        return value
+
+    monkeypatch.setattr(state_module, "read_identity", read_then_foreign_claim)
+    with pytest.raises(AgReinError, match="another project or lacks this project's identity"):
+        state_module.resolve_roots(repos[0], state_dir=state, env=env)
+    assert fired
+
+
+@pytest.mark.parametrize("locks_present", [False, True])
+@pytest.mark.parametrize("identity", [None, "a" * 32])
+@pytest.mark.parametrize("git_project", [True, False])
+def test_settled_foreign_or_unidentified_store_fails_closed(
+    tmp_path: Path, git_project: bool, identity: str | None, locks_present: bool,
+) -> None:
+    repo = _first_init_project(tmp_path, git_project)
+    env = subprocess_env()
+    state = tmp_path / "foreign"
+    identity_path = state_module.resolve_roots(repo, state_dir=state, env=env).identity_path
+    state.mkdir()
+    (state / "store.json").write_text(json.dumps({"format": "agrein-store-v1", "project": "b" * 32}))
+    identity_path.parent.mkdir(exist_ok=True)
+    if identity is not None:
+        identity_path.write_text(json.dumps({"format": "agrein-project-v1", "id": identity}))
+    if locks_present:
+        (state / "store.lock").touch()
+        identity_path.with_suffix(".lock").touch()
+    with pytest.raises(AgReinError, match="another project or lacks this project's identity"):
+        state_module.resolve_roots(repo, state_dir=state, env=env)
+
+
+@pytest.mark.parametrize("state_exists", [False, True])
+@pytest.mark.parametrize("git_project", [True, False])
+def test_read_only_commands_create_nothing_for_unclaimed_store(
+    tmp_path: Path, git_project: bool, state_exists: bool,
+) -> None:
+    repo = _first_init_project(tmp_path, git_project)
+    state = tmp_path / "unclaimed"
+    if state_exists:
+        state.mkdir()
+    before = sorted(tmp_path.rglob("*"))
+    state_module.resolve_roots(repo, state_dir=state, env=subprocess_env())
+    assert sorted(tmp_path.rglob("*")) == before
+    for command in ("paths", "status"):
+        for override in ([], ["--state-dir", str(state)]):
+            code, _, err = run_cli([command, *override, "--json"], cwd=repo)
+            assert code == 0, err
+            assert sorted(tmp_path.rglob("*")) == before
 
 
 @pytest.mark.parametrize("entry", [".store.json.initial.tmp", ".agrein-project.json.initial.tmp"])
