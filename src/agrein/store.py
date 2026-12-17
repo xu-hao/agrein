@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 
 from .files import refuse_symlink
-from .state import StateRoots, check_identity, claim, identity_locked, store_locked, validate_store_dir
+from .state import StateRoots, claim, identity_locked, read_locked, store_locked
 from .validation import (
     BATON_LAUNCH_MODES,
     BATON_STATUSES,
@@ -409,16 +409,18 @@ class TopologyStore:
 
     @contextmanager
     def _connect_readonly(self) -> Iterator[sqlite3.Connection | None]:
-        with store_locked(self.roots.state_root, self.roots.capture_root):
-            with identity_locked(self.roots, write=False):
-                validate_store_dir(self.roots.state_root, self.roots.capture_root, locked=True)
-                check_identity(self.roots)
+        def has_database() -> bool:
             _check_db_symlinks(self.db_path)
             if not self.db_path.exists():
-                yield None
-                return
+                return False
             if not self.db_path.is_file():
                 raise AgReinError(f"store: expected a regular database file at {self.db_path}")
+            return True
+
+        with read_locked(self.roots, has_database) as database_exists:
+            if not database_exists:
+                yield None
+                return
             conn: sqlite3.Connection | None = None
             try:
                 conn = sqlite3.connect(
