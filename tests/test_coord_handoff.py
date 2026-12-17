@@ -414,7 +414,10 @@ def test_baton_lifecycle_reattach_force_new_release_and_status(
     calls = tmux_calls(fake_tmux_bin)
     kill_idx = max(i for i, c in enumerate(calls) if "kill-session" in c)
     assert calls[kill_idx][-2:] == ["-t", "=agrein-default"]
-    assert "new-session" in calls[kill_idx + 2]
+    after_kill = calls[kill_idx + 1 :]
+    start_idx = next(i for i, c in enumerate(after_kill) if "new-session" in c)
+    # Only existence probes may run between the kill and the replacement session's start.
+    assert all("has-session" in c for c in after_kill[:start_idx])
 
     # Explicit manual handoff back to agy releases outgoing session if registered,
     # while leaving delegated leaf-worker active.

@@ -3,6 +3,7 @@
 from collections.abc import Iterator, Mapping
 import contextlib
 from dataclasses import dataclass
+import errno
 import fcntl
 import hashlib
 import json
@@ -15,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from typing import TextIO
 import urllib.error
 import urllib.parse
@@ -22,8 +24,9 @@ import urllib.request
 import uuid
 
 from .config import Config
-from .files import atomic_write
+from .files import atomic_write, refuse_symlink
 from .quota import evaluate_handoff, fetch_usage_snapshot, select_initial_host
+from .state import COORD_START_LOCK_NAME
 from .store import TopologyStore
 from .validation import (
     DEFAULT_WORKSTREAM,
@@ -259,6 +262,8 @@ _PANE_ENV_EXCLUDE: frozenset[str] = frozenset({*_PANE_OWNED_ENV, *_SESSION_ENV_K
 _ENV_SNAPSHOT_PREFIX = ".coord-env."
 _ENV_SNAPSHOT_SUFFIX = ".json"
 _SESSION_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_-]")
+SESSION_START_LOCK_TIMEOUT = 20.0
+_SESSION_START_LOCK_POLL = 0.05
 
 
 @dataclass(frozen=True)
@@ -372,12 +377,17 @@ def _run_tmux(
     return proc
 
 
-def tmux_session_state(target: TmuxTarget, *, env: Mapping[str, str]) -> str:
-    """Return ``absent``, ``alive``, or ``dead`` (pane kept after a failed exit)."""
+def tmux_session_exists(target: TmuxTarget, *, env: Mapping[str, str]) -> bool:
+    """Return whether the workstream's session exists, with a live or a dead pane."""
     # `display-message` exits 0 with empty output for a missing target while any other session
     # runs on the socket, so only `has-session` can tell whether this session exists.
-    exists = _run_tmux(target, ["has-session", "-t", f"={target.session}"], env=env, check=False)
-    if exists.returncode != 0:
+    proc = _run_tmux(target, ["has-session", "-t", f"={target.session}"], env=env, check=False)
+    return proc.returncode == 0
+
+
+def tmux_session_state(target: TmuxTarget, *, env: Mapping[str, str]) -> str:
+    """Return ``absent``, ``alive``, or ``dead`` (pane kept after a failed exit)."""
+    if not tmux_session_exists(target, env=env):
         return "absent"
     proc = _run_tmux(
         target, ["display-message", "-p", "-t", target.pane_target, "#{pane_dead}"], env=env, check=False
@@ -474,15 +484,55 @@ def _sweep_env_snapshots(state_root: Path, session: str) -> None:
             raise AgReinError(f"env-file: cannot remove stale environment snapshot {path}: {exc}") from exc
 
 
-@contextlib.contextmanager
-def _session_start_lock(state_root: Path) -> Iterator[None]:
-    """Serialize session starts, so a sweep cannot delete another caller's unstarted snapshot."""
+def _acquire_session_start_lock(path: Path, *, timeout: float) -> int:
+    """Return an fd holding an exclusive lock on *path*, waiting at most *timeout* seconds."""
+    refuse_symlink(path, label="coord")
     try:
-        fd = os.open(state_root, os.O_RDONLY | os.O_DIRECTORY)
+        # O_NONBLOCK keeps the open itself from blocking if the path is not a regular file.
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     except OSError as exc:
-        raise AgReinError(f"coord: cannot open state root {state_root}: {exc}") from exc
+        if exc.errno == errno.ELOOP:
+            raise AgReinError(f"coord: refusing symlink at {path}") from exc
+        raise AgReinError(f"coord: cannot open session-start lock {path}: {exc}") from exc
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise AgReinError(f"coord: session-start lock {path} is not a regular file")
+        os.fchmod(fd, 0o600)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AgReinError(
+                        f"coord: timed out after {timeout:g}s waiting for the session-start lock "
+                        f"{path}; another `agrein coord` or `agrein attach` is starting a session "
+                        "for this repository. Retry once it has finished"
+                    ) from None
+                time.sleep(min(_SESSION_START_LOCK_POLL, remaining))
+    except OSError as exc:
+        os.close(fd)
+        raise AgReinError(f"coord: cannot acquire session-start lock {path}: {exc}") from exc
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextlib.contextmanager
+def _session_start_lock(state_root: Path, *, timeout: float | None = None) -> Iterator[None]:
+    """Serialize session starts, so a sweep cannot delete another caller's unstarted snapshot.
+
+    The lock is a private file: ``flock`` needs only read access, so a lock on anything other
+    users can open would let them block session starts. The file is never unlinked, since a
+    waiter on the old inode and a later caller on a new one could then both hold the lock.
+    """
+    fd = _acquire_session_start_lock(
+        Path(state_root) / COORD_START_LOCK_NAME,
+        timeout=SESSION_START_LOCK_TIMEOUT if timeout is None else timeout,
+    )
+    try:
         yield
     finally:
         os.close(fd)
@@ -586,7 +636,11 @@ def ensure_tmux_session(
     no_loop: bool = False,
 ) -> bool:
     """Start the coordinator tmux session unless it is already running; return whether started."""
+    # Attaching to a running session needs no lock, so it never waits for another caller's start.
+    if tmux_session_state(target, env=env) == "alive":
+        return False
     with _session_start_lock(config.roots.state_root):
+        # Check again: another caller may have started this session while we waited.
         state = tmux_session_state(target, env=env)
         if state == "alive":
             return False
@@ -1424,6 +1478,7 @@ __all__ = [
     "tmux_attach",
     "tmux_env",
     "tmux_kill_session",
+    "tmux_session_exists",
     "tmux_session_name",
     "tmux_session_state",
     "tmux_set_status",

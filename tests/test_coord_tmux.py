@@ -5,6 +5,7 @@ created in ``finally``, so no personal tmux server, ``~/.tmux.conf``, or host co
 """
 
 from collections.abc import Callable, Iterator
+import contextlib
 import fcntl
 import hashlib
 import io
@@ -15,6 +16,8 @@ import pty
 import re
 import shlex
 import shutil
+import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -26,6 +29,7 @@ import venv
 
 import pytest
 
+from agrein import coord as coord_module
 from agrein.cli import main as cli_main
 from agrein.config import load_config
 from agrein.coord import (
@@ -35,6 +39,7 @@ from agrein.coord import (
     tmux_session_name,
     tmux_socket_name,
 )
+from agrein.state import validate_store_dir
 from agrein.store import TopologyStore
 from agrein.validation import AgReinError
 
@@ -135,21 +140,75 @@ class TmuxHarness:
         )
         self.state_root = (self.repo / ".git" / "agrein").resolve()
         self.socket = tmux_socket_name(self.state_root)
+        # Server pid -> process start time, so teardown can stop a server it can no longer reach.
+        self.server_pids: dict[int, str] = {}
 
     def cli(self, *argv: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         code = cli_main(list(argv), stdout=out, stderr=err, env=self.env, cwd=self.repo)
+        if TMUX is not None:
+            self.record_server_pid()
         return code, out.getvalue(), err.getvalue()
 
-    def tmux(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def tmux(self, *args: str, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
         assert TMUX is not None
         return subprocess.run(
             [TMUX, "-L", self.socket, *args],
             env=self.env,
             capture_output=True,
             text=True,
+            timeout=timeout,
             check=False,
         )
+
+    def record_server_pid(self, *, timeout: float = 5.0) -> None:
+        """Remember the pid of the server answering on this harness's socket, if any."""
+        try:
+            proc = self.tmux("display-message", "-p", "#{pid}", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return
+        raw = proc.stdout.strip()
+        if proc.returncode != 0 or not raw.isdigit():
+            return
+        started = _process_start_time(int(raw))
+        if started is not None:
+            self.server_pids[int(raw)] = started
+
+    def surviving_server_pids(self) -> list[int]:
+        # Matching the start time keeps a recycled pid from being mistaken for the server.
+        return [p for p, started in self.server_pids.items() if _process_start_time(p) == started]
+
+    def stop_server(self, *, timeout: float = 5.0) -> list[str]:
+        """Stop this harness's tmux server and return a description of anything that leaked."""
+        leaks: list[str] = []
+        self.record_server_pid(timeout=timeout)
+        try:
+            self.tmux("kill-server", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            leaks.append(f"tmux kill-server timed out on {self.socket}")
+
+        def exited() -> bool:
+            return not self.surviving_server_pids()
+
+        if not _becomes_true(exited, timeout=timeout):
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                for pid in self.surviving_server_pids():
+                    leaks.append(f"tmux server {pid} survived kill-server; sent {sig.name}")
+                    try:
+                        os.kill(pid, sig)
+                    except ProcessLookupError:
+                        pass
+                if _becomes_true(exited, timeout=timeout):
+                    break
+            leaks.extend(
+                f"tmux server {pid} is still running after SIGKILL"
+                for pid in self.surviving_server_pids()
+            )
+        try:
+            self.assert_server_cleaned_up()
+        except (AssertionError, subprocess.TimeoutExpired) as exc:
+            leaks.append(str(exc))
+        return leaks
 
     def hosts(self) -> list[dict[str, object]]:
         log = self.ctl / "hosts.jsonl"
@@ -193,6 +252,31 @@ class TmuxHarness:
         assert not os.path.lexists(self.socket_path)
 
 
+def _process_start_time(pid: int) -> str | None:
+    """Return the start time of running process *pid*, or ``None`` if it is gone or a zombie."""
+    proc = subprocess.run(
+        ["ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)],
+        env={**os.environ, "LC_ALL": "C"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    fields = proc.stdout.split(maxsplit=1)
+    if proc.returncode != 0 or len(fields) != 2 or fields[0].startswith("Z"):
+        return None
+    return fields[1].strip()
+
+
+def _becomes_true(predicate: Callable[[], bool], *, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def status_bar(text: str) -> re.Pattern[bytes]:
     """Match *text* as drawn in the status bar of an attached terminal.
 
@@ -228,11 +312,7 @@ def make_harness(tmp_path: Path) -> Iterator[Callable[[str], TmuxHarness]]:
     finally:
         leaks: list[str] = []
         for h in created:
-            h.tmux("kill-server")
-            try:
-                h.assert_server_cleaned_up()
-            except AssertionError as exc:
-                leaks.append(str(exc))
+            leaks.extend(h.stop_server())
         leaks.extend(f"untracked tmux socket: {path}" for path in sock_dir.glob("tmux-*/*"))
         shutil.rmtree(sock_dir, ignore_errors=True)
         assert leaks == []
@@ -963,6 +1043,292 @@ def test_force_new_stops_the_old_loop_before_the_new_baton_is_visible(
     assert survivor["argv"] == ["-i=New work"], "the pending prompt was consumed by the old loop"
     assert [x["argv"] for x in h.launches("agy")] == [["-i=New work"]]
     assert observed == {"old_session_alive_after_commit": False}
+
+
+# ---------------------------------------------------------------------------
+# The session-start lock
+# ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def hold_session_start_lock(state_root: Path) -> Iterator[Callable[[], None]]:
+    """Hold the session-start lock on an independent fd; yield an idempotent release."""
+    fd = os.open(state_root / "coord-start.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    held = True
+
+    def release() -> None:
+        nonlocal held
+        if held:
+            held = False
+            os.close(fd)
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield release
+    finally:
+        release()
+
+
+class CliThread:
+    """Run one in-process CLI call in a thread, so a caller stuck on a lock cannot hang the test."""
+
+    def __init__(self, h: TmuxHarness, *argv: str) -> None:
+        self.result: tuple[int, str, str] | None = None
+
+        def run() -> None:
+            self.result = h.cli(*argv)
+
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+
+    def finish(self, timeout: float = 20.0) -> tuple[int, str, str]:
+        self.thread.join(timeout)
+        assert not self.thread.is_alive(), "the agrein call did not return"
+        assert self.result is not None, "the agrein call raised"
+        return self.result
+
+
+def claim_state_root(h: TmuxHarness) -> None:
+    code, _, err = h.cli(
+        "session", "register", "--host", "codex", "--session-id", "s-1", "--role", "workstream-coordinator"
+    )
+    assert code == 0, err
+
+
+@requires_tmux
+@pytest.mark.parametrize("started_by_holder", [False, True], ids=["holder-idle", "holder-started-session"])
+def test_session_start_waits_for_the_lock_before_sweeping_or_starting(
+    harness: TmuxHarness, monkeypatch: pytest.MonkeyPatch, started_by_holder: bool
+) -> None:
+    h = harness
+    claim_state_root(h)
+    snapshot = h.state_root / ".coord-env.agrein-b.pending1.json"
+    snapshot.write_text("{}", encoding="utf-8")
+
+    contended = threading.Event()
+    real_flock = fcntl.flock
+
+    def observing_flock(fd: int, operation: int) -> None:
+        try:
+            real_flock(fd, operation)
+        except BlockingIOError:
+            contended.set()
+            raise
+
+    with hold_session_start_lock(h.state_root) as release:
+        monkeypatch.setattr(fcntl, "flock", observing_flock)
+        call = CliThread(h, "coord", "--workstream", "b", "--host", "agy", "--no-attach", "--json")
+        try:
+            wait_for(
+                lambda: contended.is_set() or not call.thread.is_alive(),
+                what="agrein coord to reach the held lock",
+            )
+            assert contended.is_set(), f"agrein coord did not wait for the lock: {call.result}"
+            time.sleep(0.5)
+            assert call.thread.is_alive()
+            assert snapshot.exists(), "swept while another caller held the lock"
+            assert h.session_names() == [], "started while another caller held the lock"
+            assert h.hosts() == []
+            if started_by_holder:
+                created = h.tmux("new-session", "-d", "-s", "agrein-b", "--", "sleep", "600")
+                assert created.returncode == 0, created.stderr
+        finally:
+            release()
+            code, out, err = call.finish()
+
+    assert code == 0, err
+    assert json.loads(out)["tmux"]["started"] is (not started_by_holder)
+    assert h.session_names() == ["agrein-b"]
+    if started_by_holder:
+        assert snapshot.exists(), "swept the snapshot of a session started while waiting"
+        assert h.hosts() == []
+    else:
+        assert not snapshot.exists()
+        h.wait_for_launch("agy")
+
+
+@requires_tmux
+def test_session_start_fails_with_a_clear_error_when_the_lock_stays_held(
+    harness: TmuxHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness
+    claim_state_root(h)
+    snapshot = h.state_root / ".coord-env.agrein-default.pending1.json"
+    snapshot.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(coord_module, "SESSION_START_LOCK_TIMEOUT", 0.3, raising=False)
+
+    with hold_session_start_lock(h.state_root) as release:
+        call = CliThread(h, "coord", "--host", "codex", "--no-attach")
+        try:
+            code, _, err = call.finish(timeout=10)
+        finally:
+            release()
+            call.thread.join(20)
+        assert code == 1
+        assert "timed out after 0.3s waiting for the session-start lock" in err
+        assert str(h.state_root / "coord-start.lock") in err
+        assert snapshot.exists()
+        assert not h.server_running()
+        assert h.hosts() == []
+
+    # The same command succeeds once the other caller is done.
+    code, _, err = h.cli("coord", "--host", "codex", "--no-attach")
+    assert code == 0, err
+    h.wait_for_launch("codex")
+
+
+@requires_tmux
+def test_attach_to_a_running_session_does_not_wait_for_the_session_start_lock(
+    harness: TmuxHarness,
+) -> None:
+    h = harness
+    code, _, err = h.cli("coord", "--host", "codex", "--no-attach")
+    assert code == 0, err
+    h.wait_for_launch("codex")
+
+    with hold_session_start_lock(h.state_root) as release:
+        printed = CliThread(h, "attach", "--print-command")
+        reattach = CliThread(h, "coord", "--no-attach", "--json")
+        try:
+            code, out, err = printed.finish(timeout=10)
+            assert code == 0, err
+            assert "attach-session -t =agrein-default" in out
+            code, out, err = reattach.finish(timeout=10)
+            assert code == 0, err
+            assert json.loads(out)["tmux"]["started"] is False
+        except BaseException:
+            release()
+            raise
+
+        client = PtyClient(h, "attach")
+        try:
+            # Well under the lock timeout, so a client that waits for the lock cannot pass.
+            wait_for(
+                lambda: h.tmux("list-clients", "-F", "#{session_name}").stdout.split() == ["agrein-default"],
+                what="agrein attach to reach the running session while the lock is held",
+                timeout=10,
+            )
+            h.release("codex")
+            assert client.wait() == 0
+        finally:
+            client.kill()
+
+
+def test_session_start_lock_file_is_private_and_persists(tmp_path: Path) -> None:
+    lock = tmp_path / "coord-start.lock"
+    old_umask = os.umask(0)
+    try:
+        with coord_module._session_start_lock(tmp_path):
+            assert stat.S_IMODE(lock.lstat().st_mode) == 0o600
+    finally:
+        os.umask(old_umask)
+    inode = lock.lstat().st_ino
+
+    lock.chmod(0o644)
+    with coord_module._session_start_lock(tmp_path):
+        assert stat.S_IMODE(lock.lstat().st_mode) == 0o600
+    # Unlinking would let a waiter on the old inode and a newcomer on a new one both hold it.
+    assert lock.lstat().st_ino == inode
+
+
+def test_session_start_lock_is_not_taken_on_the_state_directory(tmp_path: Path) -> None:
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    entered = threading.Event()
+
+    def take() -> None:
+        with coord_module._session_start_lock(tmp_path):
+            entered.set()
+
+    thread = threading.Thread(target=take, daemon=True)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        thread.start()
+        assert entered.wait(5), "a read-only lock on the state directory blocked session starts"
+    finally:
+        os.close(fd)
+        thread.join(5)
+
+
+@pytest.mark.parametrize("refusal", ["lstat", "O_NOFOLLOW"])
+@pytest.mark.parametrize("dangling", [False, True], ids=["existing-target", "dangling"])
+def test_session_start_lock_refuses_a_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str, dangling: bool
+) -> None:
+    victim = tmp_path / "victim"
+    if not dangling:
+        victim.write_text("keep me\n", encoding="utf-8")
+        victim.chmod(0o644)
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    (state_root / "coord-start.lock").symlink_to(victim)
+    if refusal == "O_NOFOLLOW":
+        # A link planted after the lstat check must still be refused by the open itself.
+        monkeypatch.setattr(coord_module, "refuse_symlink", lambda *a, **k: None, raising=False)
+
+    with pytest.raises(AgReinError, match="refusing symlink"):
+        with coord_module._session_start_lock(state_root):
+            pass
+    if dangling:
+        assert not os.path.lexists(victim)
+    else:
+        assert victim.read_text(encoding="utf-8") == "keep me\n"
+        assert stat.S_IMODE(victim.stat().st_mode) == 0o644
+
+
+def test_session_start_lock_file_is_a_known_lock_not_evidence_of_a_store(tmp_path: Path) -> None:
+    capture = tmp_path / "project"
+    capture.mkdir()
+    store = tmp_path / "state"
+    store.mkdir()
+    lock = store / "coord-start.lock"
+    lock.touch(mode=0o600)
+    assert validate_store_dir(store, capture) == store
+
+    unrelated = store / "notes.txt"
+    unrelated.write_text("not agrein state\n", encoding="utf-8")
+    with pytest.raises(AgReinError, match="refusing unrelated existing directory"):
+        validate_store_dir(store, capture)
+
+    unrelated.unlink()
+    lock.unlink()
+    lock.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(AgReinError, match="refusing symlink"):
+        validate_store_dir(store, capture)
+
+
+# ---------------------------------------------------------------------------
+# Fixture teardown
+# ---------------------------------------------------------------------------
+
+
+@requires_tmux
+@pytest.mark.parametrize(
+    ("survivor", "signals"),
+    [("unreachable", ["SIGTERM"]), ("wedged", ["SIGTERM", "SIGKILL"])],
+)
+def test_teardown_stops_a_recorded_server_that_survives_kill_server(
+    harness: TmuxHarness, survivor: str, signals: list[str]
+) -> None:
+    h = harness
+    created = h.tmux("new-session", "-d", "-s", "survivor", "--", "sleep", "600")
+    assert created.returncode == 0, created.stderr
+    h.record_server_pid()
+    (pid,) = h.server_pids
+    hidden = h.socket_path.with_name("hidden")
+    try:
+        if survivor == "unreachable":
+            h.socket_path.rename(hidden)  # kill-server can no longer connect
+        else:
+            os.kill(pid, signal.SIGSTOP)  # kill-server hangs, and SIGTERM stays pending
+        leaks = h.stop_server(timeout=1.0)
+        assert _process_start_time(pid) is None, "the tmux server is still running"
+        sent = [f"tmux server {pid} survived kill-server; sent {name}" for name in signals]
+        assert [leak for leak in leaks if "survived kill-server" in leak] == sent
+        assert not any("still running" in leak for leak in leaks)
+    finally:
+        if h.surviving_server_pids():
+            os.kill(pid, signal.SIGKILL)
+        hidden.unlink(missing_ok=True)
 
 
 def _pid_alive(pid: int) -> bool:
