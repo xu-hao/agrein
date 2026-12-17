@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shlex
 import stat
+from typing import BinaryIO
 
 from .config import Config, load_config
 from .files import atomic_write, refuse_symlink
@@ -560,7 +561,8 @@ def _subagent_transcript_path(
 ) -> Path | None:
     """Locate the subagent's own transcript; ``None`` when the payload names none.
 
-    Raises ``_UntrustedTranscript`` for symlinks, ``..`` components, and unsafe names.
+    Raises ``_UntrustedTranscript`` for ``..`` components, unsafe names, and non-``.jsonl`` paths.
+    Symlinks are judged when the file is opened, by ``_open_subagent_transcript``.
     """
     if host == "claude":
         raw = _first_nonempty_str(payload, ("agent_transcript_path", "agentTranscriptPath"))
@@ -582,10 +584,39 @@ def _subagent_transcript_path(
         return None
     if "\0" in raw or ".." in Path(raw).parts:
         raise _UntrustedTranscript
-    path = _resolve_hook_path(raw, base_dir=base_dir)
-    if path is None or path.suffix != ".jsonl":
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = base_dir / path
+    if path.suffix != ".jsonl":
         raise _UntrustedTranscript
     return path
+
+
+def _open_subagent_transcript(path: Path) -> BinaryIO | None:
+    """Open a subagent transcript for reading; ``None`` when it does not exist yet.
+
+    The transcript file and its immediate directory must not be symlinks: ``O_NOFOLLOW`` makes
+    the kernel refuse either one. The file is opened relative to the directory descriptor from
+    the first open, so it is read from the same directory that was checked. Symlinks above that
+    directory (a symlinked ``~/.claude`` or ``~/.codex``, or macOS ``/var``) are host storage
+    and are followed. A FIFO, socket, or directory named like a transcript is refused without
+    blocking.
+    """
+    try:
+        dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(dir_fd)
+    handle = os.fdopen(fd, "rb")
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        handle.close()
+        raise _UntrustedTranscript
+    return handle
 
 
 def _read_subagent_prompt_route_ids(
@@ -599,20 +630,17 @@ def _read_subagent_prompt_route_ids(
 
     ``None`` means there is no transcript yet (none named, missing, or empty); an empty set
     means the prompt was read and carries no ``agroute-route:`` token. A transcript that is
-    unsafe, unreadable, another agent's, or has no prompt within the head bound raises
-    ``_UntrustedTranscript``.
+    a symlink, not a regular file, unreadable, another agent's, or has no prompt within the
+    head bound raises ``_UntrustedTranscript``.
     """
     try:
         path = _subagent_transcript_path(host, payload, subagent_sid=subagent_sid, base_dir=base_dir)
         if path is None:
             return None
-        try:
-            mode = path.stat().st_mode
-        except FileNotFoundError:
+        handle = _open_subagent_transcript(path)
+        if handle is None:
             return None
-        if not stat.S_ISREG(mode):
-            raise _UntrustedTranscript
-        with path.open("rb") as handle:
+        with handle:
             remaining = _SUBAGENT_HEAD_BYTES
             for index in range(_SUBAGENT_HEAD_LINES):
                 line = handle.readline(remaining)
@@ -635,7 +663,7 @@ def _read_subagent_prompt_route_ids(
                 if texts:
                     return set(_ROUTE_TOKEN_RE.findall("\n".join(texts)))
     except (OSError, RuntimeError, ValueError) as exc:
-        # EACCES from stat/open/is_symlink, an unresolvable ``~user``, a symlink loop.
+        # EACCES or ELOOP (a symlinked transcript) from open, an unresolvable ``~user``.
         raise _UntrustedTranscript from exc
     raise _UntrustedTranscript
 

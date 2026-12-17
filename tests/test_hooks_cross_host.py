@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shlex
 import sqlite3
+import threading
 
 import pytest
 
@@ -3283,6 +3284,155 @@ def test_untrusted_codex_rollout_does_not_take_the_single_routed_dispatch(tmp_pa
     assert "'leaf-worker'" in _denial_reason(
         _subagent_pre_tool(repo, "codex", "cx-leaf", "spawn_agent", call, turn_id="t-2", transcript_path=str(own))
     )
+
+
+def _symlinked_host_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_dir: str) -> Path:
+    """Make ``<tmp>/home/<host_dir>`` a symlink into separate storage and point ``HOME`` at ``home``.
+
+    Everything lives under *tmp_path*: the real ``~/.claude`` and ``~/.codex`` are never touched.
+    """
+    home = tmp_path / "home"
+    storage = tmp_path / "storage" / host_dir.lstrip(".")
+    storage.mkdir(parents=True)
+    home.mkdir()
+    (home / host_dir).symlink_to(storage, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+@pytest.mark.parametrize("location", ["derived", "agent_transcript_path", "agentTranscriptPath"])
+@pytest.mark.parametrize("parallel", [False, True], ids=["single", "parallel"])
+def test_claude_subagent_under_symlinked_claude_home_binds_and_is_denied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, location: str, parallel: bool
+) -> None:
+    """A symlinked ``~/.claude`` is host storage, not a symlinked transcript: the routed leaf binds."""
+    repo = init_git_repo(tmp_path / "repo")
+    routes = {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}}
+    if parallel:
+        routes = {"route-aaaaaaaaaaaa": {"role": "reviewer", "ticket": "#60"}, **routes}
+    _admit_parallel(repo, "claude", routes)
+    home = _symlinked_host_home(tmp_path, monkeypatch, ".claude")
+    parent = home / ".claude" / "projects" / "repo" / "root.jsonl"
+    child = parent.with_suffix("") / "subagents" / "agent-child-b.jsonl"
+    _claude_child_transcript(child, "child-b", "Implement #61\n\nagroute-route: route-bbbbbbbbbbbb")
+    extra: dict[str, object] = {"transcript_path": str(parent)} if location == "derived" else {location: str(child)}
+
+    reason = _denial_reason(_subagent_pre_tool(repo, "claude", "child-b", "Agent", {"prompt": "nested"}, **extra))
+    assert "'leaf-worker'" in reason and "#61" in reason and "cannot delegate" in reason
+    assert _bound_sessions(repo) == {"child-b": "leaf-worker"}
+
+
+@pytest.mark.parametrize("parallel", [False, True], ids=["single", "parallel"])
+def test_codex_subagent_under_symlinked_codex_home_binds_and_is_denied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parallel: bool
+) -> None:
+    """A symlinked ``~/.codex`` is host storage, not a symlinked rollout: the routed leaf binds."""
+    repo = init_git_repo(tmp_path / "repo")
+    routes = {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}}
+    if parallel:
+        routes = {"route-aaaaaaaaaaaa": {"role": "reviewer", "ticket": "#60"}, **routes}
+    _admit_parallel(repo, "codex", routes)
+    home = _symlinked_host_home(tmp_path, monkeypatch, ".codex")
+    rollout = _codex_rollout(
+        home / ".codex" / "sessions" / "2026" / "12" / "17" / "rollout-cx-leaf.jsonl",
+        "cx-leaf",
+        "Do the work.\n\nagroute-route: route-bbbbbbbbbbbb",
+    )
+
+    reason = _denial_reason(
+        _subagent_pre_tool(
+            repo, "codex", "cx-leaf", "spawn_agent", {"message": "nested"}, turn_id="t-1", transcript_path=str(rollout)
+        )
+    )
+    assert "'leaf-worker'" in reason and "#61" in reason and "cannot delegate" in reason
+    assert _bound_sessions(repo) == {"cx-leaf": "leaf-worker"}
+
+
+@pytest.mark.parametrize("case", ["symlinked-leaf", "symlinked-subagents-directory"])
+def test_symlinked_claude_transcript_under_symlinked_home_still_binds_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _admit_parallel(repo, "claude", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
+    home = _symlinked_host_home(tmp_path, monkeypatch, ".claude")
+    parent = home / ".claude" / "projects" / "repo" / "root.jsonl"
+    subagents = parent.with_suffix("") / "subagents"
+    prompt = "Implement #61\n\nagroute-route: route-bbbbbbbbbbbb"
+    real_dir = tmp_path / "elsewhere" / "subagents"
+    if case == "symlinked-leaf":
+        subagents.mkdir(parents=True)
+        real = _claude_child_transcript(real_dir / "agent-child-b.jsonl", "child-b", prompt)
+        (subagents / real.name).symlink_to(real)
+    else:
+        _claude_child_transcript(real_dir / "agent-child-b.jsonl", "child-b", prompt)
+        parent.with_suffix("").mkdir(parents=True)
+        subagents.symlink_to(real_dir, target_is_directory=True)
+
+    assert _subagent_pre_tool(
+        repo, "claude", "child-b", "Agent", {"prompt": "nested"}, transcript_path=str(parent)
+    ) == {}
+    assert _bound_sessions(repo) == {}
+    assert [d["status"] for d in status_json(repo)["admitted_dispatches"]] == ["admitted"]
+
+
+@pytest.mark.parametrize("case", ["symlinked-leaf", "symlinked-day-directory"])
+def test_symlinked_codex_rollout_under_symlinked_home_still_binds_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _admit_parallel(repo, "codex", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
+    home = _symlinked_host_home(tmp_path, monkeypatch, ".codex")
+    day = home / ".codex" / "sessions" / "2026" / "12" / "17"
+    real_dir = tmp_path / "elsewhere"
+    rollout = _codex_rollout(real_dir / "rollout-cx-leaf.jsonl", "cx-leaf", "agroute-route: route-bbbbbbbbbbbb")
+    if case == "symlinked-leaf":
+        day.mkdir(parents=True)
+        (day / rollout.name).symlink_to(rollout)
+    else:
+        day.parent.mkdir(parents=True)
+        day.symlink_to(real_dir, target_is_directory=True)
+
+    assert _subagent_pre_tool(
+        repo,
+        "codex",
+        "cx-leaf",
+        "spawn_agent",
+        {"message": "nested"},
+        turn_id="t-1",
+        transcript_path=str(day / rollout.name),
+    ) == {}
+    assert _bound_sessions(repo) == {}
+    assert [d["status"] for d in status_json(repo)["admitted_dispatches"]] == ["admitted"]
+
+
+@pytest.mark.parametrize("kind", ["fifo", "directory"])
+def test_non_regular_claude_transcript_binds_nothing_and_never_blocks(tmp_path: Path, kind: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _admit_parallel(repo, "claude", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
+    parent = tmp_path / "projects" / "root.jsonl"
+    subagents = parent.with_suffix("") / "subagents"
+    subagents.mkdir(parents=True)
+    target = subagents / "agent-child-x.jsonl"
+    if kind == "fifo":
+        os.mkfifo(target)
+    else:
+        target.mkdir()
+
+    outcome: list[dict[str, object]] = []
+    # Opening a FIFO without O_NONBLOCK waits for a writer forever: run the call off the main thread
+    # so a regression fails this test instead of hanging the whole suite.
+    caller = threading.Thread(
+        target=lambda: outcome.append(
+            _subagent_pre_tool(repo, "claude", "child-x", "Agent", {"prompt": "nested"}, transcript_path=str(parent))
+        ),
+        daemon=True,
+    )
+    caller.start()
+    caller.join(timeout=30)
+    assert not caller.is_alive(), "the hook blocked on a non-regular transcript"
+    assert outcome == [{}]
+    assert _bound_sessions(repo) == {}
+    assert [d["status"] for d in status_json(repo)["admitted_dispatches"]] == ["admitted"]
 
 
 def _root_spawn_post_tool(repo: Path, host: str, child: str, prompt: str, status: str | None) -> None:

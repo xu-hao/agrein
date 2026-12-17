@@ -350,8 +350,11 @@ errors so broken payloads never block interactive sessions:
     `<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl` on Claude Code,
     and the rollout at `transcript_path` on Codex. Only a bounded head is read, developer
     messages and injected `AGENTS.md` / environment context are skipped. A transcript is
-    untrusted, and binds nothing, if its path has symlinks or `..` components, it cannot be
-    read, it identifies another agent, or it has content but no prompt within that head.
+    untrusted, and binds nothing, if its path has `..` components, if the transcript file or
+    its immediate directory is a symlink or the transcript is not a regular file, if it cannot
+    be read, if it identifies another agent, or if it has content but no prompt within that
+    head. Symlinked parent directories such as a symlinked `~/.claude` or `~/.codex` are
+    host storage and are followed.
   - A prompt with exactly one `agroute-route: route-<12hex>` token binds the admitted
     dispatch with that route ID under the parent or one of its active coordinator
     descendants, including when several dispatches are admitted in parallel. A token

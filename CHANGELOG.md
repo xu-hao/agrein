@@ -9,8 +9,10 @@
   and Codex subagents bind to their exact admitted dispatch by the
   `agroute-route: route-<id>` token in their own initial prompt, so coordinators should
   include that token in every routed native subagent prompt; the matched role still
-  applies when the session cannot be registered. Symlinked, unreadable, or foreign
-  transcripts bind nothing, and a tokenless `Agent` / `spawn_agent` call no longer takes
+  applies when the session cannot be registered. A transcript whose file or immediate
+  directory is a symlink, that is not a regular file, that is unreadable, or that is foreign
+  binds nothing, while symlinked parent directories such as `~/.claude` or `~/.codex` are
+  followed. A tokenless `Agent` / `spawn_agent` call no longer takes
   or releases a routed dispatch outside `require_routed_spawns` (`#69`).
 - Fix a race when several processes initialize the same state directory at once:
   a read that started before the lock files existed could fail with `store belongs
