@@ -3,7 +3,7 @@
 project = "agrein"
 author = "agrein contributors"
 copyright = "2026, agrein contributors"
-release = "0.7.0"
+release = "0.8.0"
 extensions = ["myst_parser"]
 html_theme = "furo"
 exclude_patterns = ["_build"]
