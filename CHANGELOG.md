@@ -9,6 +9,11 @@
   admitted dispatch by the `agroute-route: route-<id>` token in their own initial
   prompt, so coordinators should include that token in every routed native subagent
   prompt (`#69`).
+- Fix a race when several processes initialize the same state directory at once:
+  a read that started before the lock files existed could fail with `store belongs
+  to another project` or `refusing unrelated existing directory`, or query a
+  database whose schema was not committed yet. Such a read now reruns under the
+  shared lock; read-only commands still create no directories or lock files (`#80`).
 - Run `agrein coord` / `agrein attach` inside a required, isolated tmux server
   (`tmux -L agrein-<hash>` with an atomically written `<state-root>/tmux.conf`;
   never your own tmux server or `~/.tmux.conf`) and fail closed when `tmux` is

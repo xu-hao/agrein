@@ -1,7 +1,7 @@
 """Worktree-aware project capture roots and durable state store identity."""
 
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import fcntl
 import json
@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+from typing import TypeVar
 
 from .files import atomic_write, refuse_symlink
 from .validation import AgReinError
@@ -18,6 +19,7 @@ PROJECT_FORMAT = "agrein-project-v1"
 STORE_FORMAT = "agrein-store-v1"
 DATABASE_NAME = "topology.sqlite3"
 _HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
+_T = TypeVar("_T")
 
 KNOWN_STORE_ENTRIES: frozenset[str] = frozenset(
     {
@@ -180,11 +182,46 @@ def store_locked(raw_store: Path, capture_root: Path, *, write: bool = False) ->
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+@contextmanager
+def _consistent_read(
+    lock_paths: tuple[Path, ...], read: Callable[[ExitStack], _T]
+) -> Iterator[_T]:
+    """Yield ``read(stack)`` from a pass that no first writer overlapped.
+
+    Readers skip a lock file that does not exist yet. Writers create each lock file before
+    changing anything it guards and never delete it, so a lockless pass is valid only if
+    the files it found absent are still absent afterwards. Otherwise its result *or error*
+    is discarded and the pass reruns, now waiting on the lock that appeared.
+
+    Locks that *read* enters on *stack* stay held for the ``with`` body.
+    """
+    # Every retry finds at least one more lock file present than the pass before it.
+    for _ in range(len(lock_paths) + 1):
+        absent = [path for path in lock_paths if not os.path.lexists(path)]
+        with ExitStack() as stack:
+            try:
+                result = read(stack)
+            except (AgReinError, OSError):
+                if not any(map(os.path.lexists, absent)):
+                    raise
+                continue
+            if any(map(os.path.lexists, absent)):
+                continue
+            yield result
+            return
+    raise AgReinError("state: lock files kept changing during a read; retry the command")
+
+
 def validate_store_dir(raw_store: Path, capture_root: Path, *, locked: bool = False) -> Path:
     """Validate *raw_store* as a safe agrein state directory and return its resolved path."""
     if not locked:
-        with store_locked(raw_store, capture_root) as store:
+        def read(stack: ExitStack) -> Path:
+            store = stack.enter_context(store_locked(raw_store, capture_root))
             return validate_store_dir(store, capture_root, locked=True)
+
+        lock_path = _check_non_symlink_path(raw_store) / "store.lock"
+        with _consistent_read((lock_path,), read) as store:
+            return store
     store = _check_non_symlink_path(raw_store, label="state")
     resolved_capture = capture_root.resolve()
     if resolved_capture.is_relative_to(store):
@@ -255,17 +292,40 @@ def read_store_project(state_root: Path) -> str | None:
 
 def check_identity(roots: StateRoots) -> None:
     """Verify that *roots.state_root* belongs to *roots.capture_root* (or is unclaimed)."""
+    # Read in the reverse of claim()'s write order, so seeing its store.json
+    # guarantees seeing the identity it wrote first.
+    store_project = read_store_project(roots.state_root)
     identity = read_identity(roots.identity_path)
     if roots.project_identity and roots.project_identity != identity:
         raise AgReinError("state: this project's identity changed or is missing")
     roots.project_identity = identity
-    store_project = read_store_project(roots.state_root)
-    if store_project is not None:
-        if not identity or store_project != identity:
-            raise AgReinError(
-                "state: store belongs to another project or lacks this project's "
-                f"identity: {roots.state_root}"
-            )
+    if store_project is not None and store_project != identity:
+        raise AgReinError(
+            "state: store belongs to another project or lacks this project's "
+            f"identity: {roots.state_root}"
+        )
+
+
+@contextmanager
+def read_locked(roots: StateRoots, inspect: Callable[[], _T]) -> Iterator[_T]:
+    """Validate *roots* for reading and yield ``inspect()`` from the same consistent pass.
+
+    Creates nothing on disk. The identity lock is released before the ``with`` body; the
+    store lock, if the store has one, is held through it.
+    """
+    known_identity = roots.project_identity
+
+    def read(stack: ExitStack) -> _T:
+        roots.project_identity = known_identity  # Forget what a discarded pass observed.
+        stack.enter_context(store_locked(roots.state_root, roots.capture_root))
+        with identity_locked(roots, write=False):
+            validate_store_dir(roots.state_root, roots.capture_root, locked=True)
+            check_identity(roots)
+        return inspect()
+
+    lock_paths = (roots.state_root / "store.lock", roots.identity_path.with_suffix(".lock"))
+    with _consistent_read(lock_paths, read) as result:
+        yield result
 
 
 def resolve_roots(
@@ -317,11 +377,8 @@ def resolve_roots(
         git_common_dir=common,
         repo_slug=repository_slug(start, env=env_map) if common is not None else None,
     )
-    with store_locked(roots.state_root, capture_root):
-        with identity_locked(roots, write=False):
-            validate_store_dir(roots.state_root, capture_root, locked=True)
-            check_identity(roots)
-    return roots
+    with read_locked(roots, lambda: None):
+        return roots
 
 
 @contextmanager
