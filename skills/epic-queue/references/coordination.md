@@ -31,7 +31,10 @@ brief covering the explicit assignment that determines the worker's role
 `agrein`, pass matching `--meta role=<epic-coordinator|leaf-worker|reviewer>`
 (`--meta epic=#N`, `--meta ticket=#M`, plus `--replaces <route_id>` or
 `--meta handoff=true` for handoffs) so `agrein pre-plan` and `agrein hook` bind
-the spawned child session automatically:
+the spawned child session automatically. For a routed native subagent, also put
+that dispatch's own `agroute-route: route-<id>` token (and no other) in its prompt:
+parallel subagents bind by this token, and `agrein hook` enforces no role on a
+subagent it cannot bind.
 
 - **Ticket & parent:** stable, unambiguous ticket reference plus a sentence describing
   the work, and verified owning epic (or the project-approved hierarchy alternative).

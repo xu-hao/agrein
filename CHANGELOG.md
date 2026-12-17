@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `agrein hook pre-tool` no longer guesses `leaf-worker` or `reviewer` for a subagent
+  with no bound session and no applicable `AGREIN_ROLE`: ad-hoc, unrouted, stale, and
+  ambiguous subagents may delegate unless `[policy] require_routed_spawns = true`
+  blocks the spawn. Parallel Claude Code and Codex subagents bind to their exact
+  admitted dispatch by the `agroute-route: route-<id>` token in their own initial
+  prompt, so coordinators should include that token in every routed native subagent
+  prompt (`#69`).
 - Run `agrein coord` / `agrein attach` inside a required, isolated tmux server
   (`tmux -L agrein-<hash>` with an atomically written `<state-root>/tmux.conf`;
   never your own tmux server or `~/.tmux.conf`) and fail closed when `tmux` is
