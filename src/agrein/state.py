@@ -18,8 +18,14 @@ from .validation import AgReinError
 PROJECT_FORMAT = "agrein-project-v1"
 STORE_FORMAT = "agrein-store-v1"
 DATABASE_NAME = "topology.sqlite3"
+COORD_START_LOCK_NAME = "coord-start.lock"
 _HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
 _T = TypeVar("_T")
+
+# Lock files may exist in an unclaimed store, but are not evidence that a directory is a store.
+_LOCK_ENTRIES: frozenset[str] = frozenset(
+    {"agrein-project.lock", "store.lock", COORD_START_LOCK_NAME}
+)
 
 KNOWN_STORE_ENTRIES: frozenset[str] = frozenset(
     {
@@ -29,8 +35,7 @@ KNOWN_STORE_ENTRIES: frozenset[str] = frozenset(
         f"{DATABASE_NAME}-journal",
         "store.json",
         "agrein-project.json",
-        "agrein-project.lock",
-        "store.lock",
+        *_LOCK_ENTRIES,
     }
 )
 
@@ -236,8 +241,8 @@ def validate_store_dir(raw_store: Path, capture_root: Path, *, locked: bool = Fa
             r"\.(?:store|agrein-project)\.json\.[^.]+\.tmp", name
         )
     }
-    meaningful = names - {"store.lock", "agrein-project.lock"} - temporary_names
-    if meaningful and not (meaningful & (KNOWN_STORE_ENTRIES - {"store.lock", "agrein-project.lock"})):
+    meaningful = names - _LOCK_ENTRIES - temporary_names
+    if meaningful and not (meaningful & (KNOWN_STORE_ENTRIES - _LOCK_ENTRIES)):
         raise AgReinError(f"state: refusing unrelated existing directory {store}")
     if DATABASE_NAME in names and "store.json" not in names:
         raise AgReinError(f"state: refusing unclaimed store at {store} (missing store.json)")

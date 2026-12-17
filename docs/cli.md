@@ -142,6 +142,12 @@ tmux server, never your own:
   `tmux-256color` with RGB, extended keys (CSI u where tmux supports it), passthrough,
   focus events, clipboard, mouse, a 10 ms escape time, and 50 000 lines of
   history.
+- **Session starts:** `agrein coord` and `agrein attach` that need to start a
+  session take an exclusive lock on `<state-root>/coord-start.lock` (mode `0600`,
+  symlinks refused, never deleted), so only one caller per state root starts a
+  session at a time. A caller that cannot get the lock within 20 seconds exits
+  with an error naming the file; retry it once the other call has finished.
+  Attaching to a session that is already running does not take the lock.
 - **Keys:** the prefix is `Ctrl+]` (`Ctrl+] d` detaches, `Ctrl+] Ctrl+]` sends a
   literal `Ctrl+]`), so an outer personal tmux keeps `Ctrl+B`. `TMUX` and
   `TMUX_PANE` are removed before running tmux, so `agrein coord` and

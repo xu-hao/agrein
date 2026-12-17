@@ -34,6 +34,10 @@
   and `agrein coord --no-attach` now starts the host TUI, detached in tmux.
   Targets tmux 3.4+ (tested on 3.4 only); `extended-keys-format csi-u` exists only in tmux 3.5+
   and is set with `-q`, so 3.4 skips it (`#77`).
+- Serialize coordinator session starts on a private `0600`
+  `<state-root>/coord-start.lock` (symlinks are refused) and wait at most 20
+  seconds for it before failing with an error that names the lock. Attaching to
+  a session that is already running does not take the lock (`#79`).
 
 ## 0.7.0 (2026-12-15)
 
