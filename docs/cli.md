@@ -369,7 +369,9 @@ errors so broken payloads never block interactive sessions:
     the ticket), no session is created but the dispatch's role still applies to the subagent.
   - A readable prompt without a token binds only a unique candidate dispatch that has
     no route ID yet. When no transcript is named, or the named one is missing or empty,
-    a unique candidate dispatch binds.
+    a unique candidate dispatch binds. Candidates are dispatches owned by the parent or
+    by one of its active child coordinators. An admitted dispatch with no owner session is
+    never a candidate: it binds only by its route token.
 
   A subagent that none of this resolves (ad-hoc, unrouted, stale, or ambiguous) is **not**
   assigned a guessed role: rule 1 does not apply to it, and only rule 2, when enabled,
@@ -384,5 +386,16 @@ errors so broken payloads never block interactive sessions:
   `kill`/`kill_all`, `TaskStop`, and `close_agent`. An `Agent` or `spawn_agent` call with no
   route token does not bind or release a dispatch that already has a route ID, unless
   `require_routed_spawns = true` admitted it as that dispatch's spawn.
-- `stop` & `session-end` — `stop` returns `{}`; `session-end` releases active session
-  ownership locks while retaining historical `leaf-worker` and `reviewer` roles.
+- `stop` & `session-end` — `stop` returns `{}`; `session-end` releases the ended session
+  and the active `epic-coordinator`, `leaf-worker`, and `reviewer` sessions below it
+  (following `parent_session_id` at any depth, including through sessions that already
+  ended), while retaining their historical roles. It also releases `bound` dispatches
+  those sessions own and same-host `admitted` dispatches owned by the released
+  descendants, unless another active session still backs the claim. A descendant
+  `workstream-coordinator` and its subtree are left alone, as are admissions for another
+  target host, which may belong to a detached CLI worker. A payload that carries a
+  subagent's `agent_id` ends only that subagent's subtree.
+
+  On resume, `session-start` reactivates a released `workstream-coordinator` session
+  unless a coordinator baton or its handoff history names that session and it no longer
+  holds a pending or active baton, for example after it handed off or released the baton.

@@ -12,7 +12,9 @@ import threading
 import pytest
 
 from agrein.cli import main as cli_main
+from agrein.config import load_config
 from agrein.hooks import infer_host, run_hook
+from agrein.store import TopologyStore
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -3519,3 +3521,583 @@ def test_subagent_prompt_is_read_only_within_the_head_bound(tmp_path: Path, boun
     else:
         assert "'leaf-worker'" in _denial_reason(result)
         assert _bound_sessions(repo) == {"child-b": "leaf-worker"}
+
+
+# ---------------------------------------------------------------------------
+# Root SessionEnd releases the sessions and claims it owns
+# ---------------------------------------------------------------------------
+
+
+def _hook(
+    repo: Path,
+    event: str,
+    payload: dict[str, object],
+    *,
+    host: str = "claude",
+    env: dict[str, str] | None = None,
+) -> dict[str, object]:
+    code, out, err = run_cli(
+        ["hook", event, "--host", host],
+        cwd=repo,
+        env=env,
+        stdin_text=json.dumps({"cwd": str(repo), **payload}),
+    )
+    assert code == 0, err
+    return json.loads(out)
+
+
+def _show_session(repo: Path, host: str, session_id: str) -> dict[str, object]:
+    code, out, err = run_cli(["session", "show", "--host", host, "--session-id", session_id, "--json"], cwd=repo)
+    assert code == 0, err
+    return json.loads(out)
+
+
+def _register(repo: Path, session_id: str, *args: str, host: str = "claude") -> None:
+    code, _, err = run_cli(["session", "register", "--host", host, "--session-id", session_id, *args], cwd=repo)
+    assert code == 0, err
+
+
+def _replan(repo: Path, ticket: str, *, host: str = "claude") -> tuple[int, str]:
+    payload = make_pre_plan_payload(
+        repo,
+        decision_id="dec-replan",
+        host_agent=host,
+        target_agent=host,
+        meta={"role": "leaf-worker", "ticket": ticket},
+        owner_session={"host": host, "session_id": "root-next"},
+        evaluated_at="2026-12-15T11:00:00Z",
+    )
+    code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))
+    return code, err
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_root_session_end_releases_foreground_child_whose_outer_post_tool_never_fired(
+    tmp_path: Path, host: str
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _hook(repo, "session-start", {"session_id": "root"}, host=host)
+    _admit_parallel(repo, host, {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
+
+    # The child's first hook registers it; the host dies before PostToolUse(Agent/spawn_agent).
+    _hook(
+        repo,
+        "pre-tool",
+        {"session_id": "root", "agent_id": "child-61", "tool_name": "Bash", "tool_input": {"command": "pytest -q"}},
+        host=host,
+    )
+    assert _bound_sessions(repo) == {"child-61": "leaf-worker"}
+    code, err = _replan(repo, "#61", host=host)
+    assert code != 0 and "already actively owned" in err
+
+    assert _hook(repo, "session-end", {"session_id": "root"}, host=host) == {}
+
+    st = status_json(repo)
+    assert st["active_sessions"] == []
+    assert st["admitted_dispatches"] == []
+    child = _show_session(repo, host, "child-61")
+    assert (child["status"], child["role"], child["parent_session_id"]) == ("released", "leaf-worker", "root")
+    code, err = _replan(repo, "#61", host=host)
+    assert code == 0, err
+
+
+@pytest.mark.parametrize("coordinator", ["still-active", "already-completed"])
+def test_root_session_end_releases_grandchildren_of_an_epic_coordinator(
+    tmp_path: Path, coordinator: str
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _hook(repo, "session-start", {"session_id": "root"})
+    _register(repo, "epic-58", "--role", "epic-coordinator", "--epic", "#58", "--parent-session-id", "root")
+    _register(repo, "leaf-61", "--role", "leaf-worker", "--ticket", "#61", "--parent-session-id", "epic-58")
+    _register(repo, "deep-epic", "--role", "epic-coordinator", "--epic", "#59", "--parent-session-id", "epic-58")
+    _register(repo, "leaf-62", "--role", "leaf-worker", "--ticket", "#62", "--parent-session-id", "deep-epic")
+    if coordinator == "already-completed":
+        code, _, err = run_cli(
+            ["session", "release", "--host", "claude", "--session-id", "epic-58", "--status", "completed"], cwd=repo
+        )
+        assert code == 0, err
+
+    _hook(repo, "session-end", {"session_id": "root"})
+
+    assert status_json(repo)["active_sessions"] == []
+    expected = "completed" if coordinator == "already-completed" else "released"
+    assert _show_session(repo, "claude", "epic-58")["status"] == expected
+    for sid in ("leaf-61", "deep-epic", "leaf-62"):
+        assert _show_session(repo, "claude", sid)["status"] == "released"
+    code, err = _replan(repo, "#61")
+    assert code == 0, err
+
+
+def test_root_session_end_releases_children_after_the_root_row_was_already_released(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _hook(repo, "session-start", {"session_id": "root"})
+    _register(repo, "leaf-61", "--role", "leaf-worker", "--ticket", "#61", "--parent-session-id", "root")
+    assert run_cli(["session", "release", "--host", "claude", "--session-id", "root"], cwd=repo)[0] == 0
+
+    _hook(repo, "session-end", {"session_id": "root"})
+
+    assert status_json(repo)["active_sessions"] == []
+
+
+def test_root_session_end_releases_native_claims_owned_by_its_dead_children(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _hook(repo, "session-start", {"session_id": "root"})
+    _register(repo, "epic-58", "--role", "epic-coordinator", "--epic", "#58", "--parent-session-id", "root")
+    for decision, target, ticket in (("dec-native", "claude", "#61"), ("dec-cli", "codex", "#63")):
+        payload = make_pre_plan_payload(
+            repo,
+            decision_id=decision,
+            host_agent="claude",
+            target_agent=target,
+            meta={"role": "leaf-worker", "ticket": ticket},
+            owner_session={"host": "claude", "session_id": "epic-58"},
+        )
+        code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))
+        assert code == 0, err
+
+    _hook(repo, "session-end", {"session_id": "root"})
+
+    # A dead subagent can never spawn its native claim. A cross-host claim may belong to a
+    # detached CLI worker, so it is left for route close or `agrein dispatch release`.
+    assert [d["decision_id"] for d in status_json(repo)["admitted_dispatches"]] == ["dec-cli"]
+    code, err = _replan(repo, "#61")
+    assert code == 0, err
+
+
+def test_root_session_end_releases_a_bound_dispatch_that_never_got_a_child_row(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _hook(repo, "session-start", {"conversationId": "root"}, host="agy")
+    payload = make_pre_plan_payload(
+        repo,
+        meta={"role": "leaf-worker", "ticket": "#61"},
+        owner_session={"host": "agy", "session_id": "root"},
+    )
+    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))[0] == 0
+    _hook(
+        repo,
+        "post-tool",
+        {"conversationId": "root", "toolCall": {"name": "swarm", "args": {"action": "add", "name": "w-61"}}},
+        host="agy",
+    )
+    disp, = status_json(repo)["admitted_dispatches"]
+    assert (disp["status"], disp["worker_name"]) == ("bound", "w-61")
+
+    _hook(repo, "session-end", {"conversationId": "root"}, host="agy")
+
+    assert status_json(repo)["admitted_dispatches"] == []
+    code, err = _replan(repo, "#61", host="agy")
+    assert code == 0, err
+
+
+def test_session_end_leaves_other_roots_children_and_coordinator_sessions_alone(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _hook(repo, "session-start", {"session_id": "root"})
+    _hook(repo, "session-start", {"session_id": "other"})
+    _register(repo, "mine", "--role", "leaf-worker", "--ticket", "#61", "--parent-session-id", "root")
+    _register(repo, "theirs", "--role", "leaf-worker", "--ticket", "#62", "--parent-session-id", "other")
+    _register(repo, "successor", "--role", "workstream-coordinator", "--parent-session-id", "root")
+    _register(repo, "successor-child", "--role", "leaf-worker", "--ticket", "#63", "--parent-session-id", "successor")
+
+    _hook(repo, "session-end", {"session_id": "root"})
+
+    active = {s["session_id"] for s in status_json(repo)["active_sessions"]}
+    assert active == {"other", "theirs", "successor", "successor-child"}
+
+
+def test_session_end_scoped_to_a_subagent_releases_only_that_subagents_subtree(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _hook(repo, "session-start", {"session_id": "root"})
+    _register(repo, "epic-58", "--role", "epic-coordinator", "--epic", "#58", "--parent-session-id", "root")
+    _register(repo, "leaf-61", "--role", "leaf-worker", "--ticket", "#61", "--parent-session-id", "epic-58")
+    _register(repo, "sibling", "--role", "leaf-worker", "--ticket", "#62", "--parent-session-id", "root")
+
+    _hook(repo, "session-end", {"session_id": "root", "agent_id": "epic-58"})
+
+    assert {s["session_id"] for s in status_json(repo)["active_sessions"]} == {"root", "sibling"}
+
+
+# ---------------------------------------------------------------------------
+# Ownerless admitted dispatches bind only by route token
+# ---------------------------------------------------------------------------
+
+
+def _admit_ownerless(repo: Path, host: str, route_id: str | None) -> None:
+    payload = make_pre_plan_payload(
+        repo,
+        decision_id="dec-ownerless",
+        host_agent=host,
+        target_agent=host,
+        meta={"role": "leaf-worker", "ticket": "#61"},
+        owner_session=None,
+    )
+    code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))
+    assert code == 0, err
+    if route_id is not None:
+        write_router_events(
+            repo / ".git" / "agroute",
+            [
+                {
+                    "format": "agroute-route-v1",
+                    "route_id": route_id,
+                    "decision_id": "dec-ownerless",
+                    "host_agent": host,
+                    "target_agent": host,
+                    "created_at": payload["evaluated_at"],
+                    "owner_session": None,
+                    "meta": {"role": "leaf-worker", "ticket": "#61"},
+                }
+            ],
+        )
+
+
+@pytest.mark.parametrize("event", ["pre-tool", "post-tool"])
+@pytest.mark.parametrize(
+    "routed,transcript",
+    [(True, "absent"), (False, "absent"), (False, "tokenless")],
+    ids=["routed-no-transcript", "unrouted-no-transcript", "unrouted-tokenless-prompt"],
+)
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_unrelated_subagents_first_hook_does_not_claim_an_ownerless_dispatch(
+    tmp_path: Path, host: str, event: str, routed: bool, transcript: str
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    for root in ("session-a", "session-b"):
+        _register(repo, root, "--role", "workstream-coordinator", host=host)
+    _admit_ownerless(repo, host, "route-aaaaaaaaaaaa" if routed else None)
+
+    payload: dict[str, object] = {
+        "session_id": "session-b",
+        "agent_id": "b-child",
+        "tool_name": "Bash",
+        "tool_input": {"command": "pytest -q"},
+    }
+    if transcript == "tokenless":
+        path = tmp_path / "b-child.jsonl"
+        if host == "claude":
+            payload["agent_transcript_path"] = str(_claude_child_transcript(path, "b-child", "explore"))
+        else:
+            payload["transcript_path"] = str(_codex_rollout(path, "b-child", "explore"))
+    assert _hook(repo, event, payload, host=host) == {}
+
+    active = {s["session_id"] for s in status_json(repo)["active_sessions"]}
+    assert active == {"session-a", "session-b"}
+    disp, = status_json(repo)["admitted_dispatches"]
+    assert (disp["status"], disp["owner_session_id"]) == ("admitted", None)
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_owning_sessions_routed_spawn_binds_after_an_unrelated_subagent_ran_first(
+    tmp_path: Path, host: str
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
+    for root in ("session-a", "session-b"):
+        _register(repo, root, "--role", "workstream-coordinator", host=host)
+    _admit_ownerless(repo, host, "route-aaaaaaaaaaaa")
+
+    _hook(
+        repo,
+        "pre-tool",
+        {"session_id": "session-b", "agent_id": "b-child", "tool_name": "Bash", "tool_input": {"command": "ls"}},
+        host=host,
+    )
+
+    prompt = "Implement #61\n\nagroute-route: route-aaaaaaaaaaaa"
+    spawn = "Agent" if host == "claude" else "spawn_agent"
+    assert _hook(
+        repo, "pre-tool", {"session_id": "session-a", "tool_name": spawn, "tool_input": {"prompt": prompt}}, host=host
+    ) == {}
+
+    child: dict[str, object] = {
+        "session_id": "session-a",
+        "agent_id": "a-child",
+        "tool_name": "Bash",
+        "tool_input": {"command": "codex exec 'nested'"},
+    }
+    if host == "claude":
+        child["agent_transcript_path"] = str(_claude_child_transcript(tmp_path / "a.jsonl", "a-child", prompt))
+    else:
+        child["transcript_path"] = str(_codex_rollout(tmp_path / "a.jsonl", "a-child", prompt))
+    reason = _denial_reason(_hook(repo, "pre-tool", child, host=host))
+    assert "'leaf-worker'" in reason and "#61" in reason
+
+    bound = _show_session(repo, host, "a-child")
+    assert (bound["parent_session_id"], bound["route_id"], bound["ticket"]) == ("session-a", "route-aaaaaaaaaaaa", "#61")
+    disp, = status_json(repo)["admitted_dispatches"]
+    assert (disp["status"], disp["owner_session_id"]) == ("bound", "session-a")
+
+
+# ---------------------------------------------------------------------------
+# `$[ ... ]` and `${ ... }` are expansions, never heredoc openers
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo ${v:a<<b}\ncodex exec 'sneaky'",
+        "echo ${x:-a<<b}\ncodex exec 'sneaky'",
+        "echo ${x:-<<EOF}\ncodex exec 'sneaky'",
+        "echo ${x:-${y:-a<<b}}\ncodex exec 'sneaky'",
+        "echo ${x:-${y:-z} a<<b}\ncodex exec 'sneaky'",
+        "echo ${x:-'}' a<<b}\ncodex exec 'sneaky'",
+        'echo ${x:-"}" a<<b}\ncodex exec \'sneaky\'',
+        "echo ${x:-\\} a<<b}\ncodex exec 'sneaky'",
+        'echo "${x:-"a<<b"}"\ncodex exec \'sneaky\'',
+        "out=$(echo ${x:-) a<<b})\ncodex exec 'sneaky'",
+        "echo ${x:-$'\\''}; codex exec 'after ansi-c quote'; echo '}'",
+        "echo ${x:-$(echo ok) a<<b}\ncodex exec 'sneaky'",
+        "echo ${v#prefix}; codex exec 'after a pattern'",
+        "echo ${x:-$(codex exec 'inside default')}",
+        "echo ${x:-`codex exec 'inside backticks'`}",
+        "x=$[ 1 << n ]\ncodex exec 'sneaky'",
+        "x=$[1<<n]\ncodex exec 'sneaky'",
+        "x=$[ a[1] << n ]\ncodex exec 'sneaky'",
+        "x=$[ a[b[0]] + (n << m) ]\ncodex exec 'sneaky'",
+        "x=$[ (1 << 2) + ((3) << n) ]\ncodex exec 'sneaky'",
+        "x=$[ 1 +\n (n << m) ]\ncodex exec 'sneaky'",
+        "x=$[ $[ 1 << n ] << m ]\ncodex exec 'sneaky'",
+        "x=$[ ${n:-1} << m ]\ncodex exec 'sneaky'",
+        "out=$(echo $[ n << m ])\ncodex exec 'sneaky'",
+        "echo $[ $(codex exec 'inside arithmetic') << 2 ]",
+        "(( x = ${n:-1} << m ))\ncodex exec 'sneaky'",
+        "x=$(( ${n:-1} << m ))\ncodex exec 'sneaky'",
+        "cat <<EOF\n${x:-a<<b}\nEOF\ncodex exec 'after heredoc'",
+        "echo \\${x; codex exec 'escaped dollar'; echo }",
+        "echo '${x'; codex exec 'single-quoted brace'; echo }",
+        "echo ok # ${x\ncodex exec 'commented brace'\necho }",
+        "echo $${x; codex exec 'pid then brace'; echo }",
+        "echo ${x; codex exec 'unterminated'",
+    ],
+)
+def test_pre_tool_expansions_containing_shift_do_not_hide_later_commands(tmp_path: Path, command: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _register(repo, "leaf-1", "--role", "leaf-worker", "--ticket", "#68")
+    result = _hook(repo, "pre-tool", {"session_id": "leaf-1", "tool_name": "Bash", "tool_input": {"command": command}})
+    assert "cannot delegate" in _denial_reason(result)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo ${v:a<<b}",
+        "echo $[ (1 << 2) + a[1] ]",
+        "echo ${x:-a;codex exec literal}",
+        'echo "${x:-"a; codex exec literal"}"',
+        "echo ${x:-a}; cat <<EOF\ncodex exec 'body'\nEOF",
+        "echo $[ 1 << 2 ]; cat <<-EOF\n\tcodex exec 'body'\n\tEOF",
+        "cat <<'EOF' > ${out:-/dev/null}\ncodex exec 'body'\nEOF",
+        'cat <<"EOF" > ${out:-"a<<b"}\ncodex exec \'body\'\nEOF',
+        "x=$(cat <<EOF ${y:-)}\ncodex exec 'body'\nEOF\n)",
+        "cat <<EOF\n${x:-unterminated\ncodex exec 'body'\nEOF",
+        "(( y = ${n:-1} << 3 ))\ncat <<EOF\ncodex exec 'body'\nEOF",
+        "x=$(( $[ 1 << 2 ] << 3 ))\ncat <<EOF\ncodex exec 'body'\nEOF",
+    ],
+)
+def test_pre_tool_expansions_keep_literal_text_and_real_heredocs_inert(tmp_path: Path, command: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _register(repo, "leaf-1", "--role", "leaf-worker", "--ticket", "#68")
+    assert _hook(
+        repo, "pre-tool", {"session_id": "leaf-1", "tool_name": "Bash", "tool_input": {"command": command}}
+    ) == {}
+
+
+# ---------------------------------------------------------------------------
+# Input paths: AGREIN_HOST, workspace_roots, and spawn_agent with only a worker name
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "env,expected",
+    [
+        ({"AGREIN_HOST": "agy"}, "agy"),
+        ({"AGREIN_HOST": "codex"}, "codex"),
+        ({"AGREIN_HOST": "claude", "PLUGIN_ROOT": "/opt/plugin"}, "claude"),
+        ({"AGREIN_HOST": "agy", "CODEX_THREAD_ID": "env-1"}, "agy"),
+        ({"AGREIN_HOST": "codex", "CLAUDECODE": "1"}, "codex"),
+        ({"AGREIN_HOST": "not-a-host", "PLUGIN_ROOT": "/opt/plugin"}, "codex"),
+        ({"AGREIN_HOST": "not-a-host"}, "claude"),
+    ],
+)
+def test_agrein_host_env_selects_the_hook_host(tmp_path: Path, env: dict[str, str], expected: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    code, _, err = run_cli(
+        ["hook", "session-start"], cwd=repo, env=env, stdin_text=json.dumps({"session_id": "env-1", "cwd": str(repo)})
+    )
+    assert code == 0, err
+    assert [(s["host"], s["session_id"]) for s in status_json(repo)["active_sessions"]] == [(expected, "env-1")]
+
+
+def test_explicit_host_flag_takes_precedence_over_agrein_host_env(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _hook(repo, "session-start", {"session_id": "env-1"}, host="codex", env={"AGREIN_HOST": "agy"})
+    assert [s["host"] for s in status_json(repo)["active_sessions"]] == ["codex"]
+
+
+def test_hook_workspace_discovery_uses_workspace_roots(tmp_path: Path) -> None:
+    plugin_dir = init_git_repo(tmp_path / "plugin-root")
+    project = init_git_repo(tmp_path / "target-project")
+    code, _, err = run_cli(
+        ["hook", "session-start"],
+        cwd=plugin_dir,
+        stdin_text=json.dumps(
+            {"session_id": "roots-1", "workspace_roots": [str(tmp_path / "nonexistent"), str(project)]}
+        ),
+    )
+    assert code == 0, err
+    assert [(s["host"], s["session_id"]) for s in status_json(project)["active_sessions"]] == [("codex", "roots-1")]
+    assert not (plugin_dir / ".git" / "agrein").exists()
+
+
+def test_spawn_agent_post_tool_with_only_a_worker_name_names_the_existing_child(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _hook(repo, "session-start", {"session_id": "root"}, host="codex")
+    _register(
+        repo, "cx-61", "--role", "leaf-worker", "--ticket", "#61", "--parent-session-id", "root", host="codex"
+    )
+    before = _show_session(repo, "codex", "cx-61")
+    assert before["worker_name"] is None
+
+    def spawned(task_name: str) -> None:
+        _hook(
+            repo,
+            "post-tool",
+            {
+                "session_id": "root",
+                "tool_name": "spawn_agent",
+                "tool_input": {"message": "Fix #61"},
+                "tool_response": {"agent_id": "cx-61", "task_name": task_name},
+            },
+            host="codex",
+        )
+
+    # task_name equal to the child ID is not a worker name.
+    spawned("cx-61")
+    assert _show_session(repo, "codex", "cx-61")["worker_name"] is None
+
+    spawned("worker-61")
+    after = _show_session(repo, "codex", "cx-61")
+    assert after["worker_name"] == "worker-61"
+    for field in ("role", "status", "ticket", "epic", "route_id", "parent_session_id", "created_at"):
+        assert after[field] == before[field], field
+
+    # An existing worker name is kept, and a released child is not revived.
+    spawned("worker-other")
+    assert _show_session(repo, "codex", "cx-61")["worker_name"] == "worker-61"
+    _register(repo, "cx-62", "--role", "leaf-worker", "--ticket", "#62", "--parent-session-id", "root", host="codex")
+    assert run_cli(["session", "release", "--host", "codex", "--session-id", "cx-62"], cwd=repo)[0] == 0
+    _hook(
+        repo,
+        "post-tool",
+        {
+            "session_id": "root",
+            "tool_name": "spawn_agent",
+            "tool_input": {"message": "Fix #62"},
+            "tool_response": {"agent_id": "cx-62", "task_name": "worker-62"},
+        },
+        host="codex",
+    )
+    released = _show_session(repo, "codex", "cx-62")
+    assert (released["status"], released["worker_name"]) == ("released", None)
+
+
+# ---------------------------------------------------------------------------
+# SessionStart does not revive a coordinator row against its baton
+# ---------------------------------------------------------------------------
+
+
+def _baton_store(repo: Path) -> TopologyStore:
+    return TopologyStore(load_config(start_dir=repo, env={}).roots)
+
+
+def _start_baton_on(repo: Path, session_id: str) -> TopologyStore:
+    _hook(repo, "session-start", {"session_id": session_id})
+    store = _baton_store(repo)
+    store.start_baton(host="claude", session_id=session_id, status="active")
+    return store
+
+
+def test_session_start_after_handoff_keeps_the_outgoing_coordinator_released(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    (repo / "agrein.toml").write_text("[coord]\nquota_cmd = []\n", encoding="utf-8")
+    _start_baton_on(repo, "coord-a")
+    code, _, err = run_cli(
+        ["handoff", "--to", "codex", "--json"],
+        cwd=repo,
+        env={"AGREIN_HOST": "claude", "AGREIN_SESSION_ID": "coord-a"},
+    )
+    assert code == 0, err
+    row = _show_session(repo, "claude", "coord-a")
+    assert row["status"] == "released"
+    baton = status_json(repo)["coordinator_batons"]
+    assert (baton[0]["host"], baton[0]["previous_session_id"]) == ("codex", "coord-a")
+
+    out = _hook(repo, "session-start", {"session_id": "coord-a", "source": "resume"})
+    assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+
+    assert _show_session(repo, "claude", "coord-a") == row
+    st = status_json(repo)
+    assert st["active_sessions"] == []
+    assert st["coordinator_batons"] == baton
+
+
+@pytest.mark.parametrize("change", ["two-handoffs-later", "baton-released", "force-new", "same-host-successor"])
+def test_session_start_keeps_a_superseded_coordinator_released(tmp_path: Path, change: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    store = _start_baton_on(repo, "coord-a")
+    if change == "two-handoffs-later":
+        store.handoff_baton(to_host="codex", to_session_id="coord-b")
+        store.handoff_baton(to_host="agy", to_session_id="coord-c")
+        # The baton row no longer mentions coord-a; only the handoff log does.
+        assert store.get_baton()["previous_session_id"] == "coord-b"
+    elif change == "baton-released":
+        store.release_baton()
+    elif change == "force-new":
+        store.start_baton(host="codex", force_new=True)
+    else:
+        store.handoff_baton(to_host="claude", to_session_id="coord-b")
+    row = _show_session(repo, "claude", "coord-a")
+    assert row["status"] == "released"
+    batons = store.list_batons()
+
+    _hook(repo, "session-start", {"session_id": "coord-a", "source": "resume"})
+
+    assert _show_session(repo, "claude", "coord-a") == row
+    assert store.list_batons() == batons
+
+
+@pytest.mark.parametrize("status", ["pending_launch", "active"])
+def test_session_start_reactivates_a_coordinator_that_was_handed_the_baton_back(
+    tmp_path: Path, status: str
+) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    store = _start_baton_on(repo, "coord-a")
+    store.handoff_baton(to_host="codex", to_session_id="coord-b")
+    back, _, _ = store.handoff_baton(to_host="claude", to_session_id="coord-a")
+    if status == "active":
+        store.activate_baton(expected_generation=int(back["generation"]))
+    assert _show_session(repo, "claude", "coord-a")["status"] == "released"
+
+    _hook(repo, "session-start", {"session_id": "coord-a", "source": "resume"})
+
+    assert _show_session(repo, "claude", "coord-a")["status"] == "active"
+
+
+@pytest.mark.parametrize("baton", ["none", "still-holds", "unrelated-workstream", "same-id-on-another-host"])
+def test_session_start_resumes_a_coordinator_with_no_conflicting_baton(tmp_path: Path, baton: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    _hook(repo, "session-start", {"session_id": "coord-a"})
+    store = _baton_store(repo)
+    if baton == "still-holds":
+        store.start_baton(host="claude", session_id="coord-a", status="active")
+    elif baton == "unrelated-workstream":
+        store.start_baton(workstream="ops", host="claude", session_id="someone-else", status="active")
+    elif baton == "same-id-on-another-host":
+        store.start_baton(host="codex", session_id="coord-a", status="active")
+        store.handoff_baton(to_host="agy")
+    _hook(repo, "session-end", {"session_id": "coord-a"})
+    assert _show_session(repo, "claude", "coord-a")["status"] == "released"
+
+    _hook(repo, "session-start", {"session_id": "coord-a", "source": "resume"})
+
+    assert _show_session(repo, "claude", "coord-a")["status"] == "active"

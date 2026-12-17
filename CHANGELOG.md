@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `agrein hook session-end` now also releases the active delegated sessions below the
+  ended session, at any depth, together with their open same-host claims, so a
+  subagent whose outer `PostToolUse` never fired no longer blocks re-planning its
+  ticket. Admissions for another target host and descendant coordinators are left
+  alone (`#68`).
+- An admitted dispatch with no owner session binds to a subagent only by its
+  `agroute-route: route-<id>` token. Previously an unrelated session's subagent could
+  claim it on its first hook and cause the owning session's routed spawn to be denied
+  (`#68`).
+- `agrein hook pre-tool` no longer reads `<<` inside `$[ ... ]` or `${ ... }` as a
+  heredoc opener, which hid the commands on the following lines from delegation
+  checks, and no longer treats `#` or operators inside `${ ... }` as shell syntax
+  (`#68`).
+- `agrein hook session-start` no longer reactivates a released coordinator session on
+  resume after that session handed off or released its coordinator baton (`#68`).
+
 ## 0.8.0 (2026-12-17)
 
 - `agrein hook pre-tool` no longer guesses `leaf-worker` or `reviewer` for a subagent

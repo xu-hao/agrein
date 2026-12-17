@@ -875,6 +875,107 @@ def _consume_heredocs(command_str: str, pos: int, pending: list[tuple[str, bool]
     return pos
 
 
+_EXPANSION_UNSAFE_CHARS = str.maketrans(dict.fromkeys(";&|()<>#'\"\\` \t\r\n", "_"))
+
+
+def _scan_expansion(
+    command_str: str,
+    start: int,
+    *,
+    in_double: bool,
+    _depth: int,
+) -> tuple[str, list[str], int] | None:
+    """Scan the ``${...}`` or ``$[...]`` expansion that opens at *start*.
+
+    Returns ``(word, subcommands, end)``: *word* is the expansion as one inert shell word, so
+    neither ``<<`` nor operators inside it are read as shell syntax, and *subcommands* are the
+    command substitutions it would run. ``None`` when *start* opens no terminated expansion
+    (including a ``${ cmd; }`` command block), leaving the text to the caller.
+    """
+    if _depth > _MAX_SUBST_DEPTH:
+        return None
+    opener = command_str[start : start + 2]
+    n = len(command_str)
+    i = start + 2
+    if opener == "${":
+        closer = "}"
+        if i >= n or command_str[i] in " \t\r\n|":
+            return None
+    elif opener == "$[":
+        closer = "]"
+    else:
+        return None
+    subcommands: list[str] = []
+    brackets = 0
+    quoted = False
+    while i < n:
+        ch = command_str[i]
+        pair = command_str[i : i + 2]
+        if ch == "\\":
+            i += 2
+        elif ch == "`":
+            bt = _consume_backtick(command_str, i)
+            if bt is None:
+                return None
+            subcommands.append(bt[0])
+            i = bt[1]
+        elif pair == "$(":
+            is_arith = command_str[i : i + 3] == "$(("
+            sub = _scan_shell_span(
+                command_str,
+                i + (3 if is_arith else 2),
+                stop_on_rparen=True,
+                _init_arith=is_arith,
+                _depth=_depth + 1,
+            )
+            if sub is None:
+                return None
+            subcommands.append(sub[0])
+            i = sub[2]
+        elif pair in ("${", "$["):
+            nested = _scan_expansion(command_str, i, in_double=in_double or quoted, _depth=_depth + 1)
+            if nested is None:
+                return None
+            subcommands.extend(nested[1])
+            i = nested[2]
+        elif pair == "$$":
+            i += 2
+        elif pair == "$'" and not quoted and not in_double:
+            # ANSI-C quoting: unlike a plain single-quoted string, ``\'`` does not close it.
+            i += 2
+            while i < n and command_str[i] != "'":
+                i += 2 if command_str[i] == "\\" else 1
+            if i >= n:
+                return None
+            i += 1
+        elif ch == '"':
+            # Bash allows nested double quotes in ``${...}``; in ``$[...]`` a quote that would
+            # close the surrounding string means this was never an expansion.
+            if closer == "]" and in_double:
+                return None
+            quoted = not quoted
+            i += 1
+        elif ch == "'" and not quoted and not in_double:
+            end = command_str.find("'", i + 1)
+            if end < 0:
+                return None
+            i = end + 1
+        elif quoted:
+            i += 1
+        elif ch == "[" and closer == "]":
+            brackets += 1
+            i += 1
+        elif ch == closer:
+            if brackets == 0:
+                word = command_str[start : i + 1].translate(_EXPANSION_UNSAFE_CHARS)
+                return word, subcommands, i + 1
+            brackets -= 1
+            i += 1
+        else:
+            i += 1
+    return None
+
+
 def _scan_shell_span(
     command_str: str,
     start: int,
@@ -953,6 +1054,19 @@ def _scan_shell_span(
                         out.append("_sub_")
                     i = sub[2]
                     continue
+            elif command_str[i : i + 2] in ("${", "$["):
+                expansion = _scan_expansion(command_str, i, in_double=True, _depth=_depth + 1)
+                if expansion is not None:
+                    if not stop_on_rparen:
+                        subcommands.extend(expansion[1])
+                        out.append(expansion[0])
+                    i = expansion[2]
+                    continue
+            elif command_str[i : i + 2] == "$$":
+                if not stop_on_rparen:
+                    out.append("$$")
+                i += 2
+                continue
             if not stop_on_rparen:
                 out.append(ch)
             if ch == '"':
@@ -998,6 +1112,17 @@ def _scan_shell_span(
                 if not stop_on_rparen:
                     out.append(ch)
                 i += 1
+        elif command_str[i : i + 2] == "$$":
+            if not stop_on_rparen:
+                out.append("$$")
+            i += 2
+        elif command_str[i : i + 2] in ("${", "$[") and (
+            expansion := _scan_expansion(command_str, i, in_double=False, _depth=_depth + 1)
+        ):
+            if not stop_on_rparen:
+                subcommands.extend(expansion[1])
+                out.append(expansion[0])
+            i = expansion[2]
         elif arith_parens < 2 and command_str[i : i + 2] == "<<" and (i + 2 >= n or command_str[i + 2] != "<"):
             parsed = _parse_heredoc_delim(command_str, i)
             if parsed is not None:
@@ -1463,10 +1588,12 @@ def _handle_session_start(
             # Terminal leaf/reviewer roles must never be promoted or re-locked on resume.
             session = existing
         elif existing["role"] == "workstream-coordinator":
+            # A coordinator that handed off or released its baton stays released on resume.
             session = store.register_session(
                 host=host,
                 session_id=sid,
                 role="workstream-coordinator",
+                unless_baton_superseded=True,
                 now=now,
             )
         else:
@@ -1722,6 +1849,10 @@ def _candidate_dispatches_for_subagent(
     host: str,
     parent_sid: str | None,
 ) -> list[dict[str, object]]:
+    """Admissions a tokenless subagent may bind: owned by its parent or a child coordinator.
+
+    An ownerless admission is never a candidate; only its route token links it to a subagent.
+    """
     admitted = [
         d for d in snap.dispatches if d["status"] == "admitted" and d["target_agent"] == host
     ]
@@ -1742,7 +1873,7 @@ def _candidate_dispatches_for_subagent(
             via_child_coord = [d for d in admitted if d["owner_session_id"] in child_coords]
             if via_child_coord:
                 return via_child_coord
-    return [d for d in admitted if d["host_agent"] == host and d["owner_session_id"] is None]
+    return []
 
 
 def _dispatch_for_subagent_route(
@@ -2362,12 +2493,11 @@ def _handle_session_end(
     *,
     now: str | None,
 ) -> dict[str, object]:
-    sid = extract_session_id(payload)
+    # A payload scoped to a subagent ends that subagent's subtree, not the root's.
+    sid, _, _ = _extract_tool_actor(payload)
     if sid is None or not store.db_path.exists():
         return {}
-    existing = store.get_session(host=host, session_id=sid)
-    if existing is not None and existing["status"] == "active":
-        store.release_session(host=host, session_id=sid, status="released", now=now)
+    store.end_session(host=host, session_id=sid, now=now)
     return {}
 
 
