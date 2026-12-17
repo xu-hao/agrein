@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0 (2026-12-17)
+
 - `agrein hook pre-tool` no longer guesses `leaf-worker` or `reviewer` for a subagent
   it cannot resolve (no bound session, no applicable `AGREIN_ROLE`, no dispatch to bind
   now or on a later call): ad-hoc, unrouted, stale, and ambiguous subagents may delegate
