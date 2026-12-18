@@ -38,9 +38,8 @@ b. If you want a coordinator there, start it again with portula. Portula needs `
 
 ## 2. On each machine, once
 
-Do this only after agrein 0.9.0 is released, and only after part 1 is complete in every
-repository. Until 0.9.0 is published, the plugin manifests still say 0.8.0: the update changes
-nothing, and removing the CLI would leave the 0.8.0 hooks calling a missing command.
+Do this only after part 1 is complete in every repository. Removing the CLI while any client
+still has the 0.8.0 plugin would leave its hooks calling a missing command.
 
 ### 2a. Update the agrein plugin on every client where it is installed
 
