@@ -23,10 +23,13 @@ search open tickets before filing duplicates.
    assignee. If it names someone else, do not start: tell whoever dispatched you
    (or the owner) and stop. If it names nobody, assign yourself, then start; if
    it already names you (a coordinator assigns the ticket when it dispatches a
-   worker), just start. When you hand the ticket off or park it, update the
-   assignee so it never names an agent that has stopped working on it. A reviewer
-   reads the assignee and leaves it unchanged. Where the tracker has no assignee,
-   report the gap and follow the project's own ownership convention.
+   worker), just start. A reviewer starts regardless of who is assigned: it
+   reads the assignee and leaves it unchanged. Agents usually share one tracker
+   login, so the assignee shows the ticket is taken while the latest handoff or
+   status comment names the session that owns it. When you hand the ticket off
+   or park it, update the assignee so it never names an agent that has stopped
+   working on it. Where the tracker has no assignee, report the gap and follow
+   the project's own ownership convention.
 3. Cite every ticket with a stable, unambiguous tracker reference or URL plus
    one sentence describing the actual work; never use a bare number or title.
    Follow the project’s configured tracker and change review workflow. For

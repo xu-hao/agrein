@@ -131,7 +131,9 @@ plan for missing delegation; never claim either capability was used without it.
 Ticket ownership comes from the tracker's assignee. Before starting a ticket, a
 worker checks its assignee: if someone else is assigned, it does not start;
 otherwise it assigns itself. A coordinator assigns the ticket when it dispatches
-a worker, and handoff or parking updates the assignee. Where the tracker has no
+a worker, and handoff or parking updates the assignee. Agents usually share one
+tracker login, so the assignee shows the ticket is taken while the latest handoff
+or status comment names the session that owns it. Where the tracker has no
 assignee, the project's own ownership convention applies.
 
 Every delegation brief names the explicit role and owning ticket or epic; that
