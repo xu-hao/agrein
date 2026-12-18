@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agrein"
 dynamic = ["version"]
-description = "Portable contributor workflow skills and stdlib-only delegation topology CLI for Codex, Claude Code, and Antigravity."
+description = "Portable contributor workflow skills and a stdlib-only session-role and coordinator-continuity CLI for Codex, Claude Code, and Antigravity."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

@@ -2,9 +2,12 @@
 
 In addition to the six shared Agent Skills, `agrein` ships a stdlib-only Python 3.11+
 CLI package (`agrein`, zero third-party runtime dependencies) and native plugin hook
-manifests (`hooks.json` and `hooks/hooks.json`) that track delegation session ownership
-across worktrees, enforce Layer 1 pre-plan admission rules, and enforce Layer 2
-cross-host lifecycle hooks.
+manifests (`hooks.json` and `hooks/hooks.json`). The CLI records each session's role in
+state shared across worktrees, keeps the opt-in single-baton coordinator (`agrein coord`,
+`attach`, `handoff`), and tells a starting session its role and baton state. It does not
+admit, track, or restrict delegation: ticket ownership comes from the tracker's assignee,
+and the skills carry the delegation rules. Commands and settings of the earlier
+delegation-tracking layer are listed under [Removed delegation tracking](#removed-delegation-tracking).
 
 ## Durable topology state
 
@@ -25,9 +28,9 @@ store claiming serialize on `store.lock` before the project
 identity lock, so concurrent initialization waits and foreign projects cannot share
 an override. Read-only inspection does not create a missing store.
 
-GitHub issue references matching the repository's `origin` normalize to `#N`:
-`43`, `#43`, and an origin-qualified reference identify the same issue. External
-`owner/repo#N` references remain distinct, with lowercase repository slugs.
+A `topology.sqlite3` written by an earlier release keeps working: tables and columns that
+only the removed delegation layer used are never read, written, or dropped (see
+[State written by earlier releases](#state-written-by-earlier-releases)).
 
 ## Optional `agrein.toml`
 
@@ -36,14 +39,6 @@ Place an optional `agrein.toml` at the repository root (or pass `--config PATH`)
 ```toml
 # Optional override (relative paths resolve from agrein.toml's directory).
 # state_dir = "/path/to/state"
-
-[policy]
-multi_ticket_epics_require_coordinator = true
-forbid_duplicate_ownership = true
-require_routed_spawns = false
-
-[profiles]
-epic_coordinator = "coordinator"
 
 [coord]
 # Optional quota command (omit to auto-detect `agr usage show --json`; set `[]` to disable;
@@ -56,11 +51,10 @@ cooldown_seconds = 1800
 ```
 
 Unknown top-level or section keys, invalid types, duplicate `[coord].host_priority`
-entries, out-of-range percentages (`[0, 100]`), negative cooldowns, and unknown
-role names fail closed (the removed `claude_launch_mode` key is now an unknown
-`[coord]` key). Role names accept canonical hyphen form (`workstream-coordinator`,
-`epic-coordinator`, `leaf-worker`, `reviewer`) or underscore aliases
-(`epic_coordinator`, etc.).
+entries, out-of-range percentages (`[0, 100]`), and negative cooldowns fail closed (the
+removed `claude_launch_mode` key is now an unknown `[coord]` key). A file that still
+sets `[policy]` or `[profiles]` is refused the same way, with a message naming the
+tables to delete; see [Removed delegation tracking](#removed-delegation-tracking).
 
 ## Commands
 
@@ -68,32 +62,24 @@ All commands accept `--config PATH`, `--state-dir PATH`, `--now ISO_UTC`, and `-
 
 - `agrein paths [--json]` — print resolved capture root, state root, database path, and
   config path without creating files.
-- `agrein config show [--json]` — show resolved policy flags, `[profiles]` mappings,
-  and `[coord]` launcher/handoff settings.
-- `agrein session register --host <codex|claude|agy> --session-id <id> --role <role> [--parent-session-id <id>] [--epic <ref>] [--ticket <ref>] [--route-id <id>] [--worker-name <name>] [--handoff] [--json]` — register or update an active session while enforcing unique active ownership for `leaf-worker` tickets and `epic-coordinator` epics.
-  Epic coordinators require `--epic`. Child registration binds an exact route first,
-  then the oldest admission matching the parent, target host, role, epic, and ticket;
-  a route conflicting with those fields is refused.
+- `agrein config show [--json]` — show the resolved config path, roots, and `[coord]`
+  launcher/handoff settings (`agrein-config-v2`).
+- `agrein session register --host <codex|claude|agy> --session-id <id> --role <role> [--json]` — register a session or update its role (creating the store when needed).
+  Roles are `workstream-coordinator`, `epic-coordinator`, `leaf-worker`, and `reviewer`,
+  or their underscore aliases (`epic_coordinator`, etc.). Registration records only the
+  host, session ID, role, and status; it enforces no ownership, so two sessions may hold
+  the same ticket. Re-registering keeps `created_at`.
 - `agrein session show --host <host> --session-id <id> [--json]` — inspect one session.
-- `agrein session release --host <host> --session-id <id> [--status {released,completed}] [--json]` — release or complete a session and its bound dispatches.
-- `agrein epic register '<epic_ref>' [--single-ticket | --multi-ticket] [--session-id <id>] [--host <host>] [--json]` and
-  `agrein epic list [--json]` — register multi-ticket epics or single-ticket parent exceptions.
-  A supplied session must exist and have a coordinator role, including historical
-  registrations. Session identity falls back to `AGREIN_SESSION_ID` or the host's
-  session variable; host falls back to `AGREIN_HOST`, `AGROUTE_HOST_AGENT`, the host
-  session variable, then `codex`. Registrations record `host:session_id` or `operator`.
-- `agrein dispatch release (--dispatch-id <id> | --decision-id <id> | --route-id <id>) [--json]` — explicitly release a claim when planning failed or an unseen route closed and no router event store is available.
-- `agrein status [--json]` — emit `agrein-status-v1` with active and historical sessions,
-  admitted and released dispatches, registered epics, and `coordinator_batons`.
-- `agrein pre-plan` — enforce Layer 1 `agroute-pre-plan-v1` admission rules from `stdin`.
-- `agrein hook <event> [--host {agy,claude,codex}]` — process Layer 2 host lifecycle
-  hooks (`session-start`, `pre-tool`, `post-tool`, `pre-invocation`, `stop`,
-  `session-end`) reading host JSON from `stdin` (inferring `--host` when omitted:
-  Antigravity keys -> `agy`; Codex signals such as `turn_id`/`workspace_roots`/`thread_id`,
-  `spawn_agent`/`close_agent`, `/.codex/` or `null` `transcript_path`, OpenAI `model`,
-  Codex session/plugin env, or an existing `codex` session row -> `codex`; otherwise
-  `claude`) and failing open (`{}` on stdout, exit `0`) on malformed or non-policy I/O
-  errors.
+- `agrein session release --host <host> --session-id <id> [--status {released,completed}] [--json]` — release or complete a session.
+- `agrein status [--json]` — emit `agrein-status-v2` with `active_sessions`,
+  `historical_sessions`, and `coordinator_batons`. It writes nothing.
+- `agrein hook <event> [--host {agy,claude,codex}]` — process host lifecycle hooks
+  (`session-start`, `pre-invocation`, `stop`, `session-end`) reading host JSON from
+  `stdin` (inferring `--host` when omitted: Antigravity keys -> `agy`; Codex signals such
+  as `turn_id`/`workspace_roots`/`thread_id`, `/.codex/` or `null` `transcript_path`, OpenAI
+  `model`, Codex session/plugin env, or an existing `codex` session row -> `codex`;
+  otherwise `claude`) and failing open (`{}` on stdout, exit `0`) on malformed input or
+  I/O errors. See [Lifecycle hooks](#lifecycle-hooks).
 - `agrein coord [--host {agy,claude,codex}] [--workstream NAME] [--prompt TEXT] [--no-attach] [--force-new] [--json]` —
   start or re-attach a single-baton coordinator for `workstream` (default
   `default`) inside its isolated tmux session. Requires `tmux` on `PATH` (fails
@@ -225,164 +211,82 @@ auto-detected `agr usage show --json` when on `PATH`) and strictly validates
   returns a structured `no_eligible_target` result without releasing the active
   baton.
 
-## Layer 1 `agrein pre-plan` admission
-
-Configure an optional companion router such as `agroute` to invoke `agrein pre-plan` as
-its pre-commit admission hook:
-
-```toml
-[hooks]
-pre_plan = ["agrein", "pre-plan"]
-```
-
-`agrein pre-plan` reads an `agroute-pre-plan-v1` JSON object on `stdin` and enforces
-these rules fail-closed (exit `1` with actionable `stderr` naming the violated rule and
-exact replacement command):
-
-1. **No recursive delegation from leaf workers or reviewers:** registered `leaf-worker`
-   and `reviewer` sessions retain their roles after release or completion and are refused
-   before applying target topology rules.
-2. **Structured target metadata:** `meta.role` must be `epic-coordinator`, `leaf-worker`,
-   or `reviewer`; `epic-coordinator` requires `meta.epic` (and forbids `meta.ticket`);
-   `leaf-worker` and `reviewer` require `meta.ticket`. An `epic-coordinator` owning epic
-   `E1` cannot dispatch a `leaf-worker` or `reviewer` under a different epic `E2`.
-3. **Multi-ticket epic coordinator hierarchy:** when
-   `policy.multi_ticket_epics_require_coordinator` is enabled, a `workstream-coordinator`
-   cannot dispatch a `leaf-worker` under a multi-ticket epic directly (whether or not an
-   `epic-coordinator` is already active) unless that parent is registered `--single-ticket`
-   using `agrein epic register '#58' --single-ticket`. Plan metadata, including
-   `meta.single_ticket=true`, cannot classify a parent or override its registration.
-   The hierarchy remedy is `agr plan ... --meta role=epic-coordinator --meta 'epic=#58'`.
-4. **Unique active ownership:** when `policy.forbid_duplicate_ownership` is enabled,
-   concurrent `leaf-worker` dispatches on the same ticket or `epic-coordinator` dispatches
-   on the same epic are refused across active sessions, planned dispatches, and
-   `active_routes` unless superseded by `--replaces <route_id>`, explicitly handed off
-   with `--meta handoff=true`, or cleared after release. Concurrent `reviewer` dispatches
-   are permitted alongside an active `leaf-worker` and from multiple parents.
-5. **Configured role routing profiles:** if `[profiles]` maps the target role to a
-   required profile, mismatched or omitted `profile` values are refused.
-
-On admission, `agrein pre-plan` records the dispatch atomically in `planned_dispatches`
-inside `BEGIN IMMEDIATE`, emits `agrein-pre-plan-result-v1` JSON on `stdout`, and exits `0`.
-The v1 payload requires an `active_routes` list (including valid `[]`), an ISO timestamp,
-valid host identifiers, a non-empty top-level `decision_id`, and a string-to-string
-`meta` object. A switched route can omit its `decision_id` or set it to `null` while
-holding ticket or epic ownership through its route ID and metadata. An
-`owner_session` object must contain both a valid `host` and a non-empty printable
-`session_id`; use `null` when no session is available. Prompt text never supplies roles.
-
-New claims begin without a route ID. Subsequent hooks bind them by `decision_id` and
-matching caller/target topology in `active_routes` or the router's read-only
-`<payload.state_root>/routes.sqlite3` event log, which the hook reads inside the
-topology write transaction. An open route in the log keeps its claim when omitted from
-`active_routes`. Close and stale events release admitted claims without an active
-session on the route, including routes that closed before any hook observed them.
-Without a router record for the route, absence from `active_routes` can release
-such a claim only when the payload's `evaluated_at` is strictly later than the
-dispatch's `updated_at`. An equal-time snapshot may have been taken before the
-binding. Dispatch timestamps retain microsecond precision and advance monotonically.
-Reconciliation persists even when a new
-admission is refused. Unevidenced unbound claims remain active until explicit release,
-preserving ownership during concurrent hooks. A replacement affects its exact route
-or decision; sparse snapshots can supersede at most one unambiguous unbound claim
-from the same caller. Independent handoff claims remain active.
-
-Workflow example with `agr plan` structured metadata:
-
-```sh
-# Dispatch an epic coordinator first for a multi-ticket epic:
-agr plan --host agy --decision <decision-id> --meta role=epic-coordinator --meta 'epic=#58'
-
-# Dispatch a leaf worker or reviewer under an epic or standalone ticket:
-agr plan --host agy --decision <decision-id> --meta role=leaf-worker --meta 'epic=#58' --meta 'ticket=#60'
-agr plan --host agy --decision <decision-id> --meta role=reviewer --meta 'ticket=#60'
-```
-
-## Layer 2 `agrein hook` lifecycle enforcement
+## Lifecycle hooks
 
 The plugin bundles root `hooks.json` (`--host agy`) for Antigravity and
 `hooks/hooks.json` (omitting `--host` so `agrein hook` infers `codex` vs `claude` from
-the payload) for Claude Code and Codex, invoking `agrein hook <event>` on host lifecycle
-events. All `agrein hook` commands resolve project state from payload `cwd` or
-`workspacePaths` (anchoring relative `CLAUDE_ENV_FILE` and `artifactDirectoryPath` paths
-to that start directory) when `--config` and `--state-dir` are omitted, refuse symlinks
-fail-open, and exit `0` with `{}` on empty/malformed stdin or unexpected non-policy I/O
-errors so broken payloads never block interactive sessions:
+the payload) for Claude Code and Codex. They register lifecycle events only; no manifest
+registers a tool-call hook, so `agrein` never inspects, allows, or denies a tool call.
+All `agrein hook` commands resolve project state from payload `cwd` or `workspacePaths`
+(anchoring relative `CLAUDE_ENV_FILE` and `artifactDirectoryPath` paths to that start
+directory) when `--config` and `--state-dir` are omitted, refuse symlinks fail-open, and
+exit `0` with `{}` on empty or malformed stdin, an invalid `agrein.toml` (including one
+that still sets `[policy]` or `[profiles]`), or unexpected I/O errors, so a broken payload or
+configuration never blocks an interactive session.
 
-- `session-start` — looks up `(host, session_id)` (`conversationId` on Antigravity,
-  `session_id`/`sessionId` on Claude Code and Codex, plus `thread_id`/`threadId`
-  fallback), binds child
-  sessions from `AGREIN_*` env variables or Antigravity runtime metadata matching
-  `planned_dispatches`, or registers top-level project sessions as
-  `workstream-coordinator` (without initializing `.agrein` in unrelated non-project
-  directories, and never promoting terminal `leaf-worker`/`reviewer` roles). On Claude
-  Code and Codex, exports `AGREIN_SESSION_ID` and `AGREIN_ROLE` to `$CLAUDE_ENV_FILE`
-  when set and emits `hookSpecificOutput.additionalContext`; on Antigravity, emits strict
-  `{"injectSteps": [{"systemMessage": {"systemMessage": "..."}}]}`.
-- `pre-invocation` — on Antigravity (`invocationNum == 0`), injects strict
-  `PreInvocationHookResult` protojson (`injectSteps` + `terminationBehavior: ""`) when
-  the session's state digest changes or post-compaction `initialNumSteps` shrinks,
-  debouncing unchanged turns via `<artifactDirectoryPath>/scratch/.agrein_hook_state.json`.
-- `pre-tool` — enforces hard delegation and routing boundaries (exit `0` with host-exact
-  denial JSON: `{"decision": "deny", "reason": "..."}` on Antigravity;
-  `hookSpecificOutput.permissionDecision = "deny"` on Claude Code and Codex):
-  1. **Non-delegation for `leaf-worker` and `reviewer`:** resolves active subagent
-     callers from top-level `agent_id`/`agentId` (see **Subagent role resolution**
-     below) and, for callers known to be a `leaf-worker` or `reviewer`, denies native
-     spawns (`swarm` `action="add"`, `invoke_subagent`, `Agent`, `spawn_agent`) and CLI
-     worker/planning commands (`agr plan`, `agr exec`, `codex exec`, `claude -p`,
-     `agy -p`), including `"$(...)"` substitutions, `(( ... << ... ))` arithmetic scripts,
-     shell compound keywords, and `sh`/`bash` `-c` flag variants, while ignoring heredoc
-     bodies and allowing inspection/validation commands (`agy plugin validate`,
-     `claude plugin validate`, `agr list`, `agr show`, `pytest`, `git`, and non-spawn
-     `swarm` actions).
-  2. **Optional `[policy] require_routed_spawns = true`:** when enabled for
-     coordinators, allows `agr plan`, coordinator stateless baselines
-     (`agy --disable-slash-commands -p` or `AGREIN_STATELESS_BASELINE=1`), `agr exec` for
-     admitted dispatches (reconciling `routes.sqlite3` when needed), and native spawns
-     linked by an unbound (`admitted`) dispatch via `agroute-route: route-<12hex>` /
-     swarm `name` or a unique unlinked admitted dispatch (already-`bound` route tokens
-     cannot authorize a second spawn); unrouted native or raw CLI worker spawns are denied
-     with `agr candidates` -> `howhard` -> `agr plan --meta role=...` guidance.
+- `session-start` (Antigravity, Claude Code, Codex) — looks up `(host, session_id)`
+  (`conversationId` on Antigravity, `session_id`/`sessionId` on Claude Code and Codex, plus
+  `thread_id`/`threadId` fallback). A known session keeps its role, and a finished
+  `leaf-worker` or `reviewer` is never reactivated. An unknown session registers in a
+  project (without initializing `.agrein` in unrelated non-project directories) with the
+  role in `AGREIN_ROLE` (set by a launcher for a worker), else `workstream-coordinator`. On
+  Claude Code and Codex, it exports `AGREIN_SESSION_ID` and `AGREIN_ROLE` to
+  `$CLAUDE_ENV_FILE` when set and emits `hookSpecificOutput.additionalContext` (for example
+  `agrein topology: role=workstream-coordinator`); on Antigravity, it emits strict
+  `{"injectSteps": [{"systemMessage": {"systemMessage": "..."}}]}`. Inside a managed
+  `agrein coord` pane it adds the baton line described under
+  [Exported environment and host mechanics](#exported-environment-and-host-mechanics).
+- `pre-invocation` (Antigravity only) — at `invocationNum == 0`, injects strict
+  `PreInvocationHookResult` protojson (`injectSteps` + `terminationBehavior: ""`) when the
+  session's role or status changed or post-compaction `initialNumSteps` shrank, debouncing
+  unchanged turns via `<artifactDirectoryPath>/scratch/.agrein_hook_state.json`.
+- `stop` — returns `{}`.
+- `session-end` (Claude Code, Codex) — releases that session only, retaining the role of a
+  `leaf-worker` or `reviewer`.
 
-  **Subagent role resolution.** A subagent's role comes from its registered session row,
-  from an explicit `AGREIN_ROLE` that applies to it (`AGREIN_SESSION_ID` unset or equal to
-  its ID), or from binding it to an admitted dispatch. Binding is attempted on each matched
-  hook call until the subagent has a session row, so a subagent that is unresolved at first
-  can bind on a later call, for example once its dispatch is admitted:
+## Removed delegation tracking
 
-  - On Claude Code and Codex, `agrein hook` reads the initial user prompt from the
-    subagent's own transcript: `agent_transcript_path` (or `agentTranscriptPath`), else
-    `<transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl` on Claude Code,
-    and the rollout at `transcript_path` on Codex. Only a bounded head is read, developer
-    messages and injected `AGENTS.md` / environment context are skipped. A transcript is
-    untrusted, and binds nothing, if its path has `..` components, if the transcript file or
-    its immediate directory is a symlink or the transcript is not a regular file, if it cannot
-    be read, if it identifies another agent, or if it has content but no prompt within that
-    head. Symlinked parent directories such as a symlinked `~/.claude` or `~/.codex` are
-    host storage and are followed.
-  - A prompt with exactly one `agroute-route: route-<12hex>` token binds the admitted
-    dispatch with that route ID under the parent or one of its active coordinator
-    descendants, including when several dispatches are admitted in parallel. A token
-    matching no such dispatch, or several different tokens, binds nothing. If the matched
-    dispatch cannot be registered (for example, the worker it replaces still actively owns
-    the ticket), no session is created but the dispatch's role still applies to the subagent.
-  - A readable prompt without a token binds only a unique candidate dispatch that has
-    no route ID yet. When no transcript is named, or the named one is missing or empty,
-    a unique candidate dispatch binds.
+Releases after 0.8.0 no longer launch, track, or enforce delegation. These were removed,
+and each removed command exits `1` with a message that names the removal (nothing on
+`stdout`, no state created):
 
-  A subagent that none of this resolves (ad-hoc, unrouted, stale, or ambiguous) is **not**
-  assigned a guessed role: rule 1 does not apply to it, and only rule 2, when enabled,
-  gates its worker spawns (`agr plan` stays allowed). Include the dispatch's
-  `agroute-route: route-<id>` token in every routed native subagent prompt so that
-  parallel workers bind unambiguously.
-- `post-tool` — ignores errored tool calls, binds `decision_id -> route_id` on `agr plan`
-  and `routes.sqlite3`, binds spawned child IDs (`swarm` `action="add"` including
-  `members.json` fallback, `invoke_subagent` including `subagents/*.json` fallback,
-  `Agent` auto-releasing synchronous `completed` calls, `spawn_agent`, and `agr exec`),
-  and releases active child locks on `swarm` `action="kill"`, `manage_subagents`
-  `kill`/`kill_all`, `TaskStop`, and `close_agent`. An `Agent` or `spawn_agent` call with no
-  route token does not bind or release a dispatch that already has a route ID, unless
-  `require_routed_spawns = true` admitted it as that dispatch's spawn.
-- `stop` & `session-end` — `stop` returns `{}`; `session-end` releases active session
-  ownership locks while retaining historical `leaf-worker` and `reviewer` roles.
+- `agrein pre-plan`. Delete `[hooks] pre_plan = ["agrein", "pre-plan"]` from the router's
+  configuration; the router then admits routes on its own.
+- `agrein hook pre-tool` and `agrein hook post-tool`, with the shell scanner, subagent role
+  resolution (transcripts, route tokens, dispatch binding), and child locks. Updating the
+  plugin removes both from the hook manifests; a manifest from an earlier release that
+  still calls them prints the removal message to `stderr` and exits `1` (an error, not a
+  denial) until the plugin is updated.
+- `agrein epic register` and `agrein epic list`, and `agrein dispatch release`. Epic
+  structure and ownership live in the issue tracker.
+- `agrein session register` options `--parent-session-id`, `--epic`, `--ticket`,
+  `--route-id`, `--worker-name`, and `--handoff`, and the unique-ownership check behind
+  them; they are rejected as unrecognized arguments. `AGREIN_EPIC`, `AGREIN_TICKET`,
+  `AGREIN_ROUTE_ID`, `AGREIN_PARENT_SESSION_ID`, and `AGREIN_HANDOFF` are no longer read.
+- The release cascade of `session-end` into subagents and dispatch claims, and reading a
+  router's `routes.sqlite3`.
+- `[policy]` and `[profiles]` in `agrein.toml`. A file that still sets either is refused,
+  not ignored, so a policy that silently stopped applying cannot go unnoticed:
+
+  ```text
+  agrein: config: <path> still has removed settings ([policy] and [profiles]): agrein no
+  longer tracks or enforces delegation, so they do nothing. Delete [policy] and [profiles]
+  from the file.
+  ```
+
+  Hooks fail open on this error. Deleting the tables is the whole migration.
+- In JSON output, `agrein-status-v1` became `agrein-status-v2` (no `admitted_dispatches`,
+  `historical_dispatches`, or `epics`; sessions carry `host`, `session_id`, `role`,
+  `status`, `created_at`, and `updated_at` only) and `agrein-config-v1` became
+  `agrein-config-v2` (no `policy` or `profiles`). `agrein-paths-v1` and the coordinator
+  formats are unchanged.
+
+### State written by earlier releases
+
+No migration step is needed. Earlier releases wrote `topology.sqlite3` with the tables
+`planned_dispatches` and `epics` and extra `sessions` columns (`parent_session_id`,
+`route_id`, `worker_name`, `epic`, `ticket`). A database that already has them keeps
+working for `agrein coord`, `attach`, `handoff`, `status`, and the hooks: they are
+never read, written, or dropped, and every query names its columns, so such a database also
+stays usable by the earlier release. New databases do not create them. Delete the
+database file only if you want the leftover rows gone.

@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **Breaking:** remove the launch-tracking and enforcement layer, so agrein works
+  standalone with no router (`#90`). Ticket ownership comes from the tracker's assignee,
+  and agrein no longer admits, tracks, or restricts delegation. Removed: `agrein pre-plan`
+  (delete `[hooks] pre_plan = ["agrein", "pre-plan"]` from the router's configuration);
+  `agrein hook pre-tool` and `post-tool`, their entries in `hooks.json` and
+  `hooks/hooks.json`, the shell scanner, and subagent role resolution; `agrein epic` and
+  `agrein dispatch`; the `session register` options `--parent-session-id`, `--epic`,
+  `--ticket`, `--route-id`, `--worker-name`, and `--handoff` with their unique-ownership
+  check; the `session-end` release cascade into subagents and dispatch claims; dispatch
+  and route state, including reading a router's `routes.sqlite3`; and the `[policy]` and
+  `[profiles]` settings. Each removed command exits `1` with a message naming the
+  removal; an `agrein.toml` that still sets `[policy]` or `[profiles]` is refused (hooks
+  fail open) until those tables are deleted. A plugin manifest from an earlier release
+  that still calls the removed hooks reports that message until the plugin is updated.
+  `agrein status --json` is now `agrein-status-v2` (no `admitted_dispatches`,
+  `historical_dispatches`, or `epics`; sessions carry only host, session ID, role,
+  status, and timestamps) and `agrein config show --json` is `agrein-config-v2` (no
+  `policy` or `profiles`). Kept: `agrein coord`, `attach`, `handoff`, the baton, and
+  `status`; the `session-start` hook (role and baton state) and the Antigravity
+  `pre-invocation` injection; and `session-end`, which now releases only that session.
+  An existing `topology.sqlite3` needs no migration: the dispatch tables and ownership
+  columns are left in place, unread and unwritten. See "Removed delegation tracking" in
+  `docs/cli.md`.
+
 ## 0.8.0 (2026-12-17)
 
 - `agrein hook pre-tool` no longer guesses `leaf-worker` or `reviewer` for a subagent

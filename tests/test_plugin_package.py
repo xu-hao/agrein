@@ -370,22 +370,14 @@ def test_hook_manifests_declare_expected_events_and_commands():
     agy_hooks = load_json(ROOT / "hooks.json")
     assert set(agy_hooks) == {"agrein-topology"}
     group = agy_hooks["agrein-topology"]
-    assert set(group) == {"SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"}
+    assert set(group) == {"SessionStart", "PreInvocation", "Stop"}
     assert group["SessionStart"][0]["command"] == "agrein hook session-start --host agy"
     assert group["PreInvocation"][0]["command"] == "agrein hook pre-invocation --host agy"
-    assert group["PreToolUse"][0]["matcher"] == "swarm|invoke_subagent|run_command"
-    assert group["PreToolUse"][0]["hooks"][0]["command"] == "agrein hook pre-tool --host agy"
-    assert group["PostToolUse"][0]["matcher"] == "swarm|invoke_subagent|manage_subagents|run_command"
-    assert group["PostToolUse"][0]["hooks"][0]["command"] == "agrein hook post-tool --host agy"
     assert group["Stop"][0]["command"] == "agrein hook stop --host agy"
 
     shared_hooks = load_json(ROOT / "hooks" / "hooks.json")
-    assert set(shared_hooks["hooks"]) == {"SessionStart", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"}
+    assert set(shared_hooks["hooks"]) == {"SessionStart", "Stop", "SessionEnd"}
     assert shared_hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"] == "agrein hook session-start"
-    assert shared_hooks["hooks"]["PreToolUse"][0]["matcher"] == "Agent|Bash|spawn_agent"
-    assert shared_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "agrein hook pre-tool"
-    assert shared_hooks["hooks"]["PostToolUse"][0]["matcher"] == "Agent|Bash|TaskStop|spawn_agent|close_agent"
-    assert shared_hooks["hooks"]["PostToolUse"][0]["hooks"][0]["command"] == "agrein hook post-tool"
     assert shared_hooks["hooks"]["Stop"][0]["hooks"][0]["command"] == "agrein hook stop"
     assert shared_hooks["hooks"]["SessionEnd"][0]["hooks"][0]["command"] == "agrein hook session-end"
 

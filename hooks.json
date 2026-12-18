@@ -14,30 +14,6 @@
         "timeout": 10
       }
     ],
-    "PreToolUse": [
-      {
-        "matcher": "swarm|invoke_subagent|run_command",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "agrein hook pre-tool --host agy",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "swarm|invoke_subagent|manage_subagents|run_command",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "agrein hook post-tool --host agy",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
     "Stop": [
       {
         "type": "command",

@@ -47,8 +47,9 @@ PATH="/var/tmp/agrein-N-venv/bin:$PATH" agc run --no-overflow \
 The gate runs `python -m pytest -q`, `python -m build`, `python scripts/verify-wheel.py`,
 `python scripts/check-plugins.py`, and
 `python -m sphinx -W --keep-going -b html docs docs/_build/html`. Packaging and behavioral tests exercise the `agrein` CLI, worktree-shared SQLite
-topology store, `pre-plan` admission enforcement, Layer 2 cross-host `agrein hook`
-handlers (`hooks.json`, `hooks/hooks.json`), wheel/sdist packaging in a clean stdlib-only
+topology store, state written by earlier releases, refusals of removed commands and
+settings, cross-host `agrein hook` lifecycle handlers (`hooks.json`,
+`hooks/hooks.json`), wheel/sdist packaging in a clean stdlib-only
 venv, manifest structure, shared skill discovery, YAML frontmatter, relative reference
 links, and native validator orchestration. They do not claim that prose assertions prove an
 agent will obey a skill.

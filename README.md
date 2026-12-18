@@ -1,12 +1,12 @@
 # agrein
 
 `agrein` combines **ag** + **rein**, pronounced *“a grain”*: a small set of
-contributor habits and delegation guardrails for agent-assisted projects. This
-public MIT repository ships six focused Agent Skills for Codex, Claude Code, and
-Antigravity alongside a stdlib-only Python 3.11+ `agrein` CLI (`src/agrein/`,
-zero third-party runtime dependencies) providing worktree-shared topology state
-(`topology.sqlite3`), Layer 1 `pre-plan` admission enforcement, and Layer 2
-cross-host runtime lifecycle hooks (`hooks.json`, `hooks/hooks.json`).
+contributor habits for agent-assisted projects. This public MIT repository ships six
+focused Agent Skills for Codex, Claude Code, and Antigravity alongside a stdlib-only
+Python 3.11+ `agrein` CLI (`src/agrein/`, zero third-party runtime dependencies) that
+records session roles in worktree-shared state (`topology.sqlite3`), runs the opt-in
+single-baton coordinator, and reports a starting session's role through lifecycle hooks
+(`hooks.json`, `hooks/hooks.json`).
 
 ## Install
 
@@ -34,12 +34,13 @@ installation and discovery; see [Quickstart](docs/quickstart.md) for invocation
 and lifecycle commands.
 
 To use the optional stdlib-only `agrein` CLI and native lifecycle hook handlers
-for worktree-shared topology state, opt-in single-baton `agrein coord` /
+for session roles in worktree-shared state and opt-in single-baton `agrein coord` /
 `agrein attach` / `agrein handoff` cross-host coordinator continuity (inside an
-isolated `tmux` session with a status bar; requires `tmux`), Layer 1
-`agrein pre-plan` admission with a companion router such as `agroute`, and Layer 2
-`agrein hook` boundary enforcement, install the Python package from source
-(`python -m pip install .`) and see [CLI and lifecycle hooks](docs/cli.md).
+isolated `tmux` session with a status bar; requires `tmux`), install the Python
+package from source (`python -m pip install .`) and see
+[CLI and lifecycle hooks](docs/cli.md). The CLI does not admit, track, or restrict
+delegation: ticket ownership comes from the tracker's assignee, and no router is
+required.
 
 ## The six skills
 

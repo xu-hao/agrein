@@ -49,7 +49,6 @@ class StateRoots:
     identity_path: Path
     project_identity: str
     git_common_dir: Path | None
-    repo_slug: str | None = None
 
     @property
     def database_path(self) -> Path:
@@ -138,26 +137,6 @@ def find_project_roots(
         refuse_symlink(capture_root / ".git", label="state")
         return capture_root, common
     return base, None
-
-
-def repository_slug(root: Path, *, env: Mapping[str, str] | None = None) -> str | None:
-    """Identify GitHub's origin repository without consulting host configuration."""
-    try:
-        result = subprocess.run(
-            ["git", "--no-optional-locks", "-C", str(root), "remote", "get-url", "origin"],
-            capture_output=True, text=True, timeout=5, check=False,
-            env=_git_environment(root, env),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if result.returncode:
-        return None
-    match = re.fullmatch(
-        r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?github\.com/|(?:[^/@:]+@)?github\.com:)"
-        r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
-        result.stdout.strip(), re.IGNORECASE,
-    )
-    return match[1].lower() if match else None
 
 
 @contextmanager
@@ -380,7 +359,6 @@ def resolve_roots(
         identity_path=identity_path,
         project_identity="",
         git_common_dir=common,
-        repo_slug=repository_slug(start, env=env_map) if common is not None else None,
     )
     with read_locked(roots, lambda: None):
         return roots

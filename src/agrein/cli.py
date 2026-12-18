@@ -22,14 +22,34 @@ from .coord import (
 )
 from .files import refuse_symlink
 from .hooks import HOOK_EVENTS, run_hook
-from .pre_plan import (
-    PrePlanError,
-    choose_pre_plan_start_dir,
-    evaluate_pre_plan,
-    parse_pre_plan_json,
-)
 from .store import TopologyStore
-from .validation import DEFAULT_WORKSTREAM, HOSTS, AgReinError, normalize_role
+from .validation import DEFAULT_WORKSTREAM, HOSTS, AgReinError
+
+# Commands and hook events that agrein no longer has. They stay registered, unlisted in `--help`,
+# so that a caller with an old script, router configuration or plugin manifest gets the removal
+# named instead of argparse's generic error.
+_REMOVED_COMMANDS: dict[str, str] = {
+    "pre-plan": (
+        "`agrein pre-plan` was removed: agrein no longer admits, tracks or enforces delegations. "
+        "Delete the pre-plan hook that calls it from your router's configuration."
+    ),
+    "epic": (
+        "`agrein epic` was removed: agrein no longer registers epics. "
+        "Epic structure and ownership live in the issue tracker."
+    ),
+    "dispatch": (
+        "`agrein dispatch` was removed: agrein no longer keeps dispatch claims, "
+        "so there is nothing to release."
+    ),
+}
+_REMOVED_HOOK_EVENTS: dict[str, str] = {
+    event: (
+        f"`agrein hook {event}` was removed: agrein no longer inspects tool calls. "
+        "Update the agrein plugin, whose hook manifests no longer register it, "
+        f"or delete the `agrein hook {event}` entry from your host's hook configuration."
+    )
+    for event in ("pre-tool", "post-tool")
+}
 
 
 def _make_common_parent() -> argparse.ArgumentParser:
@@ -70,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = _make_common_parent()
     parser = argparse.ArgumentParser(
         prog="agrein",
-        description="Manage agrein delegation topology state, Layer 1 pre-plan admission, and Layer 2 hooks.",
+        description="Manage agrein session roles, the coordinator baton, and lifecycle hooks.",
     )
     parser.add_argument(
         "--version",
@@ -82,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--now", default=None, metavar="ISO_UTC", help=argparse.SUPPRESS)
     parser.add_argument("--json", dest="as_json", action="store_true", default=False, help=argparse.SUPPRESS)
 
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     # agrein paths
     subparsers.add_parser(
@@ -101,36 +121,25 @@ def build_parser() -> argparse.ArgumentParser:
     config_sub.add_parser(
         "show",
         parents=[common],
-        help="Show resolved policy toggles and role routing profiles.",
+        help="Show the resolved config path, roots, and [coord] settings.",
     )
 
     # agrein session {register,show,release}
     session_parser = subparsers.add_parser(
         "session",
         parents=[common],
-        help="Register, inspect, or release delegation session ownership.",
+        help="Register, inspect, or release session roles.",
     )
     session_sub = session_parser.add_subparsers(dest="session_command", required=True)
 
     sess_reg = session_sub.add_parser(
         "register",
         parents=[common],
-        help="Register or update an active session role and epic/ticket ownership.",
+        help="Register or update an active session and its role.",
     )
     sess_reg.add_argument("--host", required=True, choices=HOSTS, help="Host agent identifier.")
     sess_reg.add_argument("--session-id", required=True, help="Host session/conversation identifier.")
     sess_reg.add_argument("--role", required=True, help="Canonical role (underscore aliases accepted).")
-    sess_reg.add_argument("--parent-session-id", default=None, help="Parent coordinator session ID.")
-    sess_reg.add_argument("--epic", default=None, help="Owned or parent epic reference.")
-    sess_reg.add_argument("--ticket", default=None, help="Owned or reviewed ticket reference.")
-    sess_reg.add_argument("--route-id", default=None, help="Associated agroute route ID.")
-    sess_reg.add_argument("--worker-name", default=None, help="Swarm worker or subagent name.")
-    sess_reg.add_argument(
-        "--handoff",
-        action="store_true",
-        default=False,
-        help="Allow taking over active epic/ticket ownership after an agreed handoff.",
-    )
 
     sess_show = session_sub.add_parser(
         "show",
@@ -143,7 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
     sess_rel = session_sub.add_parser(
         "release",
         parents=[common],
-        help="Release or complete an active session and its bound dispatches.",
+        help="Release or complete a session.",
     )
     sess_rel.add_argument("--host", required=True, choices=HOSTS, help="Host agent identifier.")
     sess_rel.add_argument("--session-id", required=True, help="Host session/conversation identifier.")
@@ -154,56 +163,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Terminal session status (default: released).",
     )
 
-    # agrein epic {register,list}
-    epic_parser = subparsers.add_parser(
-        "epic",
-        parents=[common],
-        help="Register or list epics and single-ticket exceptions.",
-    )
-    epic_sub = epic_parser.add_subparsers(dest="epic_command", required=True)
-
-    epic_reg = epic_sub.add_parser(
-        "register",
-        parents=[common],
-        help="Register an epic as multi-ticket (default) or single-ticket.",
-    )
-    epic_reg.add_argument("epic_ref", help="Epic reference (e.g. #58 or owner/repo#58).")
-    epic_mode = epic_reg.add_mutually_exclusive_group()
-    epic_mode.add_argument(
-        "--single-ticket",
-        action="store_true",
-        default=False,
-        help="Mark this epic as a single-ticket parent exempt from epic-coordinator requirement.",
-    )
-    epic_mode.add_argument(
-        "--multi-ticket",
-        action="store_true",
-        default=False,
-        help="Mark this epic as a multi-ticket epic requiring an epic-coordinator (default).",
-    )
-    epic_reg.add_argument("--registered-by", default=None, help="Optional session/actor identifier.")
-    epic_reg.add_argument("--session-id", default=None, help="Verify the registering coordinator session.")
-    epic_reg.add_argument("--host", choices=HOSTS, default=None, help="Registering session host.")
-
-    epic_sub.add_parser(
-        "list",
-        parents=[common],
-        help="List registered epics.",
-    )
-
-    dispatch_parser = subparsers.add_parser("dispatch", parents=[common], help="Manage admitted dispatch claims.")
-    dispatch_sub = dispatch_parser.add_subparsers(dest="dispatch_command", required=True)
-    dispatch_release = dispatch_sub.add_parser("release", parents=[common], help="Release an exact pending dispatch claim.")
-    selector = dispatch_release.add_mutually_exclusive_group(required=True)
-    selector.add_argument("--dispatch-id", type=int)
-    selector.add_argument("--decision-id")
-    selector.add_argument("--route-id")
-
     # agrein status
     subparsers.add_parser(
         "status",
         parents=[common],
-        help="Summarize active and historical sessions, admitted dispatches, epics, and coordinator batons.",
+        help="Summarize active and historical sessions and coordinator batons.",
     )
 
     # agrein coord
@@ -336,13 +300,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Bypass cooldown and hysteresis thresholds on --auto / --check.",
     )
 
-    # agrein pre-plan
-    subparsers.add_parser(
-        "pre-plan",
-        parents=[common],
-        help="Read agroute-pre-plan-v1 JSON from stdin and enforce delegation topology.",
-    )
-
     # agrein hook
     hook_parser = subparsers.add_parser(
         "hook",
@@ -351,7 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     hook_parser.add_argument(
         "hook_event",
-        choices=HOOK_EVENTS,
+        choices=(*HOOK_EVENTS, *_REMOVED_HOOK_EVENTS),
         metavar="EVENT",
         help="Lifecycle hook event (" + ", ".join(HOOK_EVENTS) + ").",
     )
@@ -362,29 +319,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Host agent identifier (inferred from payload when omitted).",
     )
 
+    for removed in _REMOVED_COMMANDS:
+        removed_parser = subparsers.add_parser(removed, parents=[common])
+        removed_parser.add_argument("ignored", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+
     return parser
 
 
 def _write_json(stream: TextIO, payload: Mapping[str, object]) -> None:
     stream.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-
-
-def _epic_actor(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[str, str | None]:
-    """Resolve an explicit coordinator or the current host's session environment."""
-    env_role = env.get("AGREIN_ROLE")
-    if env_role and normalize_role(env_role, field="AGREIN_ROLE") in ("leaf-worker", "reviewer"):
-        raise AgReinError("leaf-worker and reviewer sessions cannot register epics")
-    host = args.host or env.get("AGREIN_HOST") or env.get("AGROUTE_HOST_AGENT")
-    sid = args.session_id or env.get("AGREIN_SESSION_ID")
-    for variable, inferred_host in (
-        ("CODEX_THREAD_ID", "codex"), ("CLAUDE_SESSION_ID", "claude"),
-        ("AGY_CONVERSATION_ID", "agy"), ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
-    ):
-        if env.get(variable) and (sid is None or sid == env[variable]):
-            sid = sid or env[variable]
-            host = host or inferred_host
-            break
-    return host or "codex", sid
 
 
 def _format_paths_text(data: Mapping[str, object]) -> str:
@@ -406,17 +349,7 @@ def _format_config_text(config: Config) -> str:
         f"config_path: {data['config_path'] or '(none)'}",
         f"capture_root: {data['capture_root']}",
         f"state_root: {data['state_root']}",
-        "policy:",
-        f"  multi_ticket_epics_require_coordinator = {str(config.policy.multi_ticket_epics_require_coordinator).lower()}",
-        f"  forbid_duplicate_ownership = {str(config.policy.forbid_duplicate_ownership).lower()}",
-        f"  require_routed_spawns = {str(config.policy.require_routed_spawns).lower()}",
     ]
-    if config.profiles:
-        lines.append("profiles:")
-        for role, profile in sorted(config.profiles.items()):
-            lines.append(f"  {role} = {profile}")
-    else:
-        lines.append("profiles: (none)")
     if config.coord.quota_cmd is None:
         quota_display = "(auto-detect: agr usage show --json)"
     elif len(config.coord.quota_cmd) == 0:
@@ -442,23 +375,7 @@ def _format_session_text(session: Mapping[str, object]) -> str:
         f"role={session['role']}",
         f"status={session['status']}",
     ]
-    if session["epic"]:
-        parts.append(f"epic={session['epic']}")
-    if session["ticket"]:
-        parts.append(f"ticket={session['ticket']}")
-    if session["route_id"]:
-        parts.append(f"route={session['route_id']}")
-    if session["worker_name"]:
-        parts.append(f"worker={session['worker_name']}")
-    if session["parent_session_id"]:
-        parts.append(f"parent={session['parent_session_id']}")
     return " ".join(parts) + "\n"
-
-
-def _format_epic_text(epic: Mapping[str, object]) -> str:
-    mode = "multi-ticket" if epic["multi_ticket"] else "single-ticket"
-    extra = f" by={epic['registered_by']}" if epic["registered_by"] else ""
-    return f"{epic['epic']} ({mode}){extra}\n"
 
 
 def _format_baton_text(baton: Mapping[str, object]) -> str:
@@ -479,13 +396,9 @@ def _format_baton_text(baton: Mapping[str, object]) -> str:
 def _format_status_text(status: Mapping[str, object]) -> str:
     active_sessions = status["active_sessions"]
     historical_sessions = status["historical_sessions"]
-    admitted = status["admitted_dispatches"]
-    epics = status["epics"]
-    batons = status.get("coordinator_batons", [])
+    batons = status["coordinator_batons"]
     assert isinstance(active_sessions, list)
     assert isinstance(historical_sessions, list)
-    assert isinstance(admitted, list)
-    assert isinstance(epics, list)
     assert isinstance(batons, list)
 
     lines = [
@@ -496,25 +409,6 @@ def _format_status_text(status: Mapping[str, object]) -> str:
     if active_sessions:
         for s in active_sessions:
             lines.append("  " + _format_session_text(s).rstrip())
-    else:
-        lines.append("  (none)")
-    lines.append(f"admitted_dispatches ({len(admitted)}):")
-    if admitted:
-        for d in admitted:
-            bits = [f"#{d['dispatch_id']}", f"role={d['child_role']}", f"status={d['status']}"]
-            if d["epic"]:
-                bits.append(f"epic={d['epic']}")
-            if d["ticket"]:
-                bits.append(f"ticket={d['ticket']}")
-            if d["route_id"]:
-                bits.append(f"route={d['route_id']}")
-            lines.append("  " + " ".join(bits))
-    else:
-        lines.append("  (none)")
-    lines.append(f"epics ({len(epics)}):")
-    if epics:
-        for e in epics:
-            lines.append("  " + _format_epic_text(e).rstrip())
     else:
         lines.append("  (none)")
     lines.append(f"coordinator_batons ({len(batons)}):")
@@ -653,6 +547,10 @@ def main(
         return int(code) if isinstance(code, int) else 1
 
     try:
+        if args.command in _REMOVED_COMMANDS:
+            raise AgReinError(_REMOVED_COMMANDS[args.command])
+        if args.command == "hook" and args.hook_event in _REMOVED_HOOK_EVENTS:
+            raise AgReinError(_REMOVED_HOOK_EVENTS[args.hook_event])
         if args.command == "_coord-run":
             # Before anything reads the environment or the working directory.
             if args.env_file is not None:
@@ -665,24 +563,6 @@ def main(
                 env_map = {**env_map, "PWD": args.cwd}
                 cwd = Path(args.cwd)
         start_dir = cwd if cwd is not None else _working_directory(env_map)
-        if args.command == "pre-plan":
-            raw_stdin = in_stream.read()
-            payload = parse_pre_plan_json(raw_stdin)
-            capture_hint = (
-                payload.get("capture_root") if isinstance(payload.get("capture_root"), str) else None
-            )
-            start_dir = choose_pre_plan_start_dir(capture_hint, cwd=start_dir)
-            config = load_config(
-                start_dir=start_dir,
-                config_path=args.config,
-                state_dir=args.state_dir,
-                env=env_map,
-            )
-            store = TopologyStore(config.roots)
-            result = evaluate_pre_plan(payload, config, store, env=env_map, now=args.now)
-            _write_json(out_stream, result)
-            return 0
-
         if args.command == "hook":
             raw_stdin = in_stream.read()
             out_payload = run_hook(
@@ -736,13 +616,6 @@ def main(
                     host=args.host,
                     session_id=args.session_id,
                     role=args.role,
-                    parent_session_id=args.parent_session_id,
-                    route_id=args.route_id,
-                    worker_name=args.worker_name,
-                    epic=args.epic,
-                    ticket=args.ticket,
-                    handoff=args.handoff,
-                    forbid_duplicate_ownership=config.policy.forbid_duplicate_ownership,
                     now=args.now,
                 )
                 if args.as_json:
@@ -773,46 +646,6 @@ def main(
                 else:
                     out_stream.write(_format_session_text(session))
                 return 0
-
-        if args.command == "epic":
-            if args.epic_command == "register":
-                host, sid = _epic_actor(args, env_map)
-                epic = store.register_epic(
-                    args.epic_ref,
-                    multi_ticket=not args.single_ticket,
-                    registered_by=args.registered_by,
-                    host=host,
-                    session_id=sid,
-                    now=args.now,
-                )
-                if args.as_json:
-                    _write_json(out_stream, epic)
-                else:
-                    out_stream.write(_format_epic_text(epic))
-                return 0
-
-            if args.epic_command == "list":
-                epics = store.list_epics()
-                if args.as_json:
-                    _write_json(out_stream, {"format": "agrein-epics-v1", "epics": epics})
-                else:
-                    if epics:
-                        for e in epics:
-                            out_stream.write(_format_epic_text(e))
-                    else:
-                        out_stream.write("(no registered epics)\n")
-                return 0
-
-        if args.command == "dispatch" and args.dispatch_command == "release":
-            result = store.release_dispatches(
-                dispatch_id=args.dispatch_id, decision_id=args.decision_id,
-                route_id=args.route_id, now=args.now,
-            )
-            if args.as_json:
-                _write_json(out_stream, result)
-            else:
-                out_stream.write(f"Released dispatches: {', '.join(map(str, result['released_dispatch_ids']))}\n")
-            return 0
 
         if args.command == "status":
             status = store.status()
@@ -975,12 +808,8 @@ def main(
             return 0
 
         raise AgReinError(f"unhandled command: {args.command}")
-    except PrePlanError as exc:
-        err_stream.write(f"agrein pre-plan: {exc}\n")
-        return 1
     except AgReinError as exc:
-        prefix = "agrein pre-plan" if getattr(args, "command", None) == "pre-plan" else "agrein"
-        err_stream.write(f"{prefix}: {exc}\n")
+        err_stream.write(f"agrein: {exc}\n")
         if args.command == "_coord-run" and args.tmux_socket is not None and in_stream.isatty():
             # Keep the managed pane open so the failure is readable before tmux closes it.
             err_stream.write("Press Enter to close this agrein coord pane.\n")

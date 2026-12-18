@@ -292,8 +292,6 @@ def test_baton_lifecycle_reattach_force_new_release_and_status(
             "worker-99",
             "--role",
             "leaf-worker",
-            "--ticket",
-            "#99",
             "--now",
             "2026-12-15T09:01:00Z",
         ],
@@ -344,7 +342,7 @@ def test_baton_lifecycle_reattach_force_new_release_and_status(
     code, out, err = run_cli(["status", "--json"], cwd=repo)
     assert code == 0, err
     status = json.loads(out)
-    assert status["format"] == "agrein-status-v1"
+    assert status["format"] == "agrein-status-v2"
     assert len(status["active_sessions"]) == 2
     assert len(status["coordinator_batons"]) == 1
     assert status["coordinator_batons"][0]["host"] == "agy"
@@ -1653,7 +1651,6 @@ def test_caller_session_mismatch_without_host_and_delegated_role_rejection(tmp_p
         host="codex",
         session_id="worker-codex-1",
         role="leaf-worker",
-        ticket="#66",
         now="2026-12-15T12:00:01Z",
     )
     store.start_baton(

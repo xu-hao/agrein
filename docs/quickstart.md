@@ -88,7 +88,7 @@ agy plugin uninstall agrein
 Use one installation route per host to avoid duplicate skill names. The plugin
 ships native lifecycle hook manifests (`hooks.json` for Antigravity and
 `hooks/hooks.json` for Claude Code and Codex) that invoke `agrein hook` when the
-`agrein` CLI is installed (`python -m pip install .`); hooks fail open cleanly
-if unconfigured and enforce delegation and routing boundaries at `PreToolUse`
-alongside `agroute` `[hooks] pre_plan = ["agrein", "pre-plan"]`. The plugin
-never copies files into other projects on its own.
+`agrein` CLI is installed (`python -m pip install .`); they tell a starting session its
+role and coordinator baton state, and fail open cleanly if unconfigured. They never
+inspect or restrict tool calls. The plugin never copies files into other projects on its
+own.
