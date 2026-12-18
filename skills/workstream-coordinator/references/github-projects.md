@@ -19,11 +19,11 @@ Priority, and Workstream when the Project already provides them.
    item so the relationship remains visible. If an operation partially fails,
    inspect the Project and repository before retrying; reuse any issue or item
    already created rather than making a duplicate.
-3. Set status, priority, workstream, ownership, and blocker information using
-   available Project fields and the owning issue. Put detailed acceptance,
-   dependency, and execution state on the owning issue or epic. Keep a concise
-   session snapshot with Project item and issue links, active owner, current
-   state, blocker, and next action as a recovery aid.
+3. Set status, priority, workstream, ownership (the issue's assignee), and
+   blocker information using available Project fields and the owning issue. Put
+   detailed acceptance, dependency, and execution state on the owning issue or
+   epic. Keep a concise session snapshot with Project item and issue links,
+   active owner, current state, blocker, and next action as a recovery aid.
 
 Use the connected Project tools when available. If the host instead supplies
 the GitHub CLI and the required permissions, inspect the current CLI help before

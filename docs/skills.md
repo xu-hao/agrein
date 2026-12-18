@@ -7,12 +7,16 @@ project’s configured tracker and review conventions; GitHub is a supported
 adapter, not a prerequisite:
 
 - [ticket-delivery](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/SKILL.md)
-  tracks tickets before editing, requires top-level sessions on subagent-capable
+  tracks tickets before editing and claims each through its tracker assignee (a
+  worker does not start a ticket someone else holds, and handoff or parking
+  updates the assignee), requires top-level sessions on subagent-capable
   hosts to delegate non-trivial implementation, bug-fix, and review tickets
   (including single tickets and cross-repo work) to dedicated workers while
-  assigned leaf workers execute directly in an isolated `git worktree`, captures
-  complete test logs without truncating pipes, gets an independent review before
-  landing design, contract, or large changes, lands through the configured review gate and closure convention, cleans up
+  assigned leaf workers execute directly in an isolated `git worktree` and, like
+  reviewers, do their task themselves (in-process helper subagents are fine;
+  separate CLI agents are not), captures complete test logs without truncating
+  pipes, gets an independent review before landing design, contract, or large
+  changes, lands through the configured review gate and closure convention, cleans up
   safely with `git cherry`, and closes with a concise handoff.
 - [Worktrees and cleanup](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/references/worktrees-and-cleanup.md)
   covers ticket-scoped isolation paths, full-log capture, and squash-safe cleanup.
@@ -26,7 +30,8 @@ adapter, not a prerequisite:
   cause before dispatch, runs read-only feasibility probes and contract
   derivations in parallel against `main` while serializing owner rulings, and
   dispatches every ready DAG frontier node to dedicated leaf workers or
-  epic/interior sub-coordinators with delta-only handbacks.
+  epic/interior sub-coordinators, assigning each ticket in the tracker as it goes,
+  with delta-only handbacks.
 - [Native GitHub sub-issues adapter](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/references/github-sub-issues.md)
   preserves numeric `.id` attachment and exact native relationship verification.
 - [Coordination details](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/references/coordination.md)
@@ -50,8 +55,8 @@ adapter, not a prerequisite:
   hands a session's unfinished work to another agent when the owner asks to hand
   off or wrap up—or at clean turn boundaries inside an opt-in `agrein coord`
   session for automatic low-credit coordinator handoff: it inventories in-flight
-  work, writes the full state on each owning ticket, and gives a short successor
-  prompt. It has three modes: **detach**, the default when the owner names none
+  work, writes the full state on each owning ticket and updates its assignee, and
+  gives a short successor prompt. It has three modes: **detach**, the default when the owner names none
   (and reused by automatic low-credit handoff), leaves external work running,
   stops tracking it, and ends the handoff at once; **finish** keeps tracking that
   work and reports each result until the session ends; **stop** cancels this
@@ -70,8 +75,8 @@ adapter, not a prerequisite:
 - [workstream-coordinator](https://github.com/xu-hao/agrein/blob/main/skills/workstream-coordinator/SKILL.md)
   is the default for top-level implementation intake when a project adopts the
   agrein instructions, including the first ordinary request and later arrivals
-  while work runs. No role or skill name is needed. It reconciles ownership,
-  prioritizes work, and dispatches standalone leaf workers through ticket-delivery
+  while work runs. No role or skill name is needed. It reconciles ownership through ticket
+  assignees, prioritizes work, and dispatches standalone leaf workers through ticket-delivery
   or epic/interior coordinators through epic-queue, honoring explicit workflows.
 - [GitHub Projects coordination](https://github.com/xu-hao/agrein/blob/main/skills/workstream-coordinator/references/github-projects.md)
   covers Project intake, issue linkage, configured field reuse, partial-failure
@@ -87,10 +92,10 @@ adapter, not a prerequisite:
 
 The marketplace source `./` resolves to the repository root. Default skill discovery
 loads the exact same six folders for every host; no per-host skill path override
-is needed. Root `hooks.json` configures Antigravity (`SessionStart`, `PreInvocation`,
-`PreToolUse`, `PostToolUse`, `Stop`), and `hooks/hooks.json` configures Claude Code
-and Codex (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `SessionEnd`); all
-hook commands invoke `agrein hook <event>` when the `agrein` CLI is installed.
+is needed. Root `hooks.json` configures Antigravity and `hooks/hooks.json`
+configures Claude Code and Codex; their hook commands invoke `agrein hook <event>`
+only when the `agrein` CLI is installed (see [CLI and lifecycle hooks](cli.md)),
+and the skills do not depend on them.
 `CLAUDE.md` is a contributor-instruction symlink to `AGENTS.md`, not another
 skill or plugin payload. Manifests share the plugin name and release version.
 
@@ -103,14 +108,11 @@ and [Antigravity plugin guide](https://antigravity.google/docs/build-plugins).
 
 Native clients own discovery and activation. Installation alone does not guarantee
 that an agent invokes a skill; use the project trigger in [Quickstart](quickstart.md).
-The plugin ships native lifecycle hook manifests (`hooks.json` and
-`hooks/hooks.json`) that invoke `agrein hook` when the `agrein` CLI is installed
-(failing open cleanly if unconfigured) to persist role context across startup
-and compaction, bind spawned child sessions, and enforce non-delegation and
-optional `[policy] require_routed_spawns` checks at `PreToolUse` alongside
-`agroute` `[hooks] pre_plan = ["agrein", "pre-plan"]`. The instructions and
-hooks do not create a scheduler, add a forge integration, or grant new
-permissions.
+The skills are written guidance that works with nothing else installed: no
+`agrein` CLI, lifecycle hook, or router is required. The instructions do not
+create a scheduler, add a forge integration, or grant new permissions. A router
+such as `agroute` is an optional companion for choosing which agent runs a
+dispatch; the workflows do not need one.
 
 Tracker and review operations need access to the configured service. Native epic
 relationships depend on its capabilities and project requirements. Dedicated workers need a host with
@@ -126,19 +128,23 @@ alternative hierarchy only when permitted; mandatory native parenting blocks
 dispatch until satisfied or explicitly excepted. Settle an inline or sequential
 plan for missing delegation; never claim either capability was used without it.
 
+Ticket ownership comes from the tracker's assignee. Before starting a ticket, a
+worker checks its assignee: if someone else is assigned, it does not start;
+otherwise it assigns itself. A coordinator assigns the ticket when it dispatches
+a worker, and handoff or parking updates the assignee. Where the tracker has no
+assignee, the project's own ownership convention applies.
+
 Every delegation brief names the explicit role and owning ticket or epic; that
 assignment determines the worker's workflow rather than the top-level default.
 Each coordinator dispatches the relevant next level, including child epic
 coordinators when nested spawning is supported. If nested spawning is unavailable,
 return complete child briefs to the parent for dispatch.
 
-A routed native subagent's prompt also carries its own dispatch's
-`agroute-route: route-<id>` token, which is how `agrein hook` tells parallel subagents
-apart; see [subagent role resolution](cli.md).
-
 Delegated execution splits cleanly by node type: an assigned **leaf-ticket
-worker** executes its ticket end-to-end directly without recursively delegating
-it (handing back its ready change review when an independent review is required), whereas a
+worker** or **reviewer** does its task itself. It may use in-process helper
+subagents (Claude Code `Agent`, Codex `spawn_agent`) however it likes but launches
+no separate CLI agents (`claude -p`, `codex exec`, `agy -p`), and a leaf worker
+hands back its ready change review when an independent review is required. A
 subagent assigned an **epic or interior multi-ticket node** acts as a
 **sub-coordinator** under `epic-queue`—owning its parent/child wiring, dependency
 DAG derivation, and delegation of ready frontier child subtickets to dedicated

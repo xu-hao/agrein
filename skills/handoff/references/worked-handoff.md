@@ -123,6 +123,10 @@ On #57:
   covers #57.
 ````
 
+With both comments posted, the session clears its own assignment on #41 and #57
+(`gh issue edit 41 --remove-assignee @me`, and the same for 57), so the successor
+claims each ticket after reading its comment.
+
 ## 3. Successor prompt
 
 ```text
@@ -221,7 +225,9 @@ report the results." Compared with the detach comments in section 2, each
 ticket's **In flight** section states that this session still tracks the job and
 where its result will appear (instead of detach's `Follow up` `agc wait`
 instructions), and `#41`'s **Next steps** step 1 waits for the appended update
-rather than instructing the successor to run `agc wait` first.
+rather than instructing the successor to run `agc wait` first. The assignments
+are cleared as in section 2: the successor takes both tickets while this session
+keeps reporting.
 
 On #41:
 
@@ -259,7 +265,8 @@ still queued and where the successor will read its log.
 ## 6. Stop mode
 
 The owner writes instead: "hand off and stop everything now." The session
-cancels only its own jobs and records each one on its owning ticket.
+cancels only its own jobs, records each one on its owning ticket, and clears its
+assignment on both tickets as in section 2.
 
 On #41:
 

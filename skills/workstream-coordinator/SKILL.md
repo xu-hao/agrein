@@ -17,10 +17,10 @@ instructions. Keep read-only questions, ticket upkeep, owner escalations, and
 explicit single-session/no-subagent fallback inline under
 [ticket-delivery](../ticket-delivery/SKILL.md).
 
-Delegated workers take their role from their explicit assignment and
-`topology.sqlite3` binding rather than this top-level default: `leaf-worker`
-and `reviewer` sessions execute directly under `ticket-delivery` (enforced at
-`PreToolUse` by `agrein hook`); `epic-coordinator` sessions run
+Delegated workers take their role from the explicit assignment in their brief
+rather than this top-level default: `leaf-worker` and `reviewer` sessions do
+their task themselves under `ticket-delivery` (in-process helper subagents are
+fine; separate CLI agents are not); `epic-coordinator` sessions run
 [epic-queue](../epic-queue/SKILL.md) for their assigned hierarchy.
 
 Own coordination across independent workstreams, including when new requests
@@ -34,8 +34,8 @@ reference](references/github-projects.md).
 
 ## Reconcile and triage
 
-1. Inspect active work, tracker relationships, worker ownership, queued items,
-   blockers, change reviews, and recent updates. Confirm with each active owner before
+1. Inspect active work, tracker relationships, ticket assignees, queued items,
+   blockers, change reviews, and recent updates. Confirm with each assignee before
    redispatching work whose status or ownership is unclear. Preserve settled
    ownership; a wakeup or new request does not itself release an assignment.
 2. Compare each new request against existing tracker items and intake entries. Classify
@@ -43,8 +43,8 @@ reference](references/github-projects.md).
    ticket, or new independent epic. A distinct epic can belong to an existing
    workstream; create a new workstream only when it is a genuinely separate
    grouping. Reuse the matching
-   item or issue and retain its relationships; active ownership is enforced by `agrein pre-plan`
-   unless superseded (`--replaces`) or handed off (`--meta handoff=true`).
+   item or issue and retain its relationships; a ticket another assignee holds
+   stays theirs until they release it or hand it off.
 3. Record accepted and deferred work, priority, status, owner, dependencies,
    and next action on the available coordination board and owning tracker item. Keep a
    small resumable session snapshot linking all active work items, workstreams,
@@ -67,16 +67,15 @@ reference](references/github-projects.md).
    sub-coordinator to run [epic-queue](../epic-queue/SKILL.md) within that epic.
    Scope `epic-queue` activation to work inside an epic; this coordinator owns
    the cross-workstream intake, capacity, and prioritization.
-3. Dispatch only after confirming the ticket or epic, ownership, dependencies,
-   acceptance criteria, and required decisions. Every brief names the explicit
-   role and owning ticket or epic; when routing with `agroute` + `agrein`, pass
-   structured `--meta role=<epic-coordinator|leaf-worker|reviewer>` (plus
-   `--meta epic=#N` / `--meta ticket=#M`, or `agrein epic register <epic> --single-ticket`
-   for a single-ticket parent) and use the worker brief checklist reached through
-   [epic-queue](../epic-queue/SKILL.md). Dispatch the relevant next level: a leaf
-   worker or epic/interior coordinator (`epic-coordinator` owners dispatch child
-   nodes under their epic). Use `--replaces <route_id>`, `agrein session release`,
-   or `--meta handoff=true` only after completion, release, or an agreed handoff.
+3. Dispatch only after confirming the ticket or epic, its assignee, dependencies,
+   acceptance criteria, and required decisions. Assign the ticket in the tracker
+   as you dispatch its worker, and update the assignee when work is handed off or
+   parked. Every brief names the explicit role and owning ticket or epic; use the
+   worker brief checklist reached through [epic-queue](../epic-queue/SKILL.md).
+   Dispatch the relevant next level: a leaf worker or epic/interior coordinator
+   (`epic-coordinator` owners dispatch child nodes under their epic). A router
+   such as `agroute` can optionally choose the host and model for a dispatch;
+   nothing here requires one.
 4. If nested subagent spawning is restricted, prepare a complete child brief
    from `epic-queue` and return it to the parent session for dispatch. State
    this capability limit accurately; do not claim a worker was started.

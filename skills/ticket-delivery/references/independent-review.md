@@ -24,10 +24,11 @@ same rule.
   the implementer is optional: use one when it is easy to route, and never hold a
   review back waiting for one.
 - In coordinated work, the coordinator (or epic sub-coordinator) dispatches the
-  reviewer when a leaf worker hands back a ready change review, both to keep leaf workers
-  non-recursive and because some hosts do not let a worker start its own
-  subagents. In an explicit single-session inline fallback on a host with
-  subagents, the implementing session dispatches a fresh reviewer session.
+  reviewer when a leaf worker hands back a ready change review, so the reviewer
+  starts from the ticket and the diff rather than the worker's context, and
+  because some hosts do not let a worker start its own subagents. In an explicit
+  single-session inline fallback on a host with subagents, the implementing
+  session dispatches a fresh reviewer session.
 - If no independent session is available, report the gap instead of landing the
   change as reviewed, and ask the owner whether to land without a review through
   owner-escalation.
@@ -38,9 +39,8 @@ Give the reviewer the ticket text with any linked design notes, the change revie
 its exact head commit, read access to the repository at that commit, and an
 instruction to review without editing. Do not give it the change review summary or the
 implementer's account of the work: the reviewer judges the diff against the
-ticket, not against a description of the diff. When the reviewer is a routed native
-subagent, also put that dispatch's own `agroute-route: route-<id>` token (and no other)
-in the brief, so `agrein hook` binds the reviewer to its dispatch.
+ticket, not against a description of the diff. The reviewer does the review
+itself: in-process helper subagents are fine, separate CLI agents are not.
 
 ## What the reviewer checks
 

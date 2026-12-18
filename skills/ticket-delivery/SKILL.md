@@ -19,12 +19,20 @@ search open tickets before filing duplicates.
 1. Create or claim a ticket in the project’s configured tracker **before** changing code, documentation,
    configuration, infrastructure, or live state. Read-only analysis, ticket
    filing/maintenance, and local workstation repair need no change ticket.
-2. Cite every ticket with a stable, unambiguous tracker reference or URL plus
+2. A ticket belongs to its tracker assignee. Before starting, read the
+   assignee. If it names someone else, do not start: tell whoever dispatched you
+   (or the owner) and stop. If it names nobody, assign yourself, then start; if
+   it already names you (a coordinator assigns the ticket when it dispatches a
+   worker), just start. When you hand the ticket off or park it, update the
+   assignee so it never names an agent that has stopped working on it. A reviewer
+   reads the assignee and leaves it unchanged. Where the tracker has no assignee,
+   report the gap and follow the project's own ownership convention.
+3. Cite every ticket with a stable, unambiguous tracker reference or URL plus
    one sentence describing the actual work; never use a bare number or title.
    Follow the project’s configured tracker and change review workflow. For
-   GitHub commands and closure syntax, see the
+   GitHub commands (including the assignee) and closure syntax, see the
    [GitHub workflow](references/github-workflow.md).
-3. For multi-ticket work, cross-repo coordination, or repositories that require
+4. For multi-ticket work, cross-repo coordination, or repositories that require
    parent epics, attach and schedule with [epic-queue](../epic-queue/SKILL.md).
    For a defect, regression, or failing check, run
    [bug-investigation](../bug-investigation/SKILL.md) before changing production
@@ -36,7 +44,8 @@ search open tickets before filing duplicates.
    `workstream-coordinator`, including the
    first request and later arrivals, unless explicitly instructed otherwise.
    Worker roles come from their assignment. Name the role and owning ticket or
-   epic in each delegation brief. When the host supports subagent delegation, delegate
+   epic in each delegation brief, and assign the ticket in the tracker when you
+   dispatch the worker. When the host supports subagent delegation, delegate
    non-trivial implementation, bug-fix, and independent-review tickets—including
    single tickets and cross-repo tasks, not only multi-ticket epics—to a
    dedicated subagent worker instead of executing them inline. Keep inline
@@ -48,11 +57,13 @@ search open tickets before filing duplicates.
    - explicit single-session requests from the owner, or hosts without subagent
      delegation (report the missing capability and settle an inline or sequential
      plan instead of claiming delegation occurred).
-2. **Assigned leaf-ticket worker:** execute the assigned leaf ticket end-to-end
-   directly—worktree setup, behavioral verification, tracker updates, change review,
-   repository gates, landing, and cleanup; `agrein pre-plan` and `agrein hook`
-   enforce non-delegation for `leaf-worker` and `reviewer` sessions at the tool
-   boundary. When the ticket requires an
+2. **Assigned leaf-ticket worker or reviewer:** do the task yourself. A leaf
+   worker executes its ticket end-to-end directly—worktree setup, behavioral
+   verification, tracker updates, change review, repository gates, landing, and
+   cleanup. Use in-process helper subagents (Claude Code `Agent`, Codex
+   `spawn_agent`, or your host's equivalent) however they help, but do not
+   launch separate CLI agents (`claude -p`, `codex exec`, `agy -p`). When the
+   ticket requires an
    [independent review](references/independent-review.md) under a coordinator,
    hand back the ready change review (stable reference, head commit SHA, and check log summary) so
    the coordinator dispatches a separate reviewer before landing.
@@ -82,7 +93,8 @@ removal.
    recover discarded output.
 3. On an external service or CI outage, retry a bounded number of times, keep logs
    and resumable state under the ticket namespace, and park the ticket honestly
-   instead of spinning indefinitely or claiming unverified behavior passed.
+   (say on it what resumes the work and update its assignee) instead of spinning
+   indefinitely or claiming unverified behavior passed.
 
 ## Land, clean up, and hand off
 
