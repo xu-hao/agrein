@@ -24,8 +24,8 @@ python -m pip install -r requirements-check.txt
 ```
 
 `requirements-check.txt` declares every dependency of the gate and of the Read the Docs build:
-pytest, PyYAML, markdown-it-py, Sphinx, MyST, and Furo. A fresh virtualenv built from it is
-enough to run `scripts/check`.
+pytest, PyYAML, markdown-it-py, Sphinx, MyST, and Furo. A fresh virtualenv built from it provides
+the gate's Python dependencies. `scripts/check` also needs `claude` and `agy` on `PATH`.
 
 Keep logs and scratch state in `/var/tmp/agrein-N-scratch/`. For bugs, follow
 `bug-investigation` to reproduce with a failing behavioral test before changing

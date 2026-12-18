@@ -76,14 +76,43 @@ def test_sphinx_release_is_read_from_the_manifest():
     assert release == load_json(ROOT / ".claude-plugin" / "plugin.json")["version"]
 
 
+# Files and directories removed with the CLI; the plugin must not bring any of them back.
+REMOVED_WITH_CLI = (
+    "src",
+    "pyproject.toml",
+    "MANIFEST.in",
+    "hooks.json",
+    "hooks",
+    "scripts/verify-wheel.py",
+    "docs/cli.md",
+    "docs/requirements.txt",
+)
+
+
 def test_plugin_is_skills_and_manifests_only():
-    assert not (ROOT / "src").exists()
-    assert not (ROOT / "pyproject.toml").exists()
-    assert not (ROOT / "hooks.json").exists()
-    assert not (ROOT / "hooks").exists()
+    for name in REMOVED_WITH_CLI:
+        assert not (ROOT / name).exists(), f"{name} came back: the plugin ships no package, CLI, or hooks"
 
 
-def test_plugin_manifests_declare_no_hooks_or_commands():
+def json_strings(node):
+    """Yield every string value in a parsed JSON document."""
+    if isinstance(node, dict):
+        for value in node.values():
+            yield from json_strings(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from json_strings(value)
+    elif isinstance(node, str):
+        yield node
+
+
+# Any removed agrein subcommand written out as a command in a manifest string.
+AGREIN_COMMAND = re.compile(
+    r"\bagrein\s+(hook|coord|attach|handoff|status|paths|config|session|epic|dispatch|pre-plan|_coord-run)\b"
+)
+
+
+def test_plugin_manifests_declare_no_hooks_or_agrein_commands():
     manifests = [
         ROOT / "plugin.json",
         *sorted((ROOT / ".claude-plugin").glob("*.json")),
@@ -91,7 +120,10 @@ def test_plugin_manifests_declare_no_hooks_or_commands():
         *sorted((ROOT / ".agents").rglob("*.json")),
     ]
     for path in manifests:
-        assert not set(json_keys(load_json(path))) & {"hooks", "command"}, path
+        data = load_json(path)
+        assert not set(json_keys(data)) & {"hooks", "command"}, path
+        for text in json_strings(data):
+            assert not AGREIN_COMMAND.search(text), f"{path} runs an agrein command: {text!r}"
 
 
 def test_check_dependencies_are_declared_for_a_fresh_virtualenv():
