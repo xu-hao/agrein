@@ -12,6 +12,21 @@ gh issue view NUMBER --repo OWNER/REPO
 gh issue create --repo OWNER/REPO --title "One sentence describing the work" --body-file issue.md
 ```
 
+Claim the issue through its assignee before editing. `@me` is the account `gh`
+runs as (`gh api user --jq .login` prints its login). An empty list means nobody
+holds the issue; another login means someone else does, so do not start. Read the
+list back after assigning, and stop and tell your dispatcher if someone else is
+listed beside you:
+
+```sh
+gh issue view NUMBER --repo OWNER/REPO --json assignees --jq '[.assignees[].login]'
+gh issue edit NUMBER --repo OWNER/REPO --add-assignee @me
+```
+
+When you hand the issue off or park it, update the assignee the same way:
+`--remove-assignee @me` clears your claim, and `--add-assignee LOGIN` names a
+successor that has its own login.
+
 Open a pull request with `Closes #N` in its body (or an accepted commit message)
 so merging into the default branch closes the linked issue. Use a fully
 qualified issue reference for cross-repository closure. For example:
