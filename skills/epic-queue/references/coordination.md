@@ -27,19 +27,17 @@ promptly.
 
 Provide every subticket worker or epic sub-coordinator with a self-contained
 brief covering the explicit assignment that determines the worker's role
-(the top-level intake default does not override it). When routing with `agroute` +
-`agrein`, pass matching `--meta role=<epic-coordinator|leaf-worker|reviewer>`
-(`--meta epic=#N`, `--meta ticket=#M`, plus `--replaces <route_id>` or
-`--meta handoff=true` for handoffs) so `agrein pre-plan` and `agrein hook` bind
-the spawned child session automatically. For a routed native subagent, also put
-that dispatch's own `agroute-route: route-<id>` token (and no other) in its prompt:
-parallel subagents bind by this token, and `agrein hook` enforces no role on a
-subagent it cannot bind.
+(the top-level intake default does not override it).
 
 - **Ticket & parent:** stable, unambiguous ticket reference plus a sentence describing
   the work, and verified owning epic (or the project-approved hierarchy alternative).
+- **Assignee:** the ticket is already assigned to the worker in the tracker when
+  you dispatch it. The worker checks the assignee before starting (stopping and
+  reporting if it names someone else) and updates it when it hands the ticket off
+  or parks it.
 - **Role:** whether the subagent is an assigned **leaf-ticket worker**
-  (executes its single ticket end-to-end directly; `agrein hook` blocks delegation),
+  (executes its single ticket end-to-end itself; in-process helper subagents are
+  fine, separate CLI agents are not),
   an **upfront read-only probe** (reports findings and candidate rulings without
   editing), or an **epic / interior sub-coordinator** (wires child relationships,
   derives its dependency DAG, delegates ready frontier subtickets to dedicated

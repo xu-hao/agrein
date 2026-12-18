@@ -25,6 +25,20 @@
   An existing `topology.sqlite3` needs no migration: the dispatch tables and ownership
   columns are left in place, unread and unwritten. See "Removed delegation tracking" in
   `docs/cli.md`.
+- Skills: ticket ownership now comes from the tracker's assignee. A worker reads the
+  ticket's assignee before starting and does not start when someone else holds it,
+  otherwise it assigns itself; a coordinator assigns the ticket when it dispatches
+  a worker, and handoff or parking updates the assignee. Leaf workers and
+  reviewers do their task themselves and may use in-process helper subagents
+  (Claude Code `Agent`, Codex `spawn_agent`) but not separate CLI agents
+  (`claude -p`, `codex exec`, `agy -p`); epic and interior coordinators still
+  dispatch the next level. The `ticket-delivery`, `epic-queue`,
+  `workstream-coordinator` and `handoff` skills, `docs/skills.md`, the README's
+  recommended instruction block, and `AGENTS.snippet.md` say so, no longer claim
+  that `agrein hook` or `agrein pre-plan` enforces roles, ownership, delegation,
+  or routing, and no longer ask for router metadata (`--meta role=...`, the
+  `agroute-route:` prompt token). A router such as `agroute` is mentioned only as
+  an optional companion (`#92`).
 
 ## 0.8.0 (2026-12-17)
 

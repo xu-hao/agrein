@@ -78,6 +78,7 @@ closed:
 - background commands and the waiters watching them;
 - queued and running jobs (checks, gates, landings), with their IDs;
 - open change reviews (PRs/MRs or equivalent) and their heads, and pushed but unmerged branches;
+- tickets assigned to this session in the tracker;
 - worktrees, environments, scratch directories, and logs;
 - live operations started or awaiting approval;
 - requests sent to other sessions or people that await a reply.
@@ -112,6 +113,13 @@ able to continue from the comment alone:
    its exact scope; an approval covers only the operation it named
    ([owner-escalation](../owner-escalation/SKILL.md)).
 
+Then update each owning ticket's assignee to match the comment: assign the
+successor when the tracker can name one, otherwise clear your own assignment so
+the successor claims the ticket after reading it. This holds in every mode,
+including **finish**, where this session keeps reporting results on tickets it no
+longer holds. Never leave a ticket assigned to a session that has stopped working
+on it.
+
 When a later finding changes the picture, post a follow-up comment that says
 what it corrects; never leave a wrong handoff standing. Never put secrets,
 credentials, or tokens in a ticket comment.
@@ -119,9 +127,10 @@ credentials, or tokens in a ticket comment.
 ## Give a short successor prompt
 
 Give the owner a prompt of a few lines for the next agent: which tickets to take
-over, a pointer to the handoff comments instead of a copy of them, the immediate
-next step, and the rules that govern the work (repository instructions, the
-landing path, approval boundaries). In **detach** mode, the immediate next step
+over (the successor claims each through its assignee before starting), a pointer
+to the handoff comments instead of a copy of them, the immediate next step, and
+the rules that govern the work (repository instructions, the landing path,
+approval boundaries). In **detach** mode, the immediate next step
 includes checking the items left running, because nobody else is watching them.
 
 ## End or keep tracking, by mode
