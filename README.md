@@ -2,11 +2,11 @@
 
 `agrein` combines **ag** + **rein**, pronounced *“a grain”*: a small set of
 contributor habits for agent-assisted projects. This public MIT repository ships six
-focused Agent Skills for Codex, Claude Code, and Antigravity alongside a stdlib-only
-Python 3.11+ `agrein` CLI (`src/agrein/`, zero third-party runtime dependencies) that
-records session roles in worktree-shared state (`topology.sqlite3`), runs the opt-in
-single-baton coordinator, and reports a starting session's role through lifecycle hooks
-(`hooks.json`, `hooks/hooks.json`).
+focused Agent Skills for Codex, Claude Code, and Antigravity as a plugin. It has no
+Python package and no `agrein` command. From 0.9.0 on, the coordinator runtime that
+earlier releases shipped is gone; the optional [portula](https://github.com/xu-hao/portula)
+companion provides coordinator continuity instead. If you used the CLI, read the
+[switch guide](docs/switch-guide.md).
 
 ## Install
 
@@ -33,15 +33,6 @@ Reopen the agent if the new skills are not visible. Native clients manage plugin
 installation and discovery; see [Quickstart](docs/quickstart.md) for invocation
 and lifecycle commands.
 
-To use the optional stdlib-only `agrein` CLI and native lifecycle hook handlers
-for session roles in worktree-shared state and opt-in single-baton `agrein coord` /
-`agrein attach` / `agrein handoff` cross-host coordinator continuity (inside an
-isolated `tmux` session with a status bar; requires `tmux`), install the Python
-package from source (`python -m pip install .`) and see
-[CLI and lifecycle hooks](docs/cli.md). The CLI does not admit, track, or restrict
-delegation: ticket ownership comes from the tracker's assignee, and no router is
-required.
-
 ## The six skills
 
 | Skill | Workflow |
@@ -50,7 +41,7 @@ required.
 | [epic-queue](skills/epic-queue/SKILL.md) | Configured tracker parent/child relationships, explicit dependency DAG derivation, pre-dispatch bug-burst root-cause clustering, parallel upfront read-only probes, foreground rulings, ready-frontier dispatch to leaf workers and epic sub-coordinators, and delta-only updates |
 | [bug-investigation](skills/bug-investigation/SKILL.md) | Bug-burst root-cause clustering before dispatch, evidence-first reproduction, general problem-class diagnosis, `origin/main` proof for pre-existing failures, producer fixes over consumer fallbacks, and failing behavioral tests first |
 | [owner-escalation](skills/owner-escalation/SKILL.md) | Product/policy vs. engineering boundary, standalone jargon-free before/after single-select rulings, explicit per-operation live approval gates, and four-section decision handoffs |
-| [handoff](skills/handoff/SKILL.md) | Hands a session's unfinished work to another agent (manually on request, or automatically on low credit inside opt-in `agrein coord` sessions): inventories in-flight work, writes full state on each owning ticket and updates its assignee, and gives a short successor prompt, in detach (default), finish, or stop mode |
+| [handoff](skills/handoff/SKILL.md) | Hands a session's unfinished work to another agent (manually on request, or automatically on low credit through the optional portula companion): inventories in-flight work, writes full state on each owning ticket and updates its assignee, and gives a short successor prompt, in detach (default), finish, or stop mode |
 | [workstream-coordinator](skills/workstream-coordinator/SKILL.md) | Defaults top-level implementation intake to coordination, from the first request through later arrivals; reconciles tracker-assignee ownership and dispatches leaf workers or epic coordinators |
 
 Invoke `$<skill-name>` in Codex, `/agrein:<skill-name>` in Claude Code, or
@@ -88,14 +79,13 @@ in an external ticket-named Python 3.11+ environment:
 ```sh
 python3 -m venv /var/tmp/agrein-N-venv
 . /var/tmp/agrein-N-venv/bin/activate
-python -m pip install -e '.[test,docs]'
+python -m pip install -r requirements-check.txt
 ./scripts/check
 ```
 
 Replace `N` with the tracking issue number. Checks need `claude` and `agy` on `PATH`;
-they validate local payloads without installing the plugin. `scripts/check` runs
-behavioral and packaging tests, wheel/sdist build and clean-venv verification,
-native plugin validation, and a warning-free Sphinx build.
+they validate local payloads without installing the plugin. `scripts/check` runs the
+packaging and behavioral tests, native plugin validation, and a warning-free Sphinx build.
 Where `agc` is available, run it through the coordinated command in
 [Contributing](docs/contributing.md). Read [AGENTS.md](AGENTS.md) and
 [CHANGELOG.md](CHANGELOG.md). The [MIT license](LICENSE) covers the repository.

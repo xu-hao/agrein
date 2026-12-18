@@ -53,11 +53,11 @@ adapter, not a prerequisite:
   handoff examples.
 - [handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/SKILL.md)
   hands a session's unfinished work to another agent when the owner asks to hand
-  off or wrap up—or at clean turn boundaries inside an opt-in `agrein coord`
-  session for automatic low-credit coordinator handoff: it inventories in-flight
+  off or wrap up; with the optional portula companion it also covers automatic
+  low-credit coordinator handoff: it inventories in-flight
   work, writes the full state on each owning ticket and updates its assignee, and
-  gives a short successor prompt. It has three modes: **detach**, the default when the owner names none
-  (and reused by automatic low-credit handoff), leaves external work running,
+  gives a short successor prompt. It has three modes: **detach**, the default when the owner names none,
+  leaves external work running,
   stops tracking it, and ends the handoff at once; **finish** keeps tracking that
   work and reports each result until the session ends; **stop** cancels this
   session's own work and records how to resume it. It asks first only when the
@@ -67,11 +67,10 @@ adapter, not a prerequisite:
 - [Worked handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/references/worked-handoff.md)
   shows a default detach handoff (inventory, ticket comments, successor prompt,
   and closing message), a finish-mode result update, and a stop-mode record.
-- [Automatic low-credit handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/references/automatic-handoff.md)
-  covers the opt-in `agrein coord` / `agrein attach` / `agrein handoff`
-  single-baton protocol, turn-boundary quota checks, hysteresis and cooldown,
-  owner-gate safety, the isolated tmux pane that relaunches successor hosts, host
-  launch/exit mechanics, and a worked cross-host example.
+- Automatic low-credit coordinator handoff is not part of this plugin. The optional
+  [portula](https://github.com/xu-hao/portula) companion provides it (`portula coord`,
+  `portula handoff`); the handoff skill's automatic section points there and keeps the
+  manual procedure.
 - [workstream-coordinator](https://github.com/xu-hao/agrein/blob/main/skills/workstream-coordinator/SKILL.md)
   is the default for top-level implementation intake when a project adopts the
   agrein instructions, including the first ordinary request and later arrivals
@@ -86,16 +85,14 @@ adapter, not a prerequisite:
 
 | Host | Metadata | Shared content |
 | --- | --- | --- |
-| Codex | `plugin.json`, `.agents/plugins/marketplace.json`, and `hooks/hooks.json` | `skills/*/SKILL.md` |
-| Claude Code | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, and `hooks/hooks.json` | `skills/*/SKILL.md` |
-| Antigravity | `.antigravity-plugin/plugin.json` and `hooks.json` | `skills/*/SKILL.md` |
+| Codex | `plugin.json` and `.agents/plugins/marketplace.json` | `skills/*/SKILL.md` |
+| Claude Code | `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` | `skills/*/SKILL.md` |
+| Antigravity | `.antigravity-plugin/plugin.json` | `skills/*/SKILL.md` |
 
 The marketplace source `./` resolves to the repository root. Default skill discovery
 loads the exact same six folders for every host; no per-host skill path override
-is needed. Root `hooks.json` configures Antigravity and `hooks/hooks.json`
-configures Claude Code and Codex; their hook commands invoke `agrein hook <event>`
-only when the `agrein` CLI is installed (see [CLI and lifecycle hooks](cli.md)),
-and the skills do not depend on them.
+is needed. The plugin ships no lifecycle hooks and no runtime, and the skills do not
+depend on any companion tool.
 `CLAUDE.md` is a contributor-instruction symlink to `AGENTS.md`, not another
 skill or plugin payload. Manifests share the plugin name and release version.
 
@@ -109,7 +106,7 @@ and [Antigravity plugin guide](https://antigravity.google/docs/build-plugins).
 Native clients own discovery and activation. Installation alone does not guarantee
 that an agent invokes a skill; use the project trigger in [Quickstart](quickstart.md).
 The skills are written guidance that works with nothing else installed: no
-`agrein` CLI, lifecycle hook, or router is required. The instructions do not
+companion tool, lifecycle hook, or router is required. The instructions do not
 create a scheduler, add a forge integration, or grant new permissions. A router
 such as `agroute` is an optional companion for choosing which agent runs a
 dispatch; the workflows do not need one.

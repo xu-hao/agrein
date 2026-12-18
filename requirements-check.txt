@@ -1,0 +1,8 @@
+# Dependencies of scripts/check and of the Read the Docs build.
+# Install with: python -m pip install -r requirements-check.txt
+pytest>=8
+PyYAML>=6
+markdown-it-py>=3
+sphinx>=8
+myst-parser>=4
+furo

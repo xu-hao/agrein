@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ SKILLS = {
     "workstream-coordinator",
 }
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json")
+CHECK_DEPENDENCIES = {"pytest", "pyyaml", "markdown-it-py", "sphinx", "myst-parser", "furo"}
 SKILL_DOCS = sorted((ROOT / "skills").rglob("*.md"))
 
 
@@ -31,12 +33,22 @@ def load_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def json_keys(node):
+    """Yield every object key in a parsed JSON document."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield key
+            yield from json_keys(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from json_keys(value)
+
+
 @pytest.mark.parametrize("manifest", MANIFESTS)
 def test_manifest_contract(manifest):
     data = load_json(ROOT / manifest)
     assert isinstance(data, dict)
     assert data["name"] == "agrein"
-    assert data["version"] == "0.8.0"
     assert re.fullmatch(r"\d+\.\d+\.\d+", data["version"])
     assert isinstance(data["description"], str) and data["description"].strip()
     assert data["author"] == {"name": "agrein contributors"}
@@ -52,6 +64,42 @@ def test_manifest_contract(manifest):
         assert data["displayName"] == "agrein"
         allowed.update(("$schema", "displayName"))
     assert set(data) == allowed
+
+
+def test_manifests_declare_one_release_version():
+    versions = {manifest: load_json(ROOT / manifest)["version"] for manifest in MANIFESTS}
+    assert len(set(versions.values())) == 1, versions
+
+
+def test_sphinx_release_is_read_from_the_manifest():
+    release = runpy.run_path(str(ROOT / "docs" / "conf.py"))["release"]
+    assert release == load_json(ROOT / ".claude-plugin" / "plugin.json")["version"]
+
+
+def test_plugin_is_skills_and_manifests_only():
+    assert not (ROOT / "src").exists()
+    assert not (ROOT / "pyproject.toml").exists()
+    assert not (ROOT / "hooks.json").exists()
+    assert not (ROOT / "hooks").exists()
+
+
+def test_plugin_manifests_declare_no_hooks_or_commands():
+    manifests = [
+        ROOT / "plugin.json",
+        *sorted((ROOT / ".claude-plugin").glob("*.json")),
+        *sorted((ROOT / ".antigravity-plugin").glob("*.json")),
+        *sorted((ROOT / ".agents").rglob("*.json")),
+    ]
+    for path in manifests:
+        assert not set(json_keys(load_json(path))) & {"hooks", "command"}, path
+
+
+def test_check_dependencies_are_declared_for_a_fresh_virtualenv():
+    lines = [line.split("#", 1)[0].strip() for line in (ROOT / "requirements-check.txt").read_text(encoding="utf-8").splitlines()]
+    names = {re.split(r"[<>=!~\[ ;]", line, maxsplit=1)[0].lower() for line in lines if line}
+    assert names == CHECK_DEPENDENCIES
+    readthedocs = yaml.safe_load((ROOT / ".readthedocs.yaml").read_text(encoding="utf-8"))
+    assert readthedocs["python"]["install"] == [{"requirements": "requirements-check.txt"}]
 
 
 @pytest.mark.parametrize("host", ("codex", "claude", "antigravity"))
@@ -140,7 +188,6 @@ SKILL_LINK_GRAPH = {
         "ticket-delivery",
         "owner-escalation",
         "references/worked-handoff.md",
-        "references/automatic-handoff.md",
     },
     "workstream-coordinator": {
         "ticket-delivery", "epic-queue", "owner-escalation", "handoff",
@@ -226,13 +273,9 @@ def test_quickstart_includes_canonical_agents_snippet():
 
 def test_contributor_symlink_resolves_to_canonical_instructions():
     link = ROOT / "CLAUDE.md"
-    if (ROOT / "PKG-INFO").is_file() and not (ROOT / ".git").exists():
-        # Setuptools materializes symlinks as regular files in a source archive.
-        assert link.is_file()
-    else:
-        assert link.is_symlink()
-        assert link.readlink() == Path("AGENTS.md")
-        assert link.resolve() == ROOT / "AGENTS.md"
+    assert link.is_symlink()
+    assert link.readlink() == Path("AGENTS.md")
+    assert link.resolve() == ROOT / "AGENTS.md"
     assert link.read_bytes() == (ROOT / "AGENTS.md").read_bytes()
 
 
@@ -257,11 +300,10 @@ assert args[:2] == ["plugin", "validate"]
 assert args[-1] == "--json"
 if strict:
     assert set(p.name for p in root.iterdir()) == {
-        ".antigravity-plugin", "skills", "AGENTS.snippet.md", "hooks.json"
+        ".antigravity-plugin", "skills", "AGENTS.snippet.md"
     }
     snippet = root / "AGENTS.snippet.md"
     assert snippet.read_bytes() == (Path.cwd() / "AGENTS.snippet.md").read_bytes()
-    assert (root / "hooks.json").read_bytes() == (Path.cwd() / "hooks.json").read_bytes()
     assert (root / ".antigravity-plugin" / "plugin.json").is_file()
     assert {p.parent.name for p in root.glob("skills/*/SKILL.md")} == {
         "ticket-delivery",
@@ -288,9 +330,9 @@ if case == "strict-error" and strict:
 count = 6
 if (case == "checkout-count" and not strict) or (case == "strict-count" and strict):
     count = 4
-hooks_count = 1
+hooks_count = 0
 if (case == "checkout-hooks-count" and not strict) or (case == "strict-hooks-count" and strict):
-    hooks_count = 0
+    hooks_count = 1
 print(json.dumps({"components": {"skills": count, "hooks": hooks_count}, "findings": findings}))
 '''
 
@@ -300,9 +342,9 @@ def native_check(tmp_path):
     # Use a disposable package with the real instruction symlink and script.
     package = tmp_path / "agrein-ticket-test-package"
     package.mkdir()
-    for folder in ("skills", "hooks", ".agents", ".claude-plugin", ".antigravity-plugin", "scripts"):
+    for folder in ("skills", ".agents", ".claude-plugin", ".antigravity-plugin", "scripts"):
         shutil.copytree(ROOT / folder, package / folder)
-    for file in ("plugin.json", "hooks.json", "AGENTS.md", "AGENTS.snippet.md"):
+    for file in ("plugin.json", "AGENTS.md", "AGENTS.snippet.md"):
         shutil.copy2(ROOT / file, package / file)
     (package / "CLAUDE.md").symlink_to("AGENTS.md")
     binaries = tmp_path / "bin"
@@ -313,9 +355,11 @@ def native_check(tmp_path):
         binary.chmod(0o755)
     log = tmp_path / "native-calls.jsonl"
 
-    def run(case, *, without=()):
+    def run(case, *, without=(), edit=None):
         for name in without:
             (package / name).unlink()
+        if edit is not None:
+            edit(package)
         env = {
             **os.environ,
             "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
@@ -327,7 +371,7 @@ def native_check(tmp_path):
             [sys.executable, str(package / "scripts" / "check-plugins.py")],
             cwd=package, env=env, capture_output=True, text=True, timeout=30,
         )
-        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         # Validation must never rewrite the checkout or leave a temporary payload.
         assert (package / "CLAUDE.md").is_symlink()
         assert (package / "CLAUDE.md").read_bytes() == (ROOT / "AGENTS.md").read_bytes()
@@ -358,28 +402,25 @@ def test_native_check_rejects_failed_or_inconsistent_validations(native_check, c
     assert len(calls) == call_count
 
 
-@pytest.mark.parametrize("missing_file", ["AGENTS.snippet.md", "hooks.json"])
-def test_native_check_fails_without_strict_payload_file_before_strict_validation(native_check, missing_file):
-    result, calls = native_check("success", without=(missing_file,))
+def test_native_check_rejects_disagreeing_manifest_versions(native_check):
+    def disagree(package):
+        manifest = package / ".antigravity-plugin" / "plugin.json"
+        data = load_json(manifest)
+        data["version"] = "9.9.9"
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    result, calls = native_check("success", edit=disagree)
     assert result.returncode != 0
-    assert missing_file in result.stderr
+    assert "disagree" in result.stderr
+    # The version check runs before any host validator is invoked.
+    assert calls == []
+
+
+def test_native_check_fails_without_strict_payload_file_before_strict_validation(native_check):
+    result, calls = native_check("success", without=("AGENTS.snippet.md",))
+    assert result.returncode != 0
+    assert "AGENTS.snippet.md" in result.stderr
     assert [call["host"] for call in calls] == ["claude", "agy"]
-
-
-def test_hook_manifests_declare_expected_events_and_commands():
-    agy_hooks = load_json(ROOT / "hooks.json")
-    assert set(agy_hooks) == {"agrein-topology"}
-    group = agy_hooks["agrein-topology"]
-    assert set(group) == {"SessionStart", "PreInvocation", "Stop"}
-    assert group["SessionStart"][0]["command"] == "agrein hook session-start --host agy"
-    assert group["PreInvocation"][0]["command"] == "agrein hook pre-invocation --host agy"
-    assert group["Stop"][0]["command"] == "agrein hook stop --host agy"
-
-    shared_hooks = load_json(ROOT / "hooks" / "hooks.json")
-    assert set(shared_hooks["hooks"]) == {"SessionStart", "Stop", "SessionEnd"}
-    assert shared_hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"] == "agrein hook session-start"
-    assert shared_hooks["hooks"]["Stop"][0]["hooks"][0]["command"] == "agrein hook stop"
-    assert shared_hooks["hooks"]["SessionEnd"][0]["hooks"][0]["command"] == "agrein hook session-end"
 
 
 def test_no_unused_host_specific_skill_copies():
@@ -392,144 +433,6 @@ def test_no_unused_host_specific_skill_copies():
                 assert path.read_bytes() not in canonical, f"Duplicate host skill copy: {path}"
 
 
-def verifier_module():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("verify_wheel", ROOT / "scripts" / "verify-wheel.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_python_build_metadata_contract():
-    import tomllib
-
-    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    assert data["build-system"] == {"requires": ["setuptools>=77"], "build-backend": "setuptools.build_meta"}
-    assert data["project"]["requires-python"] == ">=3.11"
-    assert data["project"]["dependencies"] == []
-    extras = data["project"]["optional-dependencies"]
-    assert set(extras) == {"test", "docs"}
-    assert set(extras["test"]) == {"pytest>=8", "PyYAML>=6", "markdown-it-py>=3", "build>=1.2", "setuptools>=77"}
-    assert set(extras["docs"]) == {"sphinx>=8", "myst-parser>=4", "furo"}
-
-
-@pytest.mark.parametrize("change", ["python-floor", "test-extra", "docs-extra", "runtime-dependency"])
-def test_wheel_verifier_rejects_wrong_metadata(tmp_path, change):
-    import zipfile
-
-    verifier = verifier_module()
-    metadata = "Version: 0.6.0\nRequires-Python: >=3.11\nProvides-Extra: test\nProvides-Extra: docs\n"
-    if change == "python-floor":
-        metadata = metadata.replace(">=3.11", ">=3.10")
-    elif change in ("test-extra", "docs-extra"):
-        metadata = metadata.replace(f"Provides-Extra: {change.split('-')[0]}\n", "")
-    else:
-        metadata += "Requires-Dist: dependency\n"
-    wheel = tmp_path / "test.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        for path in (ROOT / "src" / "agrein").glob("*"):
-            if path.is_file():
-                archive.writestr("agrein/" + path.name, path.read_bytes())
-        archive.writestr("agrein-0.6.0.dist-info/METADATA", metadata)
-        archive.writestr("agrein-0.6.0.dist-info/entry_points.txt", "[console_scripts]\nagrein = agrein.cli:main\n")
-    with pytest.raises(AssertionError):
-        verifier.check_wheel(wheel, "0.6.0")
-
-
-@pytest.mark.parametrize("missing", [
-    "CLAUDE.md",
-    ".howhard-description",
-    "docs/cli.md",
-    "hooks.json",
-    "hooks/hooks.json",
-    "skills/ticket-delivery/references/github-workflow.md",
-    "src/agrein/hooks.py",
-    "src/agrein/validation.py",
-])
-def test_sdist_verifier_rejects_any_missing_package_file(tmp_path, missing):
-    import tarfile
-
-    sdist = tmp_path / "test.tar.gz"
-    # A complete disposable archive, minus one real file, avoids rebuilding in tests.
-    paths = [ROOT / name for name in ("AGENTS.md", "CLAUDE.md", "AGENTS.snippet.md", "README.md",
-                                      "CHANGELOG.md", "LICENSE", "pyproject.toml", ".howhard-description", "plugin.json",
-                                      "hooks.json", "MANIFEST.in", ".readthedocs.yaml", "agcoord.toml", "gardenia.toml")]
-    for folder in ("skills", "hooks", "docs", "scripts", "tests", "src/agrein", ".agents", ".claude-plugin", ".antigravity-plugin"):
-        paths.extend(p for p in (ROOT / folder).rglob("*") if p.is_file()
-                     and "__pycache__" not in p.parts and "_build" not in p.parts)
-    with tarfile.open(sdist, "w:gz", dereference=True) as archive:
-        for path in paths:
-            name = path.relative_to(ROOT).as_posix()
-            if name != missing:
-                archive.add(path, arcname="agrein-0.6.0/" + name, recursive=False)
-    with pytest.raises(AssertionError, match=re.escape(missing)):
-        verifier_module().check_sdist(sdist, "0.6.0")
-
-
-@pytest.fixture
-def symlinked_tmpdir(tmp_path, monkeypatch):
-    """Route ``tempfile`` through a symlink, as agc's tmpfs and macOS /var/folders do."""
-    import tempfile
-
-    real = tmp_path / "real-tmp"
-    real.mkdir()
-    (tmp_path / "linked-tmp").symlink_to(real, target_is_directory=True)
-    monkeypatch.setenv("TMPDIR", str(tmp_path / "linked-tmp"))
-    monkeypatch.setattr(tempfile, "tempdir", None)  # gettempdir() caches its first answer
-    return real
-
-
-def disposable_wheel(directory, version):
-    """Write an installable wheel of the checkout's package without invoking a build backend."""
-    import zipfile
-
-    dist_info = f"agrein-{version}.dist-info"
-    members = {f"agrein/{path.name}": path.read_bytes() for path in (ROOT / "src" / "agrein").iterdir() if path.is_file()}
-    members[f"{dist_info}/METADATA"] = f"Metadata-Version: 2.1\nName: agrein\nVersion: {version}\n".encode()
-    members[f"{dist_info}/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
-    members[f"{dist_info}/entry_points.txt"] = b"[console_scripts]\nagrein = agrein.cli:main\n"
-    members[f"{dist_info}/RECORD"] = "".join(f"{name},,\n" for name in (*members, f"{dist_info}/RECORD")).encode()
-    wheel = directory / f"agrein-{version}-py3-none-any.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        for name, data in members.items():
-            archive.writestr(name, data)
-    return wheel
-
-
-def test_wheel_smoke_test_passes_canonical_roots_under_symlinked_tmpdir(tmp_path, symlinked_tmpdir):
-    verifier = verifier_module()
-    version = verifier.read_checkout_version()
-    # agrein fail-closes on symlinks in capture_root/state_root, so the smoke test must hand it real paths.
-    verifier.smoke_test_installed_wheel(disposable_wheel(tmp_path, version), version)
-    assert list(symlinked_tmpdir.iterdir()) == []
-
-
-def test_unpacked_sdist_suite_runs_from_canonical_path_under_symlinked_tmpdir(tmp_path, symlinked_tmpdir):
-    import io
-    import tarfile
-
-    verifier = verifier_module()
-    version = verifier.read_checkout_version()
-    probe = b"""import os
-from pathlib import Path
-
-
-def test_source_root_has_no_symlink_component():
-    src = Path(os.environ["PYTHONPATH"])
-    linked = [str(path) for path in (src, *src.parents) if path.is_symlink()]
-    assert not linked, f"refusing symlink at {linked}"
-"""
-    sdist = tmp_path / "probe.tar.gz"
-    with tarfile.open(sdist, "w:gz") as archive:
-        for name, data in (("CLAUDE.md", b"same\n"), ("AGENTS.md", b"same\n"), ("tests/test_probe.py", probe)):
-            member = tarfile.TarInfo(f"agrein-{version}/{name}")
-            member.size = len(data)
-            archive.addfile(member, io.BytesIO(data))
-    verifier.test_unpacked_sdist(sdist, version)
-    assert list(symlinked_tmpdir.iterdir()) == []
-
-
 def test_check_executes_every_required_stage(tmp_path):
     python = tmp_path / "python"
     python.write_text(f"#!{sys.executable}\nimport json, os, sys\nwith open(os.environ['CHECK_CALLS'], 'a') as log:\n    log.write(json.dumps(sys.argv[1:]) + '\\n')\n")
@@ -539,6 +442,7 @@ def test_check_executes_every_required_stage(tmp_path):
         **os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "CHECK_CALLS": str(log),
     }, capture_output=True, text=True)
     assert [json.loads(line) for line in log.read_text().splitlines()] == [
-        ["-m", "pytest", "-q"], ["-m", "build"], ["scripts/verify-wheel.py"],
-        ["scripts/check-plugins.py"], ["-m", "sphinx", "-W", "--keep-going", "-b", "html", "docs", "docs/_build/html"],
+        ["-m", "pytest", "-q"],
+        ["scripts/check-plugins.py"],
+        ["-m", "sphinx", "-W", "--keep-going", "-b", "html", "docs", "docs/_build/html"],
     ]

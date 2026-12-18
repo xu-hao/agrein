@@ -50,21 +50,13 @@ consuming project's `AGENTS.md`, or its native equivalent:
 :language: text
 ```
 
-## Run an opt-in coordinator session
+## Coordinator continuity (optional companion)
 
-With the `agrein` CLI and `tmux` installed, `agrein coord` runs the coordinator
-TUI (`claude`, `codex`, or `agy`) inside its own isolated tmux server. It does
-not use your personal tmux server or `~/.tmux.conf`:
-
-```sh
-agrein coord --host claude --prompt "Coordinate the open release tickets."
-```
-
-A top status bar shows `[agrein coord] <repo> · ws:<workstream> · gen:<N> · <host>`.
-Press `Ctrl+] d` to detach and run `agrein attach` to return. A cross-host
-handoff relaunches the successor host in the same pane, even while detached;
-`/exit` without a handoff closes the session and returns you to your shell. See
-[CLI and lifecycle hooks](cli.md) for details.
+This plugin does not run coordinator sessions. Cross-host coordinator continuity, where one
+coordinator baton moves between Codex, Claude Code, and Antigravity when credit runs low, is
+provided by the optional [portula](https://github.com/xu-hao/portula) companion (`portula coord`,
+`portula handoff`). Nothing migrates from agrein's state. The manual handoff workflow in
+[skills](skills.md) works without it.
 
 ## Inspect and remove
 
@@ -85,10 +77,5 @@ claude plugin uninstall agrein@agrein
 agy plugin uninstall agrein
 ```
 
-Use one installation route per host to avoid duplicate skill names. The plugin
-ships native lifecycle hook manifests (`hooks.json` for Antigravity and
-`hooks/hooks.json` for Claude Code and Codex) that invoke `agrein hook` when the
-`agrein` CLI is installed (`python -m pip install .`); they tell a starting session its
-role and coordinator baton state, and fail open cleanly if unconfigured. They never
-inspect or restrict tool calls. The plugin never copies files into other projects on its
-own.
+Use one installation route per host to avoid duplicate skill names. The plugin ships no
+lifecycle hooks and never copies files into other projects on its own.

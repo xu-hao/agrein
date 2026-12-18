@@ -1,12 +1,10 @@
 # agrein
 
-**ag** + **rein**, *“a grain”*: six portable contributor workflows and a
-stdlib-only Python 3.11+ CLI for agent-assisted projects. The MIT plugin ships
-the same Agent Skills to Codex, Claude Code, and Antigravity through thin native
-manifests, while the `agrein` CLI and native hook manifests (`hooks.json` and
-`hooks/hooks.json`) record session roles in worktree-shared state
-(`topology.sqlite3`), run the opt-in single-baton coordinator (`agrein coord`,
-`attach`, `handoff`), and tell a starting session its role at lifecycle events.
+**ag** + **rein**, *“a grain”*: six portable contributor workflows for agent-assisted
+projects, shipped as a plugin. The MIT plugin ships the same Agent Skills to Codex, Claude
+Code, and Antigravity through thin native manifests. It has no Python package and no
+`agrein` command. Coordinator continuity across hosts is provided by the optional portula
+companion; users of the earlier CLI should read the [switch guide](switch-guide.md).
 
 Start with native installation, then add the project instruction trigger. The
 workflows separate single-ticket delivery, multi-ticket epic coordination,
@@ -18,7 +16,7 @@ unfinished work to another agent.
 
 quickstart
 skills
-cli
+switch-guide
 contributing
 changelog
 ```

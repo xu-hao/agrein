@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Breaking:** agrein is now a plugin only (`#93`). It ships the six skills and the native
+  manifests for Codex, Claude Code, and Antigravity, with no Python package, so there is no
+  `agrein` command from 0.9.0 on. 0.8.0 is the last `agrein` release on PyPI. Removed: the
+  `agrein` CLI and its `coord`, `attach`, `handoff`, `status`, `paths`, `config`, `session`, and
+  `hook` commands; the lifecycle hook manifests `hooks.json` and `hooks/hooks.json` (the plugin
+  ships no hooks); `agrein.toml`, which is no longer read; and the `topology.sqlite3` state store.
+  Coordinator continuity across hosts moved to the optional portula companion (`portula coord`,
+  `portula handoff`); agrein's state is not migrated. The handoff skill's automatic low-credit
+  section points at portula and keeps the manual procedure. Switch with the guide in
+  `docs/switch-guide.md`: release any active baton with agrein 0.8.0, start again with
+  `portula coord`, update the plugin, then uninstall the CLI. Upgrading through gardenia does
+  the uninstall for you. The version is not bumped here; the 0.9.0 release ticket does that.
+- Maintenance: `scripts/check` no longer builds or verifies a wheel or sdist. Its dependencies
+  are declared in `requirements-check.txt`, which Read the Docs also uses, and `agcoord.toml`
+  no longer claims tmpfs. The plugin version is checked to agree across the three manifests,
+  and the Sphinx build reads its release from the manifest.
 - **Breaking:** remove the launch-tracking and enforcement layer, so agrein works
   standalone with no router (`#90`). Ticket ownership comes from the tracker's assignee,
   and agrein no longer admits, tracks, or restricts delegation. Removed: `agrein pre-plan`
@@ -26,8 +42,8 @@
   `status`; the `session-start` hook (role and baton state) and the Antigravity
   `pre-invocation` injection; and `session-end`, which now releases only that session.
   An existing `topology.sqlite3` needs no migration: the dispatch tables and ownership
-  columns are left in place, unread and unwritten. See "Removed delegation tracking" in
-  `docs/cli.md`.
+  columns are left in place, unread and unwritten. The 0.8.0 `docs/cli.md` describes the
+  removed delegation tracking.
 - Skills: ticket ownership now comes from the tracker's assignee. A worker reads the
   ticket's assignee before starting and does not start when someone else holds it,
   otherwise it assigns itself; a coordinator assigns the ticket when it dispatches

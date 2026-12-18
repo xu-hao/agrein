@@ -1,9 +1,9 @@
 # Contributing
 
-Keep all contributions self-contained to `xu-hao/agrein`. This repository ships
-both the stdlib-only `agrein` Python CLI package (`src/agrein/`, zero third-party
-runtime dependencies) and the shared six-skill, three-host native plugin
-(`skills/`). Read the repository's [contributor instructions](https://github.com/xu-hao/agrein/blob/main/AGENTS.md)
+Keep all contributions self-contained to `xu-hao/agrein`. This repository is a plugin only:
+the shared six-skill, three-host native plugin (`skills/`) and its native manifests. It ships
+no Python package and no CLI. Read the repository's
+[contributor instructions](https://github.com/xu-hao/agrein/blob/main/AGENTS.md)
 and the six skills before changing tracked content.
 
 ## Track and isolate work
@@ -20,8 +20,12 @@ git worktree add /var/tmp/agrein-N-wt -b issue-N-short-description origin/main
 python3 -m venv /var/tmp/agrein-N-venv
 . /var/tmp/agrein-N-venv/bin/activate
 cd /var/tmp/agrein-N-wt
-python -m pip install -e '.[test,docs]'
+python -m pip install -r requirements-check.txt
 ```
+
+`requirements-check.txt` declares every dependency of the gate and of the Read the Docs build:
+pytest, PyYAML, markdown-it-py, Sphinx, MyST, and Furo. A fresh virtualenv built from it is
+enough to run `scripts/check`.
 
 Keep logs and scratch state in `/var/tmp/agrein-N-scratch/`. For bugs, follow
 `bug-investigation` to reproduce with a failing behavioral test before changing
@@ -36,33 +40,31 @@ they do not install the plugin or call a live agent. Run:
 ./scripts/check
 ```
 
-Where `agc` is available, coordinate the same gate with explicit resource claims:
+Where `agc` is available, coordinate the same gate. `agc` takes its resource claims and gate
+command from `agcoord.toml`:
 
 ```sh
 PATH="/var/tmp/agrein-N-venv/bin:$PATH" agc run --no-overflow \
-  --label "agrein-N-check" --resource cpu=2 --resource memory=4294967296 \
-  --resource tmpfs=2147483648 --resource tmpfs_inodes=131072 -- ./scripts/check
+  --label "agrein-N-check" -- ./scripts/check
 ```
 
-The gate runs `python -m pytest -q`, `python -m build`, `python scripts/verify-wheel.py`,
-`python scripts/check-plugins.py`, and
-`python -m sphinx -W --keep-going -b html docs docs/_build/html`. Packaging and behavioral tests exercise the `agrein` CLI, worktree-shared SQLite
-topology store, state written by earlier releases, refusals of removed commands and
-settings, cross-host `agrein hook` lifecycle handlers (`hooks.json`,
-`hooks/hooks.json`), wheel/sdist packaging in a clean stdlib-only
-venv, manifest structure, shared skill discovery, YAML frontmatter, relative reference
-links, and native validator orchestration. They do not claim that prose assertions prove an
-agent will obey a skill.
+The gate runs `python -m pytest -q`, `python scripts/check-plugins.py`, and
+`python -m sphinx -W --keep-going -b html docs docs/_build/html`. The pytest suite
+(`tests/test_plugin_package.py`) checks the manifest contract, that every manifest declares
+the same version, that no manifest declares hooks or a command, shared skill discovery, YAML
+frontmatter, relative reference links, the `AGENTS.snippet.md` contract, and native validator
+orchestration. `scripts/check-plugins.py` fails when the manifest versions disagree. They do not
+claim that prose assertions prove an agent will obey a skill.
 
-Native validation checks Claude Code strictly, checks Antigravity's checkout for
-errors and exactly six skills, and checks an exact disposable Antigravity payload
-strictly. The full multi-host checkout can produce warnings for intentionally
-ignored files. Codex manifest consistency is checked structurally; no successful
-native installation is claimed. See the script for the read-only symlink handling.
+Native validation checks Claude Code strictly, checks Antigravity's checkout for errors and
+exactly six skills, and checks an exact disposable Antigravity payload strictly. The full
+multi-host checkout can produce warnings for intentionally ignored files. Codex manifest
+consistency is checked structurally; no successful native installation is claimed. See the
+script for the read-only symlink handling.
 
 ## Land and clean up
 
-Review the diff, keep build output untracked, and open a PR containing `Closes #N`.
+Review the diff, keep generated output untracked, and open a PR containing `Closes #N`.
 Land approved PRs when repository gates pass and any independent review that
 `ticket-delivery` requires has no open blocking findings; do not infer approval
 for a release, deployment, upload, host/service installation, or state reset from
@@ -73,8 +75,7 @@ Where available, run one guarded landing with the same gate:
 
 ```sh
 PATH="/var/tmp/agrein-N-venv/bin:$PATH" agc land PR_NUMBER --no-overflow \
-  --label "agrein-N-land" --resource cpu=2 --resource memory=4294967296 \
-  --resource tmpfs=2147483648 --resource tmpfs_inodes=131072 -- ./scripts/check
+  --label "agrein-N-land" -- ./scripts/check
 ```
 
 After merge, verify the commit on `origin/main` and ticket closure, check
