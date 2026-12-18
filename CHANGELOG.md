@@ -12,10 +12,13 @@
   `--ticket`, `--route-id`, `--worker-name`, and `--handoff` with their unique-ownership
   check; the `session-end` release cascade into subagents and dispatch claims; dispatch
   and route state, including reading a router's `routes.sqlite3`; and the `[policy]` and
-  `[profiles]` settings. Each removed command exits `1` with a message naming the
-  removal; an `agrein.toml` that still sets `[policy]` or `[profiles]` is refused (hooks
-  fail open) until those tables are deleted. A plugin manifest from an earlier release
-  that still calls the removed hooks reports that message until the plugin is updated.
+  `[profiles]` settings. `agrein pre-plan`, `epic`, and `dispatch` exit `1` with a message
+  naming the removal, and their `--help` prints that message instead of generic usage;
+  an `agrein.toml` that still sets `[policy]` or `[profiles]` is refused (hooks fail
+  open) until those tables are deleted. A plugin manifest from an earlier release that
+  still calls `agrein hook pre-tool` and `post-tool` on every tool call keeps working:
+  both exit `0` with `{}` and touch no configuration or state until the plugin is
+  updated.
   `agrein status --json` is now `agrein-status-v2` (no `admitted_dispatches`,
   `historical_dispatches`, or `epics`; sessions carry only host, session ID, role,
   status, and timestamps) and `agrein config show --json` is `agrein-config-v2` (no

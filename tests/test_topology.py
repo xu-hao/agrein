@@ -421,8 +421,6 @@ def test_removed_policy_and_profiles_tables_are_refused_naming_the_removal(
         (["epic", "list", "--json"], "`agrein epic` was removed"),
         (["epic", "register", "#58", "--single-ticket"], "`agrein epic` was removed"),
         (["dispatch", "release", "--route-id", "route-1"], "`agrein dispatch` was removed"),
-        (["hook", "pre-tool"], "`agrein hook pre-tool` was removed"),
-        (["hook", "post-tool", "--host", "agy"], "`agrein hook post-tool` was removed"),
     ],
 )
 def test_removed_commands_fail_with_a_message_naming_the_removal(
@@ -438,6 +436,31 @@ def test_removed_commands_fail_with_a_message_naming_the_removal(
     for argparse_wording in ("usage:", "unrecognized arguments", "invalid choice"):
         assert argparse_wording not in err
     assert not (repo / ".git" / "agrein").exists()
+
+
+@pytest.mark.parametrize(
+    "argv,removed",
+    [
+        (["pre-plan", "--help"], "`agrein pre-plan` was removed"),
+        (["pre-plan", "-h"], "`agrein pre-plan` was removed"),
+        (["--json", "pre-plan", "--help"], "`agrein pre-plan` was removed"),
+        (["epic", "--help"], "`agrein epic` was removed"),
+        (["epic", "register", "--help"], "`agrein epic` was removed"),
+        (["dispatch", "release", "-h"], "`agrein dispatch` was removed"),
+    ],
+)
+def test_help_of_removed_commands_shows_the_removal(tmp_path: Path, argv: list[str], removed: str) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+    code, out, err = run_cli(argv, cwd=repo)
+    assert code == 0
+    assert err == ""
+    assert removed in out
+    for generic_usage in ("usage:", "options:", "--config"):
+        assert generic_usage not in out
+    assert not (repo / ".git" / "agrein").exists()
+
+    # Unknown arguments of a live command still fail as before.
+    assert run_cli(["status", "--help-me"], cwd=repo)[0] == 2
 
 
 def test_removed_commands_are_not_listed_in_help(capsys: pytest.CaptureFixture[str]) -> None:

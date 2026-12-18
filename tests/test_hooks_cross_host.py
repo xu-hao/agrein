@@ -629,6 +629,35 @@ def test_shared_hooks_manifest_executes_for_claude_and_codex(tmp_path: Path) -> 
     assert {s["session_id"] for s in status_json(repo)["historical_sessions"]} == {"codex-top", "codex-child-60", "claude-top"}
 
 
+@pytest.mark.parametrize("event", ["pre-tool", "post-tool"])
+@pytest.mark.parametrize("host_args", [[], ["--host", "agy"], ["--host", "claude"], ["--host", "codex"]])
+def test_stale_tool_call_hooks_fail_open_without_touching_state(
+    tmp_path: Path, event: str, host_args: list[str]
+) -> None:
+    """A plugin manifest installed before the removal still calls these on every tool call."""
+    repo = init_git_repo(tmp_path / "repo")
+    payloads = [
+        json.dumps({"session_id": "stale-1", "cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "agr plan"}}),
+        json.dumps({"conversationId": "stale-agy", "cwd": str(repo), "toolCall": {"name": "swarm"}}),
+        "",
+        "not-json{",
+    ]
+    for payload in payloads:
+        code, out, err = run_cli(["hook", event, *host_args], cwd=repo, stdin_text=payload)
+        assert code == 0, err
+        assert err == ""
+        assert json.loads(out) == {}
+    assert not (repo / ".git" / "agrein").exists()
+
+    # It reads neither configuration nor state, so a stale config cannot turn it into an error.
+    (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
+    code, out, err = run_cli(["hook", event, *host_args], cwd=repo, stdin_text=payloads[0])
+    assert code == 0, err
+    assert err == ""
+    assert json.loads(out) == {}
+    assert not (repo / ".git" / "agrein").exists()
+
+
 def test_manifests_register_no_tool_call_hooks(tmp_path: Path) -> None:
     repo = init_git_repo(tmp_path / "repo")
     antigravity = json.loads((ROOT / "hooks.json").read_text(encoding="utf-8"))["agrein-topology"]

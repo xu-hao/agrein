@@ -26,8 +26,8 @@ from .store import TopologyStore
 from .validation import DEFAULT_WORKSTREAM, HOSTS, AgReinError
 
 # Commands and hook events that agrein no longer has. They stay registered, unlisted in `--help`,
-# so that a caller with an old script, router configuration or plugin manifest gets the removal
-# named instead of argparse's generic error.
+# so that a caller with an old script or router configuration gets the removal named instead of
+# argparse's generic error (and `--help` says so instead of printing generic usage).
 _REMOVED_COMMANDS: dict[str, str] = {
     "pre-plan": (
         "`agrein pre-plan` was removed: agrein no longer admits, tracks or enforces delegations. "
@@ -42,14 +42,10 @@ _REMOVED_COMMANDS: dict[str, str] = {
         "so there is nothing to release."
     ),
 }
-_REMOVED_HOOK_EVENTS: dict[str, str] = {
-    event: (
-        f"`agrein hook {event}` was removed: agrein no longer inspects tool calls. "
-        "Update the agrein plugin, whose hook manifests no longer register it, "
-        f"or delete the `agrein hook {event}` entry from your host's hook configuration."
-    )
-    for event in ("pre-tool", "post-tool")
-}
+# A plugin manifest installed before the removal still registers these on every tool call. They
+# must not turn each tool call into a hook error, so they fail open like every other hook: exit 0
+# with `{}`, never reading configuration or state. Updating the plugin drops the manifest entries.
+_REMOVED_HOOK_EVENTS: tuple[str, ...] = ("pre-tool", "post-tool")
 
 
 def _make_common_parent() -> argparse.ArgumentParser:
@@ -320,7 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     for removed in _REMOVED_COMMANDS:
-        removed_parser = subparsers.add_parser(removed, parents=[common])
+        removed_parser = subparsers.add_parser(removed, parents=[common], add_help=False)
         removed_parser.add_argument("ignored", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
 
     return parser
@@ -541,16 +537,29 @@ def main(
 
     parser = build_parser()
     try:
-        args = parser.parse_args(list(argv) if argv is not None else None)
+        # A removed command ignores whatever follows it, including `--help`, so only its
+        # unrecognized arguments are tolerated; everything else fails as parse_args would.
+        args, extras = parser.parse_known_args(list(argv) if argv is not None else None)
+        if extras and args.command not in _REMOVED_COMMANDS:
+            parser.error("unrecognized arguments: " + " ".join(extras))
     except SystemExit as exc:
         code = exc.code
         return int(code) if isinstance(code, int) else 1
 
+    if args.command in _REMOVED_COMMANDS and {"-h", "--help"} & {*args.ignored, *extras}:
+        out_stream.write(_REMOVED_COMMANDS[args.command] + "\n")
+        return 0
+    if args.command == "hook" and args.hook_event in _REMOVED_HOOK_EVENTS:
+        try:
+            in_stream.read()  # Consume the host's payload; it is never inspected.
+        except (OSError, ValueError):
+            pass
+        _write_json(out_stream, {})
+        return 0
+
     try:
         if args.command in _REMOVED_COMMANDS:
             raise AgReinError(_REMOVED_COMMANDS[args.command])
-        if args.command == "hook" and args.hook_event in _REMOVED_HOOK_EVENTS:
-            raise AgReinError(_REMOVED_HOOK_EVENTS[args.hook_event])
         if args.command == "_coord-run":
             # Before anything reads the environment or the working directory.
             if args.env_file is not None:

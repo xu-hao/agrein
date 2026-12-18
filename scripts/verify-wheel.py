@@ -407,7 +407,8 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
         assert hook_start.returncode == 0, hook_start.stdout + hook_start.stderr
         assert json.loads(hook_start.stdout)["hookSpecificOutput"]["hookEventName"] == "SessionStart"
 
-        hook_removed = subprocess.run(
+        # A plugin manifest from before the removal still calls the tool-call hooks; they fail open.
+        hook_stale = subprocess.run(
             [str(agrein), "hook", "pre-tool", "--host", "agy"],
             input=json.dumps({"conversationId": "wheel-leaf", "cwd": str(work_dir)}),
             cwd=work_dir,
@@ -416,9 +417,9 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
             text=True,
             check=False,
         )
-        assert hook_removed.returncode == 1, hook_removed.stdout + hook_removed.stderr
-        assert hook_removed.stdout == ""
-        assert "`agrein hook pre-tool` was removed" in hook_removed.stderr
+        assert hook_stale.returncode == 0, hook_stale.stdout + hook_stale.stderr
+        assert json.loads(hook_stale.stdout) == {}
+        assert hook_stale.stderr == ""
 
 
 def main() -> None:

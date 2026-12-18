@@ -248,15 +248,17 @@ configuration never blocks an interactive session.
 
 Releases after 0.8.0 no longer launch, track, or enforce delegation. These were removed,
 and each removed command exits `1` with a message that names the removal (nothing on
-`stdout`, no state created):
+`stdout`, no state created), except the two tool-call hooks below. `--help` on a removed
+command prints the same message on `stdout` and exits `0`, not generic usage:
 
 - `agrein pre-plan`. Delete `[hooks] pre_plan = ["agrein", "pre-plan"]` from the router's
   configuration; the router then admits routes on its own.
 - `agrein hook pre-tool` and `agrein hook post-tool`, with the shell scanner, subagent role
   resolution (transcripts, route tokens, dispatch binding), and child locks. Updating the
-  plugin removes both from the hook manifests; a manifest from an earlier release that
-  still calls them prints the removal message to `stderr` and exits `1` (an error, not a
-  denial) until the plugin is updated.
+  plugin removes both from the hook manifests. A manifest from an earlier release still
+  calls them on every tool call, so they fail open until the plugin is updated: they read
+  `stdin`, print `{}`, and exit `0`, never reading configuration or state and never
+  allowing, denying, or changing a tool call.
 - `agrein epic register` and `agrein epic list`, and `agrein dispatch release`. Epic
   structure and ownership live in the issue tracker.
 - `agrein session register` options `--parent-session-id`, `--epic`, `--ticket`,
