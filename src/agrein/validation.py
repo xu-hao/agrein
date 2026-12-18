@@ -1,7 +1,6 @@
 """Errors, canonical enums, and strict input normalization for agrein."""
 
 from datetime import datetime, timezone
-import re
 
 ROLES: tuple[str, ...] = (
     "workstream-coordinator",
@@ -9,22 +8,13 @@ ROLES: tuple[str, ...] = (
     "leaf-worker",
     "reviewer",
 )
-DELEGATED_ROLES: tuple[str, ...] = (
-    "epic-coordinator",
-    "leaf-worker",
-    "reviewer",
-)
 HOSTS: tuple[str, ...] = ("codex", "claude", "agy")
 SESSION_STATUSES: tuple[str, ...] = ("active", "released", "completed")
-DISPATCH_STATUSES: tuple[str, ...] = ("admitted", "bound", "released")
 DEFAULT_WORKSTREAM = "default"
 BATON_STATUSES: tuple[str, ...] = ("pending_launch", "active", "released")
 # ``claude-bg`` and ``interactive`` are legacy values kept readable for pre-tmux baton rows.
 BATON_LAUNCH_MODES: tuple[str, ...] = ("tmux", "agy-ls", "codex-queue", "interactive", "claude-bg")
 HANDOFF_TRIGGERS: tuple[str, ...] = ("start", "manual", "low-credit", "attach-override")
-
-_PROFILE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-_DIGITS_RE = re.compile(r"^[0-9]+$")
 
 
 class AgReinError(Exception):
@@ -36,19 +26,13 @@ def has_control_chars(text: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
 
 
-def normalize_role(
-    value: object,
-    *,
-    allow_workstream: bool = True,
-    field: str = "role",
-) -> str:
+def normalize_role(value: object, *, field: str = "role") -> str:
     """Normalize a role name (accepting underscore aliases) to canonical hyphen form."""
     if not isinstance(value, str):
         raise AgReinError(f"{field}: expected a string role name")
     normalized = value.strip().lower().replace("_", "-")
-    allowed = ROLES if allow_workstream else DELEGATED_ROLES
-    if normalized not in allowed:
-        choices = ", ".join(allowed)
+    if normalized not in ROLES:
+        choices = ", ".join(ROLES)
         raise AgReinError(f"{field}: invalid role {value!r} (expected one of: {choices})")
     return normalized
 
@@ -62,35 +46,6 @@ def normalize_host(value: object, *, field: str = "host") -> str:
         choices = ", ".join(HOSTS)
         raise AgReinError(f"{field}: invalid host {value!r} (expected one of: {choices})")
     return normalized
-
-
-def normalize_ref(value: object, *, field: str = "reference", repo_slug: str | None = None) -> str:
-    """Normalize an epic or ticket reference consistently across commands.
-
-    Bare digits (e.g. ``"123"``) normalize to ``"#123"``. Qualified references
-    such as ``"#123"``, ``"owner/repo#123"``, or ``"PROJ-42"`` are trimmed and
-    preserved. Empty values, internal whitespace, control characters, and
-    trailing empty hashes are rejected.
-    """
-    if not isinstance(value, str):
-        raise AgReinError(f"{field}: expected a non-empty reference string")
-    text = value.strip()
-    if not text or len(text) > 256:
-        raise AgReinError(f"{field}: expected a non-empty reference string (<= 256 chars)")
-    if has_control_chars(text) or any(ch.isspace() for ch in text):
-        raise AgReinError(f"{field}: reference {value!r} must not contain whitespace or control characters")
-    if text == "#" or text.endswith("#"):
-        raise AgReinError(f"{field}: incomplete reference {value!r}")
-    if _DIGITS_RE.fullmatch(text):
-        return f"#{int(text)}"
-    github_ref = re.fullmatch(r"(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([0-9]+)", text)
-    if github_ref:
-        slug, number = github_ref.groups()
-        prefix = slug.lower() if slug else ""
-        if repo_slug is not None and prefix == repo_slug.lower():
-            prefix = ""
-        return f"{prefix}#{int(number)}"
-    return text
 
 
 def normalize_identifier(value: object, *, field: str, max_len: int = 512) -> str:
@@ -112,18 +67,6 @@ def normalize_host_session_id(value: object, *, field: str, max_len: int = 512) 
         raise AgReinError(f"{field}: must not start with '-' (got {value!r})")
     if any(ch.isspace() for ch in text):
         raise AgReinError(f"{field}: must not contain whitespace (got {value!r})")
-    return text
-
-
-def normalize_profile_name(value: object, *, field: str = "profile") -> str:
-    """Validate a routing profile name matching ``[A-Za-z0-9_-]+``."""
-    if not isinstance(value, str):
-        raise AgReinError(f"{field}: expected a non-empty profile string")
-    text = value.strip()
-    if not text or not _PROFILE_RE.fullmatch(text):
-        raise AgReinError(
-            f"{field}: invalid profile name {value!r} (must match [A-Za-z0-9_-]+)"
-        )
     return text
 
 

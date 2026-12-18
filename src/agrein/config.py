@@ -8,23 +8,12 @@ import tomllib
 
 from .files import refuse_symlink
 from .state import StateRoots, find_project_roots, resolve_roots
-from .validation import (
-    AgReinError,
-    has_control_chars,
-    normalize_host,
-    normalize_profile_name,
-    normalize_role,
-)
+from .validation import AgReinError, has_control_chars, normalize_host
 
 CONFIG_FILENAME = "agrein.toml"
-_TOP_LEVEL_KEYS = frozenset({"state_dir", "policy", "profiles", "coord"})
-_POLICY_KEYS = frozenset(
-    {
-        "multi_ticket_epics_require_coordinator",
-        "forbid_duplicate_ownership",
-        "require_routed_spawns",
-    }
-)
+_TOP_LEVEL_KEYS = frozenset({"state_dir", "coord"})
+# Tables of the removed launch-tracking and enforcement layer; a file that sets one is refused.
+_REMOVED_TABLES: tuple[str, ...] = ("policy", "profiles")
 _COORD_KEYS = frozenset(
     {
         "quota_cmd",
@@ -35,22 +24,6 @@ _COORD_KEYS = frozenset(
     }
 )
 DEFAULT_HOST_PRIORITY: tuple[str, ...] = ("agy", "claude", "codex")
-
-
-@dataclass(frozen=True)
-class PolicyConfig:
-    """Delegation and ownership policy toggles."""
-
-    multi_ticket_epics_require_coordinator: bool = True
-    forbid_duplicate_ownership: bool = True
-    require_routed_spawns: bool = False
-
-    def to_dict(self) -> dict[str, bool]:
-        return {
-            "multi_ticket_epics_require_coordinator": self.multi_ticket_epics_require_coordinator,
-            "forbid_duplicate_ownership": self.forbid_duplicate_ownership,
-            "require_routed_spawns": self.require_routed_spawns,
-        }
 
 
 @dataclass(frozen=True)
@@ -80,54 +53,17 @@ class Config:
     roots: StateRoots
     config_path: Path | None = None
     state_dir: str | None = None
-    policy: PolicyConfig = field(default_factory=PolicyConfig)
-    profiles: dict[str, str] = field(default_factory=dict)
     coord: CoordConfig = field(default_factory=CoordConfig)
 
     def to_dict(self) -> dict[str, object]:
         return {
-            "format": "agrein-config-v1",
+            "format": "agrein-config-v2",
             "config_path": str(self.config_path) if self.config_path is not None else None,
             "capture_root": str(self.roots.capture_root),
             "state_root": str(self.roots.state_root),
             "state_dir": self.state_dir,
-            "policy": self.policy.to_dict(),
-            "profiles": dict(sorted(self.profiles.items())),
             "coord": self.coord.to_dict(),
         }
-
-
-def _parse_policy(raw: object, path: Path) -> PolicyConfig:
-    if not isinstance(raw, dict):
-        raise AgReinError(f"config: [policy] in {path} must be a TOML table")
-    unknown = sorted(set(raw) - _POLICY_KEYS)
-    if unknown:
-        raise AgReinError(f"config: unknown [policy] key(s) in {path}: {', '.join(unknown)}")
-    parsed: dict[str, bool] = {}
-    for key in _POLICY_KEYS:
-        if key in raw:
-            value = raw[key]
-            if type(value) is not bool:
-                raise AgReinError(f"config: policy.{key} in {path} must be a boolean")
-            parsed[key] = value
-    return PolicyConfig(**parsed)
-
-
-def _parse_profiles(raw: object, path: Path) -> dict[str, str]:
-    if not isinstance(raw, dict):
-        raise AgReinError(f"config: [profiles] in {path} must be a TOML table")
-    profiles: dict[str, str] = {}
-    for raw_role, raw_profile in raw.items():
-        role = normalize_role(raw_role, field=f"config: profiles.{raw_role} in {path}")
-        if role in profiles:
-            raise AgReinError(
-                f"config: duplicate role mapping for {role!r} in [profiles] of {path}"
-            )
-        profile = normalize_profile_name(
-            raw_profile, field=f"config: profiles.{raw_role} in {path}"
-        )
-        profiles[role] = profile
-    return profiles
 
 
 def _parse_pct(value: object, *, key: str, path: Path) -> float:
@@ -208,9 +144,7 @@ def _parse_coord(raw: object, path: Path) -> CoordConfig:
     )
 
 
-def _parse_config_file(
-    path: Path,
-) -> tuple[str | None, Path | None, PolicyConfig, dict[str, str], CoordConfig]:
+def _parse_config_file(path: Path) -> tuple[str | None, Path | None, CoordConfig]:
     try:
         raw_text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -221,6 +155,14 @@ def _parse_config_file(
         raise AgReinError(f"config: invalid TOML in {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise AgReinError(f"config: expected a TOML document table in {path}")
+
+    removed = [name for name in _REMOVED_TABLES if name in data]
+    if removed:
+        tables = " and ".join(f"[{name}]" for name in removed)
+        raise AgReinError(
+            f"config: {path} still has removed settings ({tables}): agrein no longer tracks or "
+            f"enforces delegation, so they do nothing. Delete {tables} from the file."
+        )
 
     unknown_top = sorted(set(data) - _TOP_LEVEL_KEYS)
     if unknown_top:
@@ -238,10 +180,8 @@ def _parse_config_file(
         candidate = Path(state_dir_raw).expanduser()
         state_dir_path = candidate if candidate.is_absolute() else (path.parent / candidate)
 
-    policy = _parse_policy(data["policy"], path) if "policy" in data else PolicyConfig()
-    profiles = _parse_profiles(data["profiles"], path) if "profiles" in data else {}
     coord = _parse_coord(data["coord"], path) if "coord" in data else CoordConfig()
-    return state_dir_raw, state_dir_path, policy, profiles, coord
+    return state_dir_raw, state_dir_path, coord
 
 
 def load_config(
@@ -279,13 +219,9 @@ def load_config(
 
     state_dir_raw: str | None = None
     config_state_dir: Path | None = None
-    policy = PolicyConfig()
-    profiles: dict[str, str] = {}
     coord = CoordConfig()
     if resolved_config_path is not None:
-        state_dir_raw, config_state_dir, policy, profiles, coord = _parse_config_file(
-            resolved_config_path
-        )
+        state_dir_raw, config_state_dir, coord = _parse_config_file(resolved_config_path)
 
     roots = resolve_roots(
         start_dir=caller_cwd,
@@ -297,7 +233,5 @@ def load_config(
         roots=roots,
         config_path=resolved_config_path,
         state_dir=state_dir_raw,
-        policy=policy,
-        profiles=profiles,
         coord=coord,
     )

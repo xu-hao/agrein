@@ -1,18 +1,15 @@
-"""Behavioral tests for Layer 2 cross-host ``agrein hook`` lifecycle enforcement."""
+"""Behavioral tests for cross-host ``agrein hook`` session lifecycle handlers."""
 
 import io
 import json
 import os
 from pathlib import Path
-import re
 import shlex
-import sqlite3
-import threading
 
 import pytest
 
 from agrein.cli import main as cli_main
-from agrein.hooks import infer_host, run_hook
+from agrein.hooks import HOOK_EVENTS, infer_host, run_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,7 +57,6 @@ def run_cli(
     )
     return code, out.getvalue(), err.getvalue()
 
-
 def init_git_repo(path: Path) -> Path:
     """Create a real isolated Git repository with one commit."""
     import subprocess
@@ -79,57 +75,6 @@ def init_git_repo(path: Path) -> Path:
     subprocess.run(["git", "-C", str(path), "commit", "-m", "init"], check=True, capture_output=True, env=git_env)
     return path
 
-
-def make_pre_plan_payload(
-    capture_root: Path,
-    *,
-    meta: dict[str, str] | None = None,
-    host_agent: str = "agy",
-    target_agent: str = "agy",
-    execution_mode: str = "native",
-    decision_id: str = "dec-1",
-    owner_session: dict[str, str] | None = None,
-    active_routes: list[dict[str, object]] | None = None,
-    evaluated_at: str = "2026-12-15T09:00:00Z",
-) -> dict[str, object]:
-    return {
-        "format": "agroute-pre-plan-v1",
-        "evaluated_at": evaluated_at,
-        "capture_root": str(capture_root),
-        "state_root": str(capture_root / ".git" / "agroute"),
-        "host_agent": host_agent,
-        "target_agent": target_agent,
-        "execution_mode": execution_mode,
-        "profile": None,
-        "decision_id": decision_id,
-        "howhard_cell": {"model": "gemini-2.5-pro", "effort": "high"},
-        "resolved_target": {"agent": target_agent, "model": "gemini-2.5-pro", "effort": "high", "surface": execution_mode},
-        "needs_review": False,
-        "cap_met": True,
-        "role": "Task Worker",
-        "subagent_type": None,
-        "workspace": "inherit",
-        "replaces": None,
-        "prompt": "Execute ticket.",
-        "meta": {} if meta is None else meta,
-        "owner_session": owner_session,
-        "owner_process": {"pid": os.getpid()},
-        "active_routes": [] if active_routes is None else active_routes,
-    }
-
-
-def write_router_events(router_root: Path, events: list[dict[str, object]]) -> Path:
-    router_root.mkdir(parents=True, exist_ok=True)
-    db_path = router_root / "routes.sqlite3"
-    with sqlite3.connect(db_path) as conn:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS route_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)"
-        )
-        for event in events:
-            conn.execute("INSERT INTO route_events (payload) VALUES (?)", (json.dumps(event),))
-    return db_path
-
-
 def status_json(repo: Path) -> dict[str, object]:
     code, out, err = run_cli(["status", "--json"], cwd=repo)
     assert code == 0, err
@@ -140,9 +85,8 @@ def status_json(repo: Path) -> dict[str, object]:
 # 1. Fail-open behavior, root discovery, and non-project isolation
 # ---------------------------------------------------------------------------
 
-
 @pytest.mark.parametrize("raw_stdin", ["", "   ", "not-json{", "[]", '"scalar"'])
-@pytest.mark.parametrize("event", ["session-start", "pre-tool", "post-tool", "pre-invocation", "stop", "session-end"])
+@pytest.mark.parametrize("event", HOOK_EVENTS)
 def test_hooks_fail_open_on_empty_or_malformed_stdin(tmp_path: Path, event: str, raw_stdin: str) -> None:
     repo = init_git_repo(tmp_path / "repo")
     code, out, err = run_cli(["hook", event], cwd=repo, stdin_text=raw_stdin)
@@ -200,7 +144,6 @@ def test_hook_workspace_discovery_uses_payload_cwd_or_workspace_paths_and_refuse
     assert json.loads(out) == {}
     assert not (sym_target / ".git" / "agrein").exists()
 
-
 def test_session_start_does_not_pollute_non_project_directory(tmp_path: Path) -> None:
     plain = tmp_path / "plain-dir"
     plain.mkdir()
@@ -214,7 +157,7 @@ def test_session_start_does_not_pollute_non_project_directory(tmp_path: Path) ->
     assert not (plain / ".agrein").exists()
 
     # With agrein.toml present, non-git directories do initialize cleanly.
-    (plain / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = false\n", encoding="utf-8")
+    (plain / "agrein.toml").write_text("[coord]\nlow_headroom_pct = 5\n", encoding="utf-8")
     code, out, err = run_cli(
         ["hook", "session-start", "--host", "claude"],
         cwd=plain,
@@ -228,7 +171,6 @@ def test_session_start_does_not_pollute_non_project_directory(tmp_path: Path) ->
 # ---------------------------------------------------------------------------
 # 2. SessionStart across hosts, host inference, and role preservation
 # ---------------------------------------------------------------------------
-
 
 def test_session_start_outputs_host_contracts_env_file_and_preserves_roles(tmp_path: Path) -> None:
     repo = init_git_repo(tmp_path / "repo")
@@ -262,22 +204,9 @@ def test_session_start_outputs_host_contracts_env_file_and_preserves_roles(tmp_p
     assert code == 0, err
     assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "agrein topology: role=workstream-coordinator"
 
-    # Antigravity inferred from conversationId, emitting strict protojson.
+    # Antigravity inferred from conversationId, emitting strict protojson for a registered role.
     assert run_cli(
-        [
-            "session",
-            "register",
-            "--host",
-            "agy",
-            "--session-id",
-            "agy-ec-58",
-            "--role",
-            "epic-coordinator",
-            "--epic",
-            "#58",
-            "--route-id",
-            "route-111111111111",
-        ],
+        ["session", "register", "--host", "agy", "--session-id", "agy-ec-58", "--role", "epic-coordinator"],
         cwd=repo,
     )[0] == 0
     code, out, err = run_cli(
@@ -286,22 +215,14 @@ def test_session_start_outputs_host_contracts_env_file_and_preserves_roles(tmp_p
         stdin_text=json.dumps({"conversationId": "agy-ec-58", "cwd": str(repo)}),
     )
     assert code == 0, err
-    agy_out = json.loads(out)
-    assert agy_out == {
-        "injectSteps": [
-            {
-                "systemMessage": {
-                    "systemMessage": "agrein topology: role=epic-coordinator epic=#58 route=route-111111111111"
-                }
-            }
-        ]
+    assert json.loads(out) == {
+        "injectSteps": [{"systemMessage": {"systemMessage": "agrein topology: role=epic-coordinator"}}]
     }
 
-    # Terminal leaf-worker and reviewer roles are preserved across session-start resumes (never promoted).
-    for role, sid, ticket in (("leaf-worker", "c-leaf-60", "#60"), ("reviewer", "c-rev-60", "#60")):
+    # Finished leaf-worker and reviewer sessions keep their role and status across session-start resumes.
+    for role, sid in (("leaf-worker", "c-leaf-60"), ("reviewer", "c-rev-60")):
         assert run_cli(
-            ["session", "register", "--host", "claude", "--session-id", sid, "--role", role, "--ticket", ticket],
-            cwd=repo,
+            ["session", "register", "--host", "claude", "--session-id", sid, "--role", role], cwd=repo
         )[0] == 0
         assert run_cli(
             ["session", "release", "--host", "claude", "--session-id", sid, "--status", "completed"],
@@ -313,12 +234,81 @@ def test_session_start_outputs_host_contracts_env_file_and_preserves_roles(tmp_p
             stdin_text=json.dumps({"session_id": sid, "cwd": str(repo)}),
         )
         assert code == 0, err
-        assert f"role={role} ticket={ticket}" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == f"agrein topology: role={role}"
         show_code, show_out, _ = run_cli(["session", "show", "--host", "claude", "--session-id", sid, "--json"], cwd=repo)
         assert show_code == 0
         show_data = json.loads(show_out)
         assert show_data["role"] == role
         assert show_data["status"] == "completed"
+
+    # A released coordinator that resumes becomes active again with the same role.
+    for role, sid in (("workstream-coordinator", "c-coord-2"), ("epic-coordinator", "c-epic-2")):
+        assert run_cli(["session", "register", "--host", "claude", "--session-id", sid, "--role", role], cwd=repo)[0] == 0
+        assert run_cli(["session", "release", "--host", "claude", "--session-id", sid], cwd=repo)[0] == 0
+        code, out, err = run_cli(
+            ["hook", "session-start", "--host", "claude"],
+            cwd=repo,
+            stdin_text=json.dumps({"session_id": sid, "cwd": str(repo)}),
+        )
+        assert code == 0, err
+        assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == f"agrein topology: role={role}"
+        assert json.loads(run_cli(["session", "show", "--host", "claude", "--session-id", sid, "--json"], cwd=repo)[1])["status"] == "active"
+
+
+def test_session_start_takes_its_role_only_from_agrein_role(tmp_path: Path) -> None:
+    repo = init_git_repo(tmp_path / "repo")
+
+    code, out, err = run_cli(
+        ["hook", "session-start", "--host", "claude"],
+        cwd=repo,
+        stdin_text=json.dumps({"session_id": "env-reviewer", "cwd": str(repo)}),
+        env={"AGREIN_ROLE": "reviewer"},
+    )
+    assert code == 0, err
+    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "agrein topology: role=reviewer"
+
+    # Ownership, parent, and route variables of the removed enforcement layer are ignored.
+    code, out, err = run_cli(
+        ["hook", "session-start", "--host", "claude"],
+        cwd=repo,
+        stdin_text=json.dumps({"session_id": "env-ignored", "cwd": str(repo)}),
+        env={
+            "AGREIN_ROLE": "leaf-worker",
+            "AGREIN_EPIC": "#58",
+            "AGREIN_TICKET": "#60",
+            "AGREIN_ROUTE_ID": "route-111111111111",
+            "AGREIN_PARENT_SESSION_ID": "parent",
+            "AGREIN_HANDOFF": "1",
+        },
+    )
+    assert code == 0, err
+    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "agrein topology: role=leaf-worker"
+    assert json.loads(run_cli(["session", "show", "--host", "claude", "--session-id", "env-ignored", "--json"], cwd=repo)[1]).keys() == {
+        "host", "session_id", "role", "status", "created_at", "updated_at",
+    }
+
+    # A route variable without a role no longer links the session to a dispatch.
+    code, out, err = run_cli(
+        ["hook", "session-start", "--host", "claude"],
+        cwd=repo,
+        stdin_text=json.dumps({"session_id": "env-route-only", "cwd": str(repo)}),
+        env={"AGREIN_ROUTE_ID": "route-111111111111"},
+    )
+    assert code == 0, err
+    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "agrein topology: role=workstream-coordinator"
+
+    # An invalid role fails open and registers nothing.
+    code, out, err = run_cli(
+        ["hook", "session-start", "--host", "claude"],
+        cwd=repo,
+        stdin_text=json.dumps({"session_id": "env-bad-role", "cwd": str(repo)}),
+        env={"AGREIN_ROLE": "supervisor"},
+    )
+    assert code == 0, err
+    assert json.loads(out) == {}
+    assert sorted(s["session_id"] for s in status_json(repo)["active_sessions"]) == [
+        "env-ignored", "env-reviewer", "env-route-only",
+    ]
 
 
 def test_session_start_surfaces_managed_coord_baton_metadata(tmp_path: Path) -> None:
@@ -413,6 +403,18 @@ def test_claude_env_file_rejects_unsafe_session_id_and_symlinks(tmp_path: Path) 
 # 3. Antigravity PreInvocation debouncing & compaction re-injection
 # ---------------------------------------------------------------------------
 
+def _pre_invocation(repo: Path, art_dir: Path, **fields: object) -> dict[str, object]:
+    payload = {
+        "conversationId": "agy-worker-1",
+        "invocationNum": 0,
+        "artifactDirectoryPath": str(art_dir),
+        "cwd": str(repo),
+        **fields,
+    }
+    code, out, err = run_cli(["hook", "pre-invocation"], cwd=repo, stdin_text=json.dumps(payload))
+    assert code == 0, err
+    return json.loads(out)
+
 
 def test_pre_invocation_debouncing_state_change_and_compaction(tmp_path: Path) -> None:
     repo = init_git_repo(tmp_path / "repo")
@@ -420,941 +422,47 @@ def test_pre_invocation_debouncing_state_change_and_compaction(tmp_path: Path) -
     art_dir.mkdir(parents=True)
 
     # Unregistered session returns {} without creating state file.
-    code, out, err = run_cli(
-        ["hook", "pre-invocation"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-worker-1",
-                "invocationNum": 0,
-                "initialNumSteps": 1,
-                "artifactDirectoryPath": str(art_dir),
-                "cwd": str(repo),
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
+    assert _pre_invocation(repo, art_dir, initialNumSteps=1) == {}
     assert not (art_dir / "scratch" / ".agrein_hook_state.json").exists()
 
     # Register leaf-worker and verify first turn invocationNum == 0 injects strict protojson.
     assert run_cli(
-        [
-            "session",
-            "register",
-            "--host",
-            "agy",
-            "--session-id",
-            "agy-worker-1",
-            "--role",
-            "leaf-worker",
-            "--epic",
-            "#58",
-            "--ticket",
-            "#60",
-        ],
+        ["session", "register", "--host", "agy", "--session-id", "agy-worker-1", "--role", "leaf-worker"],
         cwd=repo,
     )[0] == 0
-
-    code, out, err = run_cli(
-        ["hook", "pre-invocation"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-worker-1",
-                "invocationNum": 0,
-                "initialNumSteps": 2,
-                "artifactDirectoryPath": str(art_dir),
-                "cwd": str(repo),
-            }
-        ),
-    )
-    assert code == 0, err
-    res1 = json.loads(out)
+    res1 = _pre_invocation(repo, art_dir, initialNumSteps=2)
     assert set(res1) == {"injectSteps", "terminationBehavior"}
     assert res1["terminationBehavior"] == ""
-    assert "role=leaf-worker epic=#58 ticket=#60" in res1["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert res1["injectSteps"][0]["systemMessage"]["systemMessage"] == "agrein topology: role=leaf-worker"
 
     # Intermediate tool round (invocationNum > 0) is debounced.
-    code, out, err = run_cli(
-        ["hook", "pre-invocation"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-worker-1",
-                "invocationNum": 1,
-                "initialNumSteps": 2,
-                "artifactDirectoryPath": str(art_dir),
-                "cwd": str(repo),
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
+    assert _pre_invocation(repo, art_dir, invocationNum=1, initialNumSteps=2) == {}
 
     # Subsequent turn with unchanged state and increasing initialNumSteps is debounced.
-    code, out, err = run_cli(
-        ["hook", "pre-invocation"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-worker-1",
-                "invocationNum": 0,
-                "initialNumSteps": 14,
-                "artifactDirectoryPath": str(art_dir),
-                "cwd": str(repo),
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
+    assert _pre_invocation(repo, art_dir, initialNumSteps=14) == {}
 
     # Compaction drops initialNumSteps from 14 -> 2: must re-inject!
-    code, out, err = run_cli(
-        ["hook", "pre-invocation"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-worker-1",
-                "invocationNum": 0,
-                "initialNumSteps": 2,
-                "artifactDirectoryPath": str(art_dir),
-                "cwd": str(repo),
-            }
-        ),
-    )
-    assert code == 0, err
-    res_compact = json.loads(out)
-    assert "role=leaf-worker epic=#58 ticket=#60" in res_compact["injectSteps"][0]["systemMessage"]["systemMessage"]
+    res_compact = _pre_invocation(repo, art_dir, initialNumSteps=2)
+    assert res_compact["injectSteps"][0]["systemMessage"]["systemMessage"] == "agrein topology: role=leaf-worker"
 
-    # Topology change in store (e.g. route_id attached) re-injects even without compaction!
+    # A role change in the store re-injects even without compaction.
     assert run_cli(
-        [
-            "session",
-            "register",
-            "--host",
-            "agy",
-            "--session-id",
-            "agy-worker-1",
-            "--role",
-            "leaf-worker",
-            "--epic",
-            "#58",
-            "--ticket",
-            "#60",
-            "--route-id",
-            "route-abcdef123456",
-        ],
+        ["session", "register", "--host", "agy", "--session-id", "agy-worker-1", "--role", "reviewer"],
         cwd=repo,
     )[0] == 0
-    code, out, err = run_cli(
-        ["hook", "pre-invocation"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-worker-1",
-                "invocationNum": 0,
-                "initialNumSteps": 6,
-                "artifactDirectoryPath": str(art_dir),
-                "cwd": str(repo),
-            }
-        ),
-    )
-    assert code == 0, err
-    assert "route=route-abcdef123456" in json.loads(out)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    res_role = _pre_invocation(repo, art_dir, initialNumSteps=6)
+    assert res_role["injectSteps"][0]["systemMessage"]["systemMessage"] == "agrein topology: role=reviewer"
 
-
-# ---------------------------------------------------------------------------
-# 4. PreToolUse delegation enforcement & allow-listing
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("role", ["leaf-worker", "reviewer"])
-def test_pre_tool_blocks_leaf_worker_and_reviewer_delegation_across_hosts(tmp_path: Path, role: str) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    assert run_cli(
-        ["session", "register", "--host", "agy", "--session-id", "agy-w", "--role", role, "--ticket", "#60"],
-        cwd=repo,
-    )[0] == 0
-    assert run_cli(
-        ["session", "register", "--host", "claude", "--session-id", "claude-w", "--role", role, "--ticket", "#61"],
-        cwd=repo,
-    )[0] == 0
-
-    # Antigravity denials use strict camelCase protojson {"decision": "deny", "reason": ...}.
-    agy_blocked = [
-        {"toolCall": {"name": "swarm", "args": {"action": "add", "name": "helper", "brief": "do it"}}},
-        {"toolCall": {"name": "invoke_subagent", "args": {"Prompt": "delegate"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "agr plan --decision d.json"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "agr exec route-111111111111 -- echo hi"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "FOO=1 env /usr/bin/codex exec 'hi'"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "echo ok && claude -p 'hi'"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "agy --disable-slash-commands -p 'baseline'"}}},
-    ]
-    for call in agy_blocked:
-        code, out, err = run_cli(
-            ["hook", "pre-tool", "--host", "agy"],
-            cwd=repo,
-            stdin_text=json.dumps({"conversationId": "agy-w", "cwd": str(repo), **call}),
-        )
-        assert code == 0, err
-        res = json.loads(out)
-        assert set(res) == {"decision", "reason"}
-        assert res["decision"] == "deny"
-        assert "agy-w" in res["reason"]
-        assert role in res["reason"]
-        assert "#60" in res["reason"]
-
-    # Claude denials use hookSpecificOutput.permissionDecision = "deny".
-    claude_blocked = [
-        {"tool_name": "Agent", "tool_input": {"prompt": "do work"}},
-        {"tool_name": "spawn_agent", "tool_input": {"prompt": "do work"}},
-        {"tool_name": "Bash", "tool_input": {"command": "sh -c 'codex exec \"run\"'"}},
-        {"tool_name": "Bash", "tool_input": {"command": "claude --print 'delegate'"}},
-        {"tool_name": "Bash", "tool_input": {"command": "agy --prompt 'delegate'"}},
-    ]
-    for call in claude_blocked:
-        code, out, err = run_cli(
-            ["hook", "pre-tool", "--host", "claude"],
-            cwd=repo,
-            stdin_text=json.dumps({"session_id": "claude-w", "cwd": str(repo), **call}),
-        )
-        assert code == 0, err
-        res = json.loads(out)
-        assert res["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-        assert res["hookSpecificOutput"]["permissionDecision"] == "deny"
-        assert "claude-w" in res["hookSpecificOutput"]["permissionDecisionReason"]
-        assert role in res["hookSpecificOutput"]["permissionDecisionReason"]
-
-    # Non-worker commands and non-spawn swarm actions MUST be allowed ({}).
-    allowed_agy = [
-        {"toolCall": {"name": "swarm", "args": {"action": "status"}}},
-        {"toolCall": {"name": "swarm", "args": {"action": "models"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "agy plugin validate /tmp/pkg --json"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "claude plugin validate /tmp/pkg --strict"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "codex plugin list"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "agr list --json"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "agr show route-111111111111"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'fix codex exec check'"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "pytest -q -k 'agy -p'"}}},
-    ]
-    for call in allowed_agy:
-        code, out, err = run_cli(
-            ["hook", "pre-tool", "--host", "agy"],
-            cwd=repo,
-            stdin_text=json.dumps({"conversationId": "agy-w", "cwd": str(repo), **call}),
-        )
-        assert code == 0, err
-        assert json.loads(out) == {}, f"Unexpected denial for {call}: {out}"
-
-    # Terminal released/completed leaf-worker / reviewer and AGREIN_ROLE fallback remain blocked.
-    assert run_cli(["session", "release", "--host", "agy", "--session-id", "agy-w"], cwd=repo)[0] == 0
-    code, out, _ = run_cli(
-        ["hook", "pre-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-w",
-                "cwd": str(repo),
-                "toolCall": {"name": "invoke_subagent", "args": {"Prompt": "retry"}},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out)["decision"] == "deny"
-
-    code, out, _ = run_cli(
-        ["hook", "pre-tool", "--host", "claude"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "env-only",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "help"},
-            }
-        ),
-        env={"AGREIN_ROLE": role, "AGREIN_TICKET": "#77"},
-    )
-    assert code == 0
-    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert "#77" in json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
-
-
-def test_pre_tool_require_routed_spawns_policy(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
-
-    # Register top-level coordinator.
-    assert run_cli(
-        ["hook", "session-start", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps({"conversationId": "coord-1", "cwd": str(repo)}),
-    )[0] == 0
-
-    # Unrouted native & CLI worker launches are denied; agr plan and stateless baseline are allowed.
-    for blocked in (
-        {"toolCall": {"name": "swarm", "args": {"action": "add", "name": "w1", "brief": "do #60"}}},
-        {"toolCall": {"name": "invoke_subagent", "args": {"Prompt": "do #60"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "codex exec 'do #60'"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "claude -p 'do #60'"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "agy -p 'do #60'"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "agr exec route-deadbeef0000 -- echo x"}}},
-    ):
-        code, out, err = run_cli(
-            ["hook", "pre-tool", "--host", "agy"],
-            cwd=repo,
-            stdin_text=json.dumps({"conversationId": "coord-1", "cwd": str(repo), **blocked}),
-        )
-        assert code == 0, err
-        res = json.loads(out)
-        assert res["decision"] == "deny"
-        assert "agr plan --meta role=" in res["reason"]
-
-    for allowed in (
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "agr plan --decision d.json --meta role=leaf-worker"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "agy --disable-slash-commands -p 'rate prompt'"}}},
-        {"toolCall": {"name": "run_command", "args": {"CommandLine": "AGREIN_STATELESS_BASELINE=1 claude -p 'rate prompt'"}}},
-    ):
-        code, out, err = run_cli(
-            ["hook", "pre-tool", "--host", "agy"],
-            cwd=repo,
-            stdin_text=json.dumps({"conversationId": "coord-1", "cwd": str(repo), **allowed}),
-        )
-        assert code == 0, err
-        assert json.loads(out) == {}
-
-    # Admit one agy dispatch via pre-plan without route_id yet -> unique unlinked dispatch allows swarm add!
-    p_native = make_pre_plan_payload(
-        repo,
-        decision_id="dec-native-1",
-        host_agent="agy",
-        target_agent="agy",
-        meta={"role": "leaf-worker", "ticket": "#60"},
-        owner_session={"host": "agy", "session_id": "coord-1"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_native))[0] == 0
-    code, out, _ = run_cli(
-        ["hook", "pre-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "coord-1",
-                "cwd": str(repo),
-                "toolCall": {"name": "swarm", "args": {"action": "add", "name": "worker-60", "brief": "go"}},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out) == {}
-
-    # Admit a second agy dispatch -> ambiguity denies un-tokenized spawn until route token is provided.
-    p_native_2 = make_pre_plan_payload(
-        repo,
-        decision_id="dec-native-2",
-        host_agent="agy",
-        target_agent="agy",
-        meta={"role": "reviewer", "ticket": "#60"},
-        owner_session={"host": "agy", "session_id": "coord-1"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_native_2))[0] == 0
-    code, out, _ = run_cli(
-        ["hook", "pre-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "coord-1",
-                "cwd": str(repo),
-                "toolCall": {"name": "swarm", "args": {"action": "add", "name": "worker-60", "brief": "go"}},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out)["decision"] == "deny"
-
-    # Reconcile dec-native-1 via routes.sqlite3 and verify explicit route token allows spawn + agr exec!
-    p_cli = make_pre_plan_payload(
-        repo,
-        decision_id="dec-cli-1",
-        host_agent="agy",
-        target_agent="codex",
-        execution_mode="cli",
-        meta={"role": "leaf-worker", "ticket": "#61"},
-        owner_session={"host": "agy", "session_id": "coord-1"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_cli))[0] == 0
-    write_router_events(
-        repo / ".git" / "agroute",
-        [
-            {
-                "format": "agroute-route-v1",
-                "route_id": "route-aaaaaaaaaaaa",
-                "decision_id": "dec-native-1",
-                "host_agent": "agy",
-                "target_agent": "agy",
-                "created_at": p_native["evaluated_at"],
-                "owner_session": {"host": "agy", "session_id": "coord-1"},
-                "meta": {"role": "leaf-worker", "ticket": "#60"},
-            },
-            {
-                "format": "agroute-route-v1",
-                "route_id": "route-bbbbbbbbbbbb",
-                "decision_id": "dec-cli-1",
-                "host_agent": "agy",
-                "target_agent": "codex",
-                "created_at": p_cli["evaluated_at"],
-                "owner_session": {"host": "agy", "session_id": "coord-1"},
-                "meta": {"role": "leaf-worker", "ticket": "#61"},
-            },
-        ],
-    )
-    code, out, _ = run_cli(
-        ["hook", "pre-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "coord-1",
-                "cwd": str(repo),
-                "toolCall": {
-                    "name": "swarm",
-                    "args": {"action": "add", "name": "route-aaaaaaaaaaaa", "brief": "go"},
-                },
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out) == {}
-
-    code, out, _ = run_cli(
-        ["hook", "pre-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "coord-1",
-                "cwd": str(repo),
-                "toolCall": {
-                    "name": "run_command",
-                    "args": {"CommandLine": "agr exec route-bbbbbbbbbbbb -- codex exec 'work #61'"},
-                },
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out) == {}
-
-
-# ---------------------------------------------------------------------------
-# 5. PostToolUse, child propagation, runtime state fallback, and lifecycle release
-# ---------------------------------------------------------------------------
-
-
-def test_e2e_agy_swarm_post_tool_and_members_json_fallback_propagates_leaf_role(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    agy_state = tmp_path / "agy-state"
-    coord_art = agy_state / "brain" / "agy-top"
-    coord_art.mkdir(parents=True)
-
-    # 1. Top-level session start.
-    assert run_cli(
-        ["hook", "session-start", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps({"conversationId": "agy-top", "cwd": str(repo), "artifactDirectoryPath": str(coord_art)}),
-    )[0] == 0
-
-    # 2. Pre-plan admits leaf-worker for #60.
-    plan_payload = make_pre_plan_payload(
-        repo,
-        decision_id="dec-swarm-60",
-        host_agent="agy",
-        target_agent="agy",
-        meta={"role": "leaf-worker", "ticket": "#60"},
-        owner_session={"host": "agy", "session_id": "agy-top"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(plan_payload))[0] == 0
-
-    # 3. PostToolUse on agr plan binds decision_id -> route_id from stdout JSON.
-    code, out, err = run_cli(
-        ["hook", "post-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-top",
-                "cwd": str(repo),
-                "toolCall": {"name": "run_command", "args": {"CommandLine": "agr plan --decision dec-swarm-60 --json"}},
-                "toolResult": json.dumps({"decision_id": "dec-swarm-60", "route_id": "route-1234567890ab"}),
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
-    assert status_json(repo)["admitted_dispatches"][0]["route_id"] == "route-1234567890ab"
-
-    # 4. PostToolUse on swarm add when toolResult is OMITTED resolves child CID from members.json!
-    members_file = coord_art / ".system_generated" / "swarm" / "members.json"
-    members_file.parent.mkdir(parents=True)
-    members_file.write_text(
-        json.dumps(
-            {
-                "members": {
-                    "coordinator": {"conversation_id": "agy-top", "role": "coordinator"},
-                    "route-1234567890ab": {"conversation_id": "agy-child-60", "role": "worker"},
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    code, out, err = run_cli(
-        ["hook", "post-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-top",
-                "cwd": str(repo),
-                "artifactDirectoryPath": str(coord_art),
-                "toolCall": {
-                    "name": "swarm",
-                    "args": {
-                        "action": "add",
-                        "name": "route-1234567890ab",
-                        "brief": "Implement #60\n\nagroute-route: route-1234567890ab",
-                    },
-                },
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
-
-    # Verify child registered as leaf-worker and its PreToolUse immediately blocks recursive delegation!
-    child_show = json.loads(
-        run_cli(["session", "show", "--host", "agy", "--session-id", "agy-child-60", "--json"], cwd=repo)[1]
-    )
-    assert child_show["role"] == "leaf-worker"
-    assert child_show["ticket"] == "#60"
-    assert child_show["parent_session_id"] == "agy-top"
-    assert child_show["worker_name"] == "route-1234567890ab"
-
-    code, out, _ = run_cli(
-        ["hook", "pre-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-child-60",
-                "cwd": str(repo),
-                "toolCall": {"name": "swarm", "args": {"action": "add", "name": "sub", "brief": "nested"}},
-            }
-        ),
-    )
-    assert code == 0
-    assert json.loads(out)["decision"] == "deny"
-
-    # 5. swarm kill releases the child session and bound dispatch, while keeping historical leaf-worker role!
-    code, out, err = run_cli(
-        ["hook", "post-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-top",
-                "cwd": str(repo),
-                "toolCall": {"name": "swarm", "args": {"action": "kill", "name": "route-1234567890ab"}},
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
-    st = status_json(repo)
-    assert [s["session_id"] for s in st["active_sessions"]] == ["agy-top"]
-    assert st["admitted_dispatches"] == []
-
-
-def test_session_start_binds_agy_child_from_runtime_state_before_post_tool(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    agy_state = tmp_path / "agy-state"
-    parent_art = agy_state / "brain" / "agy-parent"
-    child_art = agy_state / "brain" / "agy-child-early"
-    (parent_art / ".system_generated" / "swarm").mkdir(parents=True)
-    (child_art / ".system_generated" / "logs").mkdir(parents=True)
-
-    assert run_cli(
-        ["session", "register", "--host", "agy", "--session-id", "agy-parent", "--role", "workstream-coordinator"],
-        cwd=repo,
-    )[0] == 0
-    plan_payload = make_pre_plan_payload(
-        repo,
-        decision_id="dec-early",
-        host_agent="agy",
-        target_agent="agy",
-        meta={"role": "leaf-worker", "ticket": "#62"},
-        owner_session={"host": "agy", "session_id": "agy-parent"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(plan_payload))[0] == 0
-    write_router_events(
-        repo / ".git" / "agroute",
-        [
-            {
-                "format": "agroute-route-v1",
-                "route_id": "route-222222222222",
-                "decision_id": "dec-early",
-                "host_agent": "agy",
-                "target_agent": "agy",
-                "created_at": plan_payload["evaluated_at"],
-                "owner_session": {"host": "agy", "session_id": "agy-parent"},
-                "meta": {"role": "leaf-worker", "ticket": "#62"},
-            }
-        ],
-    )
-    (parent_art / ".system_generated" / "swarm" / "members.json").write_text(
-        json.dumps({"members": {"route-222222222222": {"conversation_id": "agy-child-early", "role": "worker"}}}),
-        encoding="utf-8",
-    )
-    child_transcript = child_art / ".system_generated" / "logs" / "transcript.jsonl"
-    child_transcript.write_text(
-        json.dumps({"content": "Do #62\n\nagroute-route: route-222222222222"}) + "\n",
-        encoding="utf-8",
-    )
-
-    code, out, err = run_cli(
-        ["hook", "session-start", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-child-early",
-                "cwd": str(repo),
-                "artifactDirectoryPath": str(child_art),
-                "transcriptPath": str(child_transcript),
-            }
-        ),
-    )
-    assert code == 0, err
-    msg = json.loads(out)["injectSteps"][0]["systemMessage"]["systemMessage"]
-    assert "role=leaf-worker ticket=#62 route=route-222222222222" in msg
-
-
-def test_epic_coordinator_child_via_invoke_subagent_can_delegate_tickets(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    assert run_cli(
-        ["session", "register", "--host", "agy", "--session-id", "top-1", "--role", "workstream-coordinator"],
-        cwd=repo,
-    )[0] == 0
-    ec_plan = make_pre_plan_payload(
-        repo,
-        decision_id="dec-ec-58",
-        host_agent="agy",
-        target_agent="agy",
-        meta={"role": "epic-coordinator", "epic": "#58"},
-        owner_session={"host": "agy", "session_id": "top-1"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(ec_plan))[0] == 0
-    assert run_cli(
-        ["hook", "post-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "top-1",
-                "cwd": str(repo),
-                "toolCall": {"name": "run_command", "args": {"CommandLine": "agr plan --decision dec-ec-58"}},
-                "toolResult": {"decision_id": "dec-ec-58", "route_id": "route-333333333333"},
-            }
-        ),
-    )[0] == 0
-
-    assert run_cli(
-        ["hook", "post-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "top-1",
-                "cwd": str(repo),
-                "toolCall": {
-                    "name": "invoke_subagent",
-                    "args": {"Prompt": "Run epic #58\n\nagroute-route: route-333333333333"},
-                },
-                "toolResult": {"conversationId": "agy-ec-58"},
-            }
-        ),
-    )[0] == 0
-
-    # epic-coordinator IS allowed to plan and spawn leaf-worker for #60 under #58.
-    code, out, _ = run_cli(
-        ["hook", "pre-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "agy-ec-58",
-                "cwd": str(repo),
-                "toolCall": {"name": "run_command", "args": {"CommandLine": "agr plan --decision dec-60"}},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out) == {}
-
-    # manage_subagents kill releases agy-ec-58.
-    assert run_cli(
-        ["hook", "post-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "top-1",
-                "cwd": str(repo),
-                "toolCall": {"name": "manage_subagents", "args": {"Action": "kill", "ConversationIds": ["agy-ec-58"]}},
-            }
-        ),
-    )[0] == 0
-    assert [s["session_id"] for s in status_json(repo)["active_sessions"]] == ["top-1"]
-
-
-def test_claude_agent_async_sync_completed_taskstop_and_session_end(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    assert run_cli(
-        ["hook", "session-start", "--host", "claude"],
-        cwd=repo,
-        stdin_text=json.dumps({"session_id": "claude-top", "cwd": str(repo)}),
-    )[0] == 0
-
-    # Synchronous completed Agent call registers child and immediately releases its ticket lock!
-    p1 = make_pre_plan_payload(
-        repo,
-        decision_id="dec-c1",
-        host_agent="claude",
-        target_agent="claude",
-        meta={"role": "leaf-worker", "ticket": "#60"},
-        owner_session={"host": "claude", "session_id": "claude-top"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p1))[0] == 0
-    assert run_cli(
-        ["hook", "post-tool", "--host", "claude"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-top",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "Implement #60"},
-                "tool_response": {"agentId": "agent-sync-1", "status": "completed"},
-            }
-        ),
-    )[0] == 0
-    st = status_json(repo)
-    assert [s["session_id"] for s in st["active_sessions"]] == ["claude-top"]
-    assert st["admitted_dispatches"] == []
-    # Completed agentId retains terminal leaf-worker role if pre-tool runs.
-    code, out, _ = run_cli(
-        ["hook", "pre-tool", "--host", "claude"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "agent-sync-1",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "sub"},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
-
-    # Asynchronous Agent call stays active until TaskStop releases it.
-    p2 = make_pre_plan_payload(
-        repo,
-        decision_id="dec-c2",
-        host_agent="claude",
-        target_agent="claude",
-        meta={"role": "leaf-worker", "ticket": "#60"},
-        owner_session={"host": "claude", "session_id": "claude-top"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p2))[0] == 0
-    assert run_cli(
-        ["hook", "post-tool", "--host", "claude"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-top",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "Implement #60"},
-                "tool_response": {"agentId": "agent-async-2", "status": "async_launched"},
-            }
-        ),
-    )[0] == 0
-    assert {s["session_id"] for s in status_json(repo)["active_sessions"]} == {"claude-top", "agent-async-2"}
-
-    # Errored TaskStop is ignored.
-    assert run_cli(
-        ["hook", "post-tool", "--host", "claude"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-top",
-                "cwd": str(repo),
-                "tool_name": "TaskStop",
-                "tool_input": {"task_id": "agent-async-2"},
-                "tool_response": {"is_error": True},
-            }
-        ),
-    )[0] == 0
-    assert {s["session_id"] for s in status_json(repo)["active_sessions"]} == {"claude-top", "agent-async-2"}
-
-    # Successful TaskStop releases agent-async-2; SessionEnd releases claude-top.
-    assert run_cli(
-        ["hook", "post-tool", "--host", "claude"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-top",
-                "cwd": str(repo),
-                "tool_name": "TaskStop",
-                "tool_input": {"task_id": "agent-async-2"},
-                "tool_response": {"status": "stopped"},
-            }
-        ),
-    )[0] == 0
-    assert [s["session_id"] for s in status_json(repo)["active_sessions"]] == ["claude-top"]
-
-    assert run_cli(
-        ["hook", "session-end", "--host", "claude"],
-        cwd=repo,
-        stdin_text=json.dumps({"session_id": "claude-top", "cwd": str(repo)}),
-    )[0] == 0
-    assert status_json(repo)["active_sessions"] == []
-
-    # Stop is a clean no-op ({}).
-    code, out, err = run_cli(
-        ["hook", "stop", "--host", "claude"],
-        cwd=repo,
-        stdin_text=json.dumps({"session_id": "claude-top", "cwd": str(repo)}),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
-
-
-def test_codex_spawn_agent_close_agent_and_agr_exec_lifecycle(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    assert run_cli(
-        ["hook", "session-start"],
-        cwd=repo,
-        stdin_text=json.dumps({"thread_id": "codex-top", "cwd": str(repo)}),
-    )[0] == 0
-
-    # spawn_agent binds child and close_agent releases it.
-    p_codex = make_pre_plan_payload(
-        repo,
-        decision_id="dec-codex-spawn",
-        host_agent="codex",
-        target_agent="codex",
-        meta={"role": "leaf-worker", "ticket": "#63"},
-        owner_session={"host": "codex", "session_id": "codex-top"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_codex))[0] == 0
-    assert run_cli(
-        ["hook", "post-tool"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "thread_id": "codex-top",
-                "cwd": str(repo),
-                "tool_name": "spawn_agent",
-                "tool_input": {"prompt": "Fix #63"},
-                "tool_response": {"agent_id": "codex-child-63", "task_name": "worker-63"},
-            }
-        ),
-    )[0] == 0
-    code, out, _ = run_cli(
-        ["hook", "pre-tool"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "thread_id": "codex-child-63",
-                "cwd": str(repo),
-                "tool_name": "Bash",
-                "tool_input": {"command": "codex exec 'nested'"},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
-
-    assert run_cli(
-        ["hook", "post-tool"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "thread_id": "codex-top",
-                "cwd": str(repo),
-                "tool_name": "close_agent",
-                "tool_input": {"agent_id": "codex-child-63"},
-                "tool_response": {"closed": True},
-            }
-        ),
-    )[0] == 0
-    assert [s["session_id"] for s in status_json(repo)["active_sessions"]] == ["codex-top"]
-
-    # agr exec <route_id> keeps dispatch status='admitted' (never orphaned 'bound'),
-    # so router close events retire it cleanly on the next plan.
-    p_cli = make_pre_plan_payload(
-        repo,
-        decision_id="dec-cli-exec",
-        host_agent="codex",
-        target_agent="agy",
-        execution_mode="cli",
-        meta={"role": "leaf-worker", "ticket": "#64"},
-        owner_session={"host": "codex", "session_id": "codex-top"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_cli))[0] == 0
-    assert run_cli(
-        ["hook", "post-tool"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "thread_id": "codex-top",
-                "cwd": str(repo),
-                "tool_name": "Bash",
-                "tool_input": {"command": "agr exec route-444444444444 -- agy -p 'work #64'"},
-                "tool_response": {"exit_code": 0},
-            }
-        ),
-    )[0] == 0
-    exec_dispatch, = [d for d in status_json(repo)["admitted_dispatches"] if d["decision_id"] == "dec-cli-exec"]
-    assert exec_dispatch["status"] == "admitted"
-    assert exec_dispatch["route_id"] == "route-444444444444"
-
-    # Closing the route in routes.sqlite3 automatically retires the admitted claim.
-    write_router_events(
-        repo / ".git" / "agroute",
-        [
-            {
-                "format": "agroute-route-v1",
-                "route_id": "route-444444444444",
-                "decision_id": "dec-cli-exec",
-                "host_agent": "codex",
-                "target_agent": "agy",
-                "created_at": p_cli["evaluated_at"],
-                "owner_session": {"host": "codex", "session_id": "codex-top"},
-                "meta": {"role": "leaf-worker", "ticket": "#64"},
-            },
-            {
-                "format": "agroute-route-close-v1",
-                "route_id": "route-444444444444",
-                "close_status": "done",
-            },
-        ],
-    )
-    p_next = make_pre_plan_payload(
-        repo,
-        decision_id="dec-cli-next",
-        host_agent="codex",
-        target_agent="agy",
-        execution_mode="cli",
-        meta={"role": "leaf-worker", "ticket": "#64"},
-        owner_session={"host": "codex", "session_id": "codex-top"},
-        evaluated_at="2026-12-15T09:05:00Z",
-    )
-    code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_next))
-    assert code == 0, err
+    # The unchanged state is debounced again.
+    assert _pre_invocation(repo, art_dir, initialNumSteps=8) == {}
 
 
 def test_pre_invocation_ignores_non_agy_and_refuses_symlinked_artifact_dir(tmp_path: Path) -> None:
     repo = init_git_repo(tmp_path / "repo")
-    assert run_cli(
-        ["session", "register", "--host", "agy", "--session-id", "agy-sym", "--role", "leaf-worker", "--ticket", "#65"],
-        cwd=repo,
-    )[0] == 0
-    assert run_cli(
-        ["session", "register", "--host", "claude", "--session-id", "claude-1", "--role", "leaf-worker", "--ticket", "#66"],
-        cwd=repo,
-    )[0] == 0
+    for host, sid in (("agy", "agy-sym"), ("claude", "claude-1")):
+        assert run_cli(
+            ["session", "register", "--host", host, "--session-id", sid, "--role", "leaf-worker"], cwd=repo
+        )[0] == 0
 
     code, out, _ = run_cli(
         ["hook", "pre-invocation", "--host", "claude"],
@@ -1383,589 +491,6 @@ def test_pre_invocation_ignores_non_agy_and_refuses_symlinked_artifact_dir(tmp_p
     assert not (real_art / "scratch").exists()
 
 
-def test_invoke_subagent_runtime_fallback_kill_all_and_agr_plan_owner_backfill(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    agy_state = tmp_path / "agy-state"
-    parent_sub_dir = agy_state / "brain" / "top-p" / ".system_generated" / "subagents"
-    parent_sub_dir.mkdir(parents=True)
-    child1_logs = agy_state / "brain" / "sub-c1" / ".system_generated" / "logs"
-    child1_logs.mkdir(parents=True)
-
-    assert run_cli(
-        ["session", "register", "--host", "agy", "--session-id", "top-p", "--role", "workstream-coordinator"],
-        cwd=repo,
-    )[0] == 0
-
-    # pre-plan with owner_session=None -> post-tool on agr plan backfills owner_session_id and route_id.
-    p1 = make_pre_plan_payload(
-        repo,
-        decision_id="dec-backfill",
-        host_agent="agy",
-        target_agent="agy",
-        meta={"role": "reviewer", "ticket": "#67"},
-        owner_session=None,
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p1))[0] == 0
-    assert run_cli(
-        ["hook", "post-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "top-p",
-                "cwd": str(repo),
-                "toolCall": {"name": "run_command", "args": {"CommandLine": "agr plan --decision dec-backfill"}},
-                "toolResult": "Planned:\n" + json.dumps({"decision_id": "dec-backfill", "route_id": "route-555555555555"}),
-            }
-        ),
-    )[0] == 0
-    disp, = status_json(repo)["admitted_dispatches"]
-    assert disp["owner_session_id"] == "top-p"
-    assert disp["route_id"] == "route-555555555555"
-
-    # invoke_subagent with omitted toolResult resolves child via subagents/*.json + transcript head.
-    (parent_sub_dir / "sub-c1.json").write_text(
-        json.dumps({"conversationId": "sub-c1", "state": "SUBAGENT_STATE_ALIVE"}), encoding="utf-8"
-    )
-    (child1_logs / "transcript.jsonl").write_text(
-        json.dumps({"content": "Review #67\n\nagroute-route: route-555555555555"}) + "\n", encoding="utf-8"
-    )
-    assert run_cli(
-        ["hook", "post-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "top-p",
-                "cwd": str(repo),
-                "toolCall": {"name": "invoke_subagent", "args": {"Prompt": "Review #67\n\nagroute-route: route-555555555555"}},
-            }
-        ),
-        env={"AGREIN_AGY_STATE_DIR": str(agy_state)},
-    )[0] == 0
-    assert {s["session_id"] for s in status_json(repo)["active_sessions"]} == {"top-p", "sub-c1"}
-
-    # manage_subagents kill_all releases all active agy children of top-p.
-    assert run_cli(
-        ["hook", "post-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "top-p",
-                "cwd": str(repo),
-                "toolCall": {"name": "manage_subagents", "args": {"Action": "kill_all"}},
-            }
-        ),
-    )[0] == 0
-    assert [s["session_id"] for s in status_json(repo)["active_sessions"]] == ["top-p"]
-
-
-def test_pre_tool_agr_exec_reconciles_unbound_dispatch_from_router_store(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
-    assert run_cli(
-        ["session", "register", "--host", "agy", "--session-id", "coord-r", "--role", "workstream-coordinator"],
-        cwd=repo,
-    )[0] == 0
-
-    plan_payload = make_pre_plan_payload(
-        repo,
-        decision_id="dec-exec-reconcile",
-        host_agent="agy",
-        target_agent="codex",
-        execution_mode="cli",
-        meta={"role": "leaf-worker", "ticket": "#68"},
-        owner_session={"host": "agy", "session_id": "coord-r"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(plan_payload))[0] == 0
-    assert status_json(repo)["admitted_dispatches"][0]["route_id"] is None
-
-    write_router_events(
-        repo / ".git" / "agroute",
-        [
-            {
-                "format": "agroute-route-v1",
-                "route_id": "route-666666666666",
-                "decision_id": "dec-exec-reconcile",
-                "host_agent": "agy",
-                "target_agent": "codex",
-                "created_at": plan_payload["evaluated_at"],
-                "owner_session": {"host": "agy", "session_id": "coord-r"},
-                "meta": {"role": "leaf-worker", "ticket": "#68"},
-            }
-        ],
-    )
-
-    code, out, err = run_cli(
-        ["hook", "pre-tool", "--host", "agy"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "conversationId": "coord-r",
-                "cwd": str(repo),
-                "toolCall": {
-                    "name": "run_command",
-                    "args": {"CommandLine": "agr exec route-666666666666 -- codex exec 'work #68'"},
-                },
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
-    assert status_json(repo)["admitted_dispatches"][0]["route_id"] == "route-666666666666"
-
-
-# ---------------------------------------------------------------------------
-# 6. Shared manifest E2E, shell hardening, bound-route reuse, & start_dir paths
-# ---------------------------------------------------------------------------
-
-
-def test_shared_hooks_manifest_executes_for_claude_and_codex(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
-
-    manifest = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    hooks_cfg = manifest["hooks"]
-
-    def cmd_argv(event: str, tool_name: str | None = None) -> list[str]:
-        entry = hooks_cfg[event][0]
-        if tool_name is not None:
-            assert re.fullmatch(entry["matcher"], tool_name), f"{event} matcher skipped {tool_name}"
-        tokens = shlex.split(entry["hooks"][0]["command"])
-        assert tokens[:2] == ["agrein", "hook"]
-        return tokens[1:]
-
-    # Host inference covers Codex threadId and tool_name fallbacks as well as Claude defaults.
-    assert infer_host(None, {"thread_id": "cx-1"}) == "codex"
-    assert infer_host(None, {"threadId": "cx-2"}) == "codex"
-    assert infer_host(None, {"tool_name": "spawn_agent"}) == "codex"
-    assert infer_host(None, {"tool_name": "close_agent"}) == "codex"
-    assert infer_host(None, {"session_id": "cl-1", "tool_name": "Bash"}) == "claude"
-    assert infer_host(None, {"conversationId": "agy-1"}) == "agy"
-
-    # --- Codex E2E through exact hooks/hooks.json commands ---
-    code, out, err = run_cli(
-        cmd_argv("SessionStart"),
-        cwd=repo,
-        stdin_text=json.dumps({"thread_id": "codex-top", "cwd": str(repo)}),
-    )
-    assert code == 0, err
-    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "agrein topology: role=workstream-coordinator"
-    top_show = json.loads(
-        run_cli(["session", "show", "--host", "codex", "--session-id", "codex-top", "--json"], cwd=repo)[1]
-    )
-    assert top_show["role"] == "workstream-coordinator"
-
-    # Unrouted spawn_agent is denied; agr plan is allowed.
-    code, out, _ = run_cli(
-        cmd_argv("PreToolUse", "spawn_agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "thread_id": "codex-top",
-                "cwd": str(repo),
-                "tool_name": "spawn_agent",
-                "tool_input": {"prompt": "work #60"},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
-
-    code, out, _ = run_cli(
-        cmd_argv("PreToolUse", "Bash"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "thread_id": "codex-top",
-                "cwd": str(repo),
-                "tool_name": "Bash",
-                "tool_input": {"command": "agr plan --host codex --decision dec-cx-60 --meta role=leaf-worker --meta ticket=#60"},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out) == {}
-
-    p_codex = make_pre_plan_payload(
-        repo,
-        decision_id="dec-cx-60",
-        host_agent="codex",
-        target_agent="codex",
-        meta={"role": "leaf-worker", "ticket": "#60"},
-        owner_session={"host": "codex", "session_id": "codex-top"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_codex))[0] == 0
-
-    # PostToolUse on agr plan correlates host_agent == "codex" and binds route_id.
-    code, out, err = run_cli(
-        cmd_argv("PostToolUse", "Bash"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "thread_id": "codex-top",
-                "cwd": str(repo),
-                "tool_name": "Bash",
-                "tool_input": {"command": "agr plan --decision dec-cx-60"},
-                "tool_response": {"decision_id": "dec-cx-60", "route_id": "route-c0de00000001"},
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
-    assert status_json(repo)["admitted_dispatches"][0]["route_id"] == "route-c0de00000001"
-
-    # PreToolUse on spawn_agent matches host_agent == "codex" dispatch without token ambiguity.
-    code, out, err = run_cli(
-        cmd_argv("PreToolUse", "spawn_agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "thread_id": "codex-top",
-                "cwd": str(repo),
-                "tool_name": "spawn_agent",
-                "tool_input": {"prompt": "Implement #60"},
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
-
-    # PostToolUse on spawn_agent registers ("codex", "codex-child-60") as leaf-worker.
-    code, out, err = run_cli(
-        cmd_argv("PostToolUse", "spawn_agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "thread_id": "codex-top",
-                "cwd": str(repo),
-                "tool_name": "spawn_agent",
-                "tool_input": {"prompt": "Implement #60"},
-                "tool_response": {"agent_id": "codex-child-60", "task_name": "leaf-60"},
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
-
-    # Child SessionStart preserves ("codex", "codex-child-60") leaf-worker role (never registers claude).
-    code, out, err = run_cli(
-        cmd_argv("SessionStart"),
-        cwd=repo,
-        stdin_text=json.dumps({"thread_id": "codex-child-60", "cwd": str(repo)}),
-    )
-    assert code == 0, err
-    ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
-    assert "role=leaf-worker ticket=#60 route=route-c0de00000001" in ctx
-    assert all(s["host"] == "codex" for s in status_json(repo)["active_sessions"])
-
-    # Child PreToolUse blocks delegation across Bash and spawn_agent.
-    for tool_name, tool_input in (
-        ("Bash", {"command": "codex exec 'nested'"}),
-        ("spawn_agent", {"prompt": "nested"}),
-    ):
-        code, out, err = run_cli(
-            cmd_argv("PreToolUse", tool_name),
-            cwd=repo,
-            stdin_text=json.dumps(
-                {
-                    "thread_id": "codex-child-60",
-                    "cwd": str(repo),
-                    "tool_name": tool_name,
-                    "tool_input": tool_input,
-                }
-            ),
-        )
-        assert code == 0, err
-        res = json.loads(out)["hookSpecificOutput"]
-        assert res["permissionDecision"] == "deny"
-        assert "leaf-worker" in res["permissionDecisionReason"]
-
-    # Child SessionEnd releases ("codex", "codex-child-60") lock and retains leaf-worker role.
-    code, out, err = run_cli(
-        cmd_argv("SessionEnd"),
-        cwd=repo,
-        stdin_text=json.dumps({"thread_id": "codex-child-60", "cwd": str(repo)}),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
-    child_show = json.loads(
-        run_cli(["session", "show", "--host", "codex", "--session-id", "codex-child-60", "--json"], cwd=repo)[1]
-    )
-    assert child_show["status"] == "released"
-    assert child_show["role"] == "leaf-worker"
-    assert status_json(repo)["admitted_dispatches"] == []
-
-    # Post-release child still cannot delegate.
-    code, out, _ = run_cli(
-        cmd_argv("PreToolUse", "spawn_agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "thread_id": "codex-child-60",
-                "cwd": str(repo),
-                "tool_name": "spawn_agent",
-                "tool_input": {"prompt": "nested"},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
-
-    # Stop is a no-op and SessionEnd releases codex-top.
-    assert json.loads(
-        run_cli(
-            cmd_argv("Stop"),
-            cwd=repo,
-            stdin_text=json.dumps({"thread_id": "codex-top", "cwd": str(repo)}),
-        )[1]
-    ) == {}
-    assert run_cli(
-        cmd_argv("SessionEnd"),
-        cwd=repo,
-        stdin_text=json.dumps({"thread_id": "codex-top", "cwd": str(repo)}),
-    )[0] == 0
-    assert status_json(repo)["active_sessions"] == []
-
-    # --- Claude Code E2E through exact hooks/hooks.json commands ---
-    code, out, err = run_cli(
-        cmd_argv("SessionStart"),
-        cwd=repo,
-        stdin_text=json.dumps({"session_id": "claude-top", "cwd": str(repo)}),
-    )
-    assert code == 0, err
-    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "agrein topology: role=workstream-coordinator"
-
-    p_claude = make_pre_plan_payload(
-        repo,
-        decision_id="dec-cl-60",
-        host_agent="claude",
-        target_agent="claude",
-        meta={"role": "reviewer", "ticket": "#60"},
-        owner_session={"host": "claude", "session_id": "claude-top"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_claude))[0] == 0
-
-    code, out, _ = run_cli(
-        cmd_argv("PreToolUse", "Agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-top",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "Review #60"},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out) == {}
-
-    assert run_cli(
-        cmd_argv("PostToolUse", "Agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-top",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "Review #60"},
-                "tool_response": {"agentId": "claude-rev-60", "status": "async_launched"},
-            }
-        ),
-    )[0] == 0
-
-    code, out, _ = run_cli(
-        cmd_argv("SessionStart"),
-        cwd=repo,
-        stdin_text=json.dumps({"session_id": "claude-rev-60", "cwd": str(repo)}),
-    )
-    assert code == 0 and "role=reviewer ticket=#60" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
-
-    code, out, _ = run_cli(
-        cmd_argv("PreToolUse", "Agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-rev-60",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "delegate"},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
-
-    assert run_cli(
-        cmd_argv("PostToolUse", "TaskStop"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-top",
-                "cwd": str(repo),
-                "tool_name": "TaskStop",
-                "tool_input": {"task_id": "claude-rev-60"},
-                "tool_response": {"status": "stopped"},
-            }
-        ),
-    )[0] == 0
-    assert [s["session_id"] for s in status_json(repo)["active_sessions"]] == ["claude-top"]
-
-    assert run_cli(
-        cmd_argv("SessionEnd"),
-        cwd=repo,
-        stdin_text=json.dumps({"session_id": "claude-top", "cwd": str(repo)}),
-    )[0] == 0
-    assert status_json(repo)["active_sessions"] == []
-
-
-def test_pre_tool_shell_heredocs_substitutions_compounds_and_flags(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
-
-    assert run_cli(
-        ["session", "register", "--host", "claude", "--session-id", "leaf-1", "--role", "leaf-worker", "--ticket", "#60"],
-        cwd=repo,
-    )[0] == 0
-    assert run_cli(
-        ["session", "register", "--host", "claude", "--session-id", "coord-1", "--role", "workstream-coordinator"],
-        cwd=repo,
-    )[0] == 0
-
-    allowed_commands = [
-        "cat <<'EOF'\ncodex exec 'quoted heredoc'\nclaude -p 'quoted'\nEOF",
-        "cat <<EOF\nagr plan --decision d.json\nagy -p 'unquoted heredoc'\nEOF",
-        "cat <<-EOF\n\tcodex exec 'indented heredoc'\n\tEOF",
-        'cat <<"EOF"\nagr exec route-111111111111 -- echo hi\nEOF',
-        "gh pr comment 62 --body \"$(cat <<'EOF'\nLooks good :)\nit's covering codex exec and claude -p\nEOF\n)\"",
-        "cat <<'EOF'\n$(codex exec 'inside heredoc')\nEOF",
-        "cat <<< 'codex exec literal'",
-        "(( y = 1 << 3 ))\necho ok",
-        "((echo ok); cat <<'EOF'\ncodex exec 'safe'\nEOF\n)",
-        "claude plugin validate /tmp/pkg --strict",
-        "agy plugin validate /tmp/pkg --json",
-    ]
-    for sid in ("leaf-1", "coord-1"):
-        for cmd in allowed_commands:
-            code, out, err = run_cli(
-                ["hook", "pre-tool"],
-                cwd=repo,
-                stdin_text=json.dumps(
-                    {
-                        "session_id": sid,
-                        "cwd": str(repo),
-                        "tool_name": "Bash",
-                        "tool_input": {"command": cmd},
-                    }
-                ),
-            )
-            assert code == 0, err
-            assert json.loads(out) == {}, f"Unexpected block for {sid} on {cmd!r}: {out}"
-
-    blocked_commands = [
-        "cat <<'EOF'\nsafe\nEOF\ncodex exec 'after heredoc'",
-        'out="$(codex exec \'hi\')"',
-        'OUT=$(echo ok) codex exec \'hi\'',
-        'echo "$(claude -p \'hi\')"',
-        "if true; then codex exec 'hi'; fi",
-        "if codex exec 'hi'; then echo ok; fi",
-        "while true; do claude -p 'hi'; done",
-        "until agy -p 'hi'; do sleep 1; done",
-        "if ! codex exec 'hi'; then echo fail; fi",
-        'bash -c -- "codex exec \'hi\'"',
-        'bash -o errexit -c "codex exec \'hi\'"',
-        'bash -eu -o pipefail -lc -- "claude -p \'hi\'"',
-        "claude -p config",
-        "claude --print plugin",
-        "agy -p plugin",
-        "agy --prompt models",
-        "agy --print config",
-        "x=$((1 << 2))\n(( y = 1 << 3 ))\ncodex exec 'sneaky'",
-        "(( (1 << 2) + (3 << 4) ))\nclaude -p 'sneaky'",
-        "x=$(( 1 << 2\n + 3 ))\nagy -p 'sneaky'",
-        "for (( i = 1; i < (1 << 4); i <<= 1 )); do codex exec 'sneaky'; done",
-        "(( x = $(codex exec 'sneaky') << 2 ))",
-    ]
-    for sid in ("leaf-1", "coord-1"):
-        for cmd in blocked_commands:
-            code, out, err = run_cli(
-                ["hook", "pre-tool"],
-                cwd=repo,
-                stdin_text=json.dumps(
-                    {
-                        "session_id": sid,
-                        "cwd": str(repo),
-                        "tool_name": "Bash",
-                        "tool_input": {"command": cmd},
-                    }
-                ),
-            )
-            assert code == 0, err
-            res = json.loads(out)
-            assert res.get("hookSpecificOutput", {}).get("permissionDecision") == "deny", (
-                f"Expected denial for {sid} on {cmd!r}, got {out!r}"
-            )
-
-
-def test_pre_tool_denies_reuse_of_already_bound_route_token(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
-
-    assert run_cli(
-        ["session", "register", "--host", "codex", "--session-id", "coord-b", "--role", "workstream-coordinator"],
-        cwd=repo,
-    )[0] == 0
-
-    plan_payload = make_pre_plan_payload(
-        repo,
-        decision_id="dec-reuse",
-        host_agent="codex",
-        target_agent="codex",
-        meta={"role": "leaf-worker", "ticket": "#60"},
-        owner_session={"host": "codex", "session_id": "coord-b"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(plan_payload))[0] == 0
-    assert run_cli(
-        ["hook", "post-tool"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "thread_id": "coord-b",
-                "cwd": str(repo),
-                "tool_name": "Bash",
-                "tool_input": {"command": "agr plan --decision dec-reuse"},
-                "tool_response": {"decision_id": "dec-reuse", "route_id": "route-aaaaaaaaaaaa"},
-            }
-        ),
-    )[0] == 0
-
-    # First spawn with explicit route token is allowed while dispatch is status='admitted'.
-    spawn_payload = {
-        "thread_id": "coord-b",
-        "cwd": str(repo),
-        "tool_name": "spawn_agent",
-        "tool_input": {"prompt": "Work #60\n\nagroute-route: route-aaaaaaaaaaaa"},
-    }
-    code, out, err = run_cli(["hook", "pre-tool"], cwd=repo, stdin_text=json.dumps(spawn_payload))
-    assert code == 0, err
-    assert json.loads(out) == {}
-
-    # PostToolUse registers child and transitions dispatch to status='bound'.
-    assert run_cli(
-        ["hook", "post-tool"],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                **spawn_payload,
-                "tool_response": {"agent_id": "codex-bound-child"},
-            }
-        ),
-    )[0] == 0
-    disp, = status_json(repo)["admitted_dispatches"]
-    assert disp["status"] == "bound"
-
-    # Second native spawn reusing the already-bound route token MUST be denied!
-    code, out, err = run_cli(["hook", "pre-tool"], cwd=repo, stdin_text=json.dumps(spawn_payload))
-    assert code == 0, err
-    res = json.loads(out)["hookSpecificOutput"]
-    assert res["permissionDecision"] == "deny"
-    assert "route-aaaaaaaaaaaa" in res["permissionDecisionReason"]
-
-
 def test_run_hook_anchors_relative_env_and_artifact_paths_to_start_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1985,7 +510,7 @@ def test_run_hook_anchors_relative_env_and_artifact_paths_to_start_dir(
     assert not (elsewhere / "rel").exists()
 
     assert run_cli(
-        ["session", "register", "--host", "agy", "--session-id", "agy-rel-1", "--role", "leaf-worker", "--ticket", "#60"],
+        ["session", "register", "--host", "agy", "--session-id", "agy-rel-1", "--role", "leaf-worker"],
         cwd=repo,
     )[0] == 0
     (repo / "agy-state" / "brain" / "agy-rel-1").mkdir(parents=True)
@@ -2009,1513 +534,146 @@ def test_run_hook_anchors_relative_env_and_artifact_paths_to_start_dir(
     assert not (elsewhere / "agy-state").exists()
 
 
-def test_claude_subagent_agent_id_foreground_prebind_epic_and_ambiguous_fail_open(tmp_path: Path) -> None:
+# ---------------------------------------------------------------------------
+# 4. Plugin manifests run exactly the lifecycle hooks, and no tool-call hook
+# ---------------------------------------------------------------------------
+
+
+def _manifest_commands(manifest: dict[str, object]) -> dict[str, list[str]]:
+    """Map each registered event to the argv of its ``agrein hook`` command."""
+    commands: dict[str, list[str]] = {}
+    for event, entries in manifest.items():
+        assert isinstance(entries, list)
+        for entry in entries:
+            for hook in entry.get("hooks", [entry]):
+                tokens = shlex.split(hook["command"])
+                assert tokens[:2] == ["agrein", "hook"]
+                commands[event] = tokens[1:]
+    return commands
+
+
+def test_shared_hooks_manifest_executes_for_claude_and_codex(tmp_path: Path) -> None:
     repo = init_git_repo(tmp_path / "repo")
-    (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
-
     manifest = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    hooks_cfg = manifest["hooks"]
+    commands = _manifest_commands(manifest["hooks"])
+    assert set(commands) == {"SessionStart", "Stop", "SessionEnd"}
 
-    def cmd_argv(event: str, tool_name: str | None = None) -> list[str]:
-        entry = hooks_cfg[event][0]
-        if tool_name is not None:
-            assert re.fullmatch(entry["matcher"], tool_name), f"{event} matcher skipped {tool_name}"
-        tokens = shlex.split(entry["hooks"][0]["command"])
-        return tokens[1:]
+    # Host inference covers Codex threadId and Claude defaults.
+    assert infer_host(None, {"thread_id": "cx-1"}) == "codex"
+    assert infer_host(None, {"threadId": "cx-2"}) == "codex"
+    assert infer_host(None, {"session_id": "cl-1", "tool_name": "Bash"}) == "claude"
+    assert infer_host(None, {"conversationId": "agy-1"}) == "agy"
 
-    # Root coordinator starts (no SessionStart is ever fired for subagents).
-    assert run_cli(
-        cmd_argv("SessionStart"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-root",
-                "transcript_path": "/tmp/fake/.claude/projects/repo/claude-root.jsonl",
-                "model": "claude-opus-4-6",
-                "cwd": str(repo),
-            }
-        ),
-    )[0] == 0
-
-    # 1. Foreground synchronous leaf-worker Agent: child PreToolUse fires BEFORE outer Agent PostToolUse.
-    p_leaf = make_pre_plan_payload(
-        repo,
-        decision_id="dec-fg-leaf",
-        host_agent="claude",
-        target_agent="claude",
-        meta={"role": "leaf-worker", "ticket": "#60"},
-        owner_session={"host": "claude", "session_id": "claude-root"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_leaf))[0] == 0
-    assert json.loads(
-        run_cli(
-            cmd_argv("PreToolUse", "Agent"),
-            cwd=repo,
-            stdin_text=json.dumps(
-                {
-                    "session_id": "claude-root",
-                    "cwd": str(repo),
-                    "tool_name": "Agent",
-                    "tool_input": {"prompt": "Implement #60"},
-                }
-            ),
-        )[1]
-    ) == {}
-
-    # Inside foreground child: session_id is parent ("claude-root"), agent_id is child ("agent-fg-60").
-    for sub_tool, sub_input in (
-        ("Agent", {"prompt": "nested subagent"}),
-        ("Bash", {"command": "codex exec 'nested cli'"}),
-    ):
-        code, out, err = run_cli(
-            cmd_argv("PreToolUse", sub_tool),
-            cwd=repo,
-            stdin_text=json.dumps(
-                {
-                    "session_id": "claude-root",
-                    "agent_id": "agent-fg-60",
-                    "agent_type": "general-purpose",
-                    "cwd": str(repo),
-                    "tool_name": sub_tool,
-                    "tool_input": sub_input,
-                }
-            ),
-            # Simulate parent CLAUDE_ENV_FILE exports leaking into environment.
-            env={"AGREIN_SESSION_ID": "claude-root", "AGREIN_ROLE": "workstream-coordinator"},
-        )
-        assert code == 0, err
-        denied = json.loads(out)["hookSpecificOutput"]
-        assert denied["permissionDecision"] == "deny"
-        assert "agent-fg-60" in denied["permissionDecisionReason"]
-        assert "leaf-worker" in denied["permissionDecisionReason"]
-        assert "#60" in denied["permissionDecisionReason"]
-
-    # Foreground child is now pre-bound in topology.sqlite3 while running; ordinary Bash commands succeed.
-    st_mid = status_json(repo)
-    assert {s["session_id"] for s in st_mid["active_sessions"]} == {"claude-root", "agent-fg-60"}
-    assert st_mid["admitted_dispatches"][0]["status"] == "bound"
-    assert json.loads(
-        run_cli(
-            cmd_argv("PreToolUse", "Bash"),
-            cwd=repo,
-            stdin_text=json.dumps(
-                {
-                    "session_id": "claude-root",
-                    "agent_id": "agent-fg-60",
-                    "agent_type": "general-purpose",
-                    "cwd": str(repo),
-                    "tool_name": "Bash",
-                    "tool_input": {"command": "pytest -q"},
-                }
-            ),
-        )[1]
-    ) == {}
-
-    # Outer Agent PostToolUse with status="completed" (without route token) still releases child & dispatch!
+    # --- Codex through the exact hooks/hooks.json commands ---
     code, out, err = run_cli(
-        cmd_argv("PostToolUse", "Agent"),
+        commands["SessionStart"],
         cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-root",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "Implement #60"},
-                "tool_response": {"agentId": "agent-fg-60", "status": "completed"},
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
-    st_after = status_json(repo)
-    assert [s["session_id"] for s in st_after["active_sessions"]] == ["claude-root"]
-    assert st_after["admitted_dispatches"] == []
-    fg_show = json.loads(
-        run_cli(["session", "show", "--host", "claude", "--session-id", "agent-fg-60", "--json"], cwd=repo)[1]
-    )
-    assert fg_show["status"] == "completed"
-    assert fg_show["role"] == "leaf-worker"
-
-    # 2. Background Agent (PostToolUse async_launched before child PreToolUse with session_id=parent, agent_id=child).
-    p_bg = make_pre_plan_payload(
-        repo,
-        decision_id="dec-bg-rev",
-        host_agent="claude",
-        target_agent="claude",
-        meta={"role": "reviewer", "ticket": "#60"},
-        owner_session={"host": "claude", "session_id": "claude-root"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_bg))[0] == 0
-    assert run_cli(
-        cmd_argv("PostToolUse", "Agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-root",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "Review #60", "run_in_background": True},
-                "tool_response": {"agentId": "agent-bg-rev", "status": "async_launched"},
-            }
-        ),
-    )[0] == 0
-    code, out, _ = run_cli(
-        cmd_argv("PreToolUse", "Agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-root",
-                "agent_id": "agent-bg-rev",
-                "agent_type": "general-purpose",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "delegate from bg reviewer"},
-            }
-        ),
-    )
-    assert code == 0
-    denied_bg = json.loads(out)["hookSpecificOutput"]
-    assert denied_bg["permissionDecision"] == "deny"
-    assert "reviewer" in denied_bg["permissionDecisionReason"]
-    assert run_cli(
-        cmd_argv("PostToolUse", "TaskStop"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-root",
-                "cwd": str(repo),
-                "tool_name": "TaskStop",
-                "tool_input": {"task_id": "agent-bg-rev"},
-                "tool_response": {"status": "stopped"},
-            }
-        ),
-    )[0] == 0
-    assert [s["session_id"] for s in status_json(repo)["active_sessions"]] == ["claude-root"]
-
-    # 3. Foreground epic-coordinator Agent: pre-binds on inner PreToolUse, can plan & delegate under owned epic,
-    #    blocks grandchild leaf-worker delegation, and releases cleanly on completion.
-    p_epic = make_pre_plan_payload(
-        repo,
-        decision_id="dec-fg-epic",
-        host_agent="claude",
-        target_agent="claude",
-        meta={"role": "epic-coordinator", "epic": "#58"},
-        owner_session={"host": "claude", "session_id": "claude-root"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_epic))[0] == 0
-
-    # Epic subagent runs Bash `agr plan` BEFORE outer Agent PostToolUse has fired!
-    code, out, err = run_cli(
-        cmd_argv("PreToolUse", "Bash"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-root",
-                "agent_id": "agent-fg-epic-58",
-                "agent_type": "general-purpose",
-                "cwd": str(repo),
-                "tool_name": "Bash",
-                "tool_input": {"command": "agr plan --decision dec-grand-61 --meta role=leaf-worker --meta ticket=#61"},
-            }
-        ),
-    )
-    assert code == 0, err
-    assert json.loads(out) == {}
-    epic_show = json.loads(
-        run_cli(["session", "show", "--host", "claude", "--session-id", "agent-fg-epic-58", "--json"], cwd=repo)[1]
-    )
-    assert epic_show["role"] == "epic-coordinator"
-    assert epic_show["epic"] == "#58"
-    assert epic_show["status"] == "active"
-
-    p_grand = make_pre_plan_payload(
-        repo,
-        decision_id="dec-grand-61",
-        host_agent="claude",
-        target_agent="claude",
-        meta={"role": "leaf-worker", "ticket": "#61"},
-        owner_session={"host": "claude", "session_id": "agent-fg-epic-58"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_grand))[0] == 0
-    assert run_cli(
-        cmd_argv("PostToolUse", "Bash"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-root",
-                "agent_id": "agent-fg-epic-58",
-                "agent_type": "general-purpose",
-                "cwd": str(repo),
-                "tool_name": "Bash",
-                "tool_input": {"command": "agr plan --decision dec-grand-61"},
-                "tool_response": {"decision_id": "dec-grand-61", "route_id": "route-586100000001"},
-            }
-        ),
-    )[0] == 0
-
-    # Epic subagent is allowed to spawn grandchild Agent for #61.
-    assert json.loads(
-        run_cli(
-            cmd_argv("PreToolUse", "Agent"),
-            cwd=repo,
-            stdin_text=json.dumps(
-                {
-                    "session_id": "claude-root",
-                    "agent_id": "agent-fg-epic-58",
-                    "agent_type": "general-purpose",
-                    "cwd": str(repo),
-                    "tool_name": "Agent",
-                    "tool_input": {"prompt": "Implement #61\n\nagroute-route: route-586100000001"},
-                }
-            ),
-        )[1]
-    ) == {}
-
-    # Grandchild foreground PreToolUse (with root session_id="claude-root", agent_id="agent-grand-61") is denied!
-    code, out, _ = run_cli(
-        cmd_argv("PreToolUse", "Agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-root",
-                "agent_id": "agent-grand-61",
-                "agent_type": "general-purpose",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "unauthorized great-grandchild"},
-            }
-        ),
-    )
-    assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
-
-    # Grandchild completes, then epic-coordinator completes -> only claude-root remains active.
-    assert run_cli(
-        cmd_argv("PostToolUse", "Agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-root",
-                "agent_id": "agent-fg-epic-58",
-                "agent_type": "general-purpose",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "Implement #61\n\nagroute-route: route-586100000001"},
-                "tool_response": {"agentId": "agent-grand-61", "status": "completed"},
-            }
-        ),
-    )[0] == 0
-    assert run_cli(
-        cmd_argv("PostToolUse", "Agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-root",
-                "cwd": str(repo),
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "Coordinate epic #58"},
-                "tool_response": {"agentId": "agent-fg-epic-58", "status": "completed"},
-            }
-        ),
-    )[0] == 0
-    assert [s["session_id"] for s in status_json(repo)["active_sessions"]] == ["claude-root"]
-    assert status_json(repo)["admitted_dispatches"] == []
-
-    # 4. Ambiguous multiple admitted dispatches leave the subagent unresolved: no guessed role and no
-    #    promotion; only the opt-in routing policy gates its unrouted worker spawn.
-    for did, role, ticket in (("dec-m1", "leaf-worker", "#71"), ("dec-m2", "reviewer", "#71")):
-        pm = make_pre_plan_payload(
-            repo,
-            decision_id=did,
-            host_agent="claude",
-            target_agent="claude",
-            meta={"role": role, "ticket": ticket},
-            owner_session={"host": "claude", "session_id": "claude-root"},
-        )
-        assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(pm))[0] == 0
-
-    code, out, _ = run_cli(
-        cmd_argv("PreToolUse", "Bash"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "claude-root",
-                "agentId": "agent-ambig-1",
-                "cwd": str(repo),
-                "tool_name": "Bash",
-                "tool_input": {"command": "claude -p 'delegate'"},
-            }
-        ),
-        env={"AGREIN_SESSION_ID": "claude-root", "AGREIN_ROLE": "workstream-coordinator"},
-    )
-    assert code == 0
-    ambig = json.loads(out)["hookSpecificOutput"]
-    assert ambig["permissionDecision"] == "deny"
-    assert "require_routed_spawns" in ambig["permissionDecisionReason"]
-    assert "leaf-worker' " not in ambig["permissionDecisionReason"]
-    assert "cannot delegate" not in ambig["permissionDecisionReason"]
-    assert all(d["status"] == "admitted" for d in status_json(repo)["admitted_dispatches"])
-    assert [s["session_id"] for s in status_json(repo)["active_sessions"]] == ["claude-root"]
-
-
-def test_real_codex_command_hooks_session_id_turn_id_and_subagent_agent_id_e2e(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
-
-    manifest = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    hooks_cfg = manifest["hooks"]
-
-    def cmd_argv(event: str, tool_name: str | None = None) -> list[str]:
-        entry = hooks_cfg[event][0]
-        if tool_name is not None:
-            assert re.fullmatch(entry["matcher"], tool_name), f"{event} matcher skipped {tool_name}"
-        tokens = shlex.split(entry["hooks"][0]["command"])
-        return tokens[1:]
-
-    # Direct infer_host matrix for real OpenAI Codex vs Claude Code signals.
-    assert infer_host(None, {"session_id": "cx-1", "turn_id": "t-1", "tool_name": "Bash"}) == "codex"
-    assert infer_host(None, {"session_id": "cx-1", "workspace_roots": [str(repo)]}) == "codex"
-    assert infer_host(
-        None,
-        {"session_id": "cx-1", "transcript_path": "/home/u/.codex/sessions/2026/rollout.jsonl"},
-    ) == "codex"
-    assert infer_host(
-        None,
-        {"session_id": "cx-1", "transcript_path": r"C:\Users\u\.codex\sessions\rollout.jsonl"},
-    ) == "codex"
-    assert infer_host(None, {"session_id": "cx-ephem", "transcript_path": None, "model": "gpt-5.4"}) == "codex"
-    assert infer_host(None, {"session_id": "cx-local", "transcript_path": None, "model": "qwen3-coder"}) == "codex"
-    assert infer_host(None, {"session_id": "cx-o3", "model": "o3"}) == "codex"
-    assert infer_host(None, {"session_id": "cx-env"}, env={"PLUGIN_ROOT": "/opt/plugin"}) == "codex"
-    assert infer_host(None, {"session_id": "cx-env"}, env={"CODEX_THREAD_ID": "cx-env", "CLAUDECODE": "1"}) == "codex"
-    assert infer_host(
-        None,
-        {"session_id": "cl-1", "transcript_path": "/home/u/.claude/projects/repo/cl-1.jsonl"},
-        env={"CODEX_THREAD_ID": "parent-cx"},
-    ) == "claude"
-    assert infer_host(
-        None,
-        {"session_id": "cl-1", "model": "claude-sonnet-4-6"},
-        env={"PLUGIN_ROOT": "/opt/plugin", "CLAUDE_PROJECT_DIR": str(repo)},
-    ) == "claude"
-    assert infer_host(
-        None,
-        {"session_id": "cl-1"},
-        env={"PLUGIN_ROOT": "/opt/plugin", "CLAUDE_PROJECT_DIR": str(repo)},
-    ) == "claude"
-
-    # 1. Real Codex SessionStart payload (uses session_id, never thread_id!).
-    codex_root_sid = "019b0000-7777-7000-8000-000000000001"
-    codex_child_sid = "019b0000-7777-7000-8000-000000000002"
-    code, out, err = run_cli(
-        cmd_argv("SessionStart"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": codex_root_sid,
-                "transcript_path": None,
-                "cwd": str(repo),
-                "hook_event_name": "SessionStart",
-                "model": "gpt-5.4",
-                "permission_mode": "default",
-                "source": "startup",
-            }
-        ),
+        stdin_text=json.dumps({"thread_id": "codex-top", "cwd": str(repo)}),
     )
     assert code == 0, err
     assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "agrein topology: role=workstream-coordinator"
-    root_show = json.loads(
-        run_cli(["session", "show", "--host", "codex", "--session-id", codex_root_sid, "--json"], cwd=repo)[1]
-    )
-    assert root_show["host"] == "codex"
-    assert root_show["role"] == "workstream-coordinator"
+    show = run_cli(["session", "show", "--host", "codex", "--session-id", "codex-top", "--json"], cwd=repo)
+    assert json.loads(show[1])["role"] == "workstream-coordinator"
 
-    # 2. Real Codex PreToolUse + PostToolUse on Bash `agr plan` (with session_id + turn_id).
-    assert json.loads(
-        run_cli(
-            cmd_argv("PreToolUse", "Bash"),
-            cwd=repo,
-            stdin_text=json.dumps(
-                {
-                    "session_id": codex_root_sid,
-                    "turn_id": "turn-001",
-                    "transcript_path": None,
-                    "cwd": str(repo),
-                    "hook_event_name": "PreToolUse",
-                    "model": "gpt-5.4",
-                    "permission_mode": "default",
-                    "tool_name": "Bash",
-                    "tool_input": {"command": "agr plan --host codex --decision dec-real-cx --meta role=leaf-worker --meta ticket=#60"},
-                    "tool_use_id": "call-1",
-                }
-            ),
-        )[1]
-    ) == {}
-
-    p_cx = make_pre_plan_payload(
-        repo,
-        decision_id="dec-real-cx",
-        host_agent="codex",
-        target_agent="codex",
-        meta={"role": "leaf-worker", "ticket": "#60"},
-        owner_session={"host": "codex", "session_id": codex_root_sid},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(p_cx))[0] == 0
-
+    # A worker whose launcher exported AGREIN_ROLE keeps that role; it is not promoted.
     code, out, err = run_cli(
-        cmd_argv("PostToolUse", "Bash"),
+        commands["SessionStart"],
         cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": codex_root_sid,
-                "turn_id": "turn-001",
-                "transcript_path": None,
-                "cwd": str(repo),
-                "hook_event_name": "PostToolUse",
-                "model": "gpt-5.4",
-                "permission_mode": "default",
-                "tool_name": "Bash",
-                "tool_input": {"command": "agr plan --decision dec-real-cx"},
-                "tool_response": {"decision_id": "dec-real-cx", "route_id": "route-c0de00000099"},
-                "tool_use_id": "call-1",
-            }
-        ),
+        stdin_text=json.dumps({"thread_id": "codex-child-60", "cwd": str(repo)}),
+        env={"AGREIN_ROLE": "leaf-worker"},
+    )
+    assert code == 0, err
+    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "agrein topology: role=leaf-worker"
+    assert all(s["host"] == "codex" for s in status_json(repo)["active_sessions"])
+
+    # SessionEnd of the worker releases only that session and retains its role; Stop is a no-op.
+    code, out, err = run_cli(
+        commands["SessionEnd"],
+        cwd=repo,
+        stdin_text=json.dumps({"thread_id": "codex-child-60", "cwd": str(repo)}),
     )
     assert code == 0, err
     assert json.loads(out) == {}
-    assert status_json(repo)["admitted_dispatches"][0]["route_id"] == "route-c0de00000099"
-
-    # 3. spawn_agent PreToolUse & PostToolUse (with session_id + turn_id).
-    assert json.loads(
-        run_cli(
-            cmd_argv("PreToolUse", "spawn_agent"),
-            cwd=repo,
-            stdin_text=json.dumps(
-                {
-                    "session_id": codex_root_sid,
-                    "turn_id": "turn-002",
-                    "cwd": str(repo),
-                    "hook_event_name": "PreToolUse",
-                    "tool_name": "spawn_agent",
-                    "tool_input": {"message": "Fix #60"},
-                }
-            ),
-        )[1]
-    ) == {}
-    assert run_cli(
-        cmd_argv("PostToolUse", "spawn_agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": codex_root_sid,
-                "turn_id": "turn-002",
-                "cwd": str(repo),
-                "hook_event_name": "PostToolUse",
-                "tool_name": "spawn_agent",
-                "tool_input": {"message": "Fix #60"},
-                "tool_response": {"agent_id": codex_child_sid, "task_name": "leaf-60"},
-            }
-        ),
-    )[0] == 0
-
-    # 4. Codex subagent PreToolUse (NO SessionStart for subagent; session_id=parent, agent_id=child, turn_id=...).
-    for sub_tool, sub_input in (
-        ("Bash", {"command": "codex exec 'nested'"}),
-        ("spawn_agent", {"message": "nested"}),
-    ):
-        code, out, err = run_cli(
-            cmd_argv("PreToolUse", sub_tool),
-            cwd=repo,
-            stdin_text=json.dumps(
-                {
-                    "session_id": codex_root_sid,
-                    "agent_id": codex_child_sid,
-                    "agent_type": "default",
-                    "turn_id": "turn-child-1",
-                    "cwd": str(repo),
-                    "hook_event_name": "PreToolUse",
-                    "tool_name": sub_tool,
-                    "tool_input": sub_input,
-                }
-            ),
-        )
-        assert code == 0, err
-        denied = json.loads(out)["hookSpecificOutput"]
-        assert denied["permissionDecision"] == "deny"
-        assert codex_child_sid in denied["permissionDecisionReason"]
-        assert "leaf-worker" in denied["permissionDecisionReason"]
-
-    # Non-delegating Bash inside Codex subagent is allowed.
-    assert json.loads(
-        run_cli(
-            cmd_argv("PreToolUse", "Bash"),
-            cwd=repo,
-            stdin_text=json.dumps(
-                {
-                    "session_id": codex_root_sid,
-                    "agent_id": codex_child_sid,
-                    "agent_type": "default",
-                    "turn_id": "turn-child-2",
-                    "cwd": str(repo),
-                    "hook_event_name": "PreToolUse",
-                    "tool_name": "Bash",
-                    "tool_input": {"command": "pytest -q"},
-                }
-            ),
-        )[1]
-    ) == {}
-
-    # 5. close_agent releases child; Stop returns {}; minimal SessionEnd (session_id + cwd only) infers codex via store!
-    assert run_cli(
-        cmd_argv("PostToolUse", "close_agent"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": codex_root_sid,
-                "turn_id": "turn-003",
-                "cwd": str(repo),
-                "hook_event_name": "PostToolUse",
-                "tool_name": "close_agent",
-                "tool_input": {"id": codex_child_sid},
-                "tool_response": {"closed": True},
-            }
-        ),
-    )[0] == 0
-    assert [s["session_id"] for s in status_json(repo)["active_sessions"]] == [codex_root_sid]
-
-    assert json.loads(
-        run_cli(
-            cmd_argv("Stop"),
-            cwd=repo,
-            stdin_text=json.dumps(
-                {
-                    "session_id": codex_root_sid,
-                    "turn_id": "turn-003",
-                    "cwd": str(repo),
-                    "hook_event_name": "Stop",
-                    "stop_hook_active": False,
-                }
-            ),
-        )[1]
-    ) == {}
-
-    code, out, err = run_cli(
-        cmd_argv("SessionEnd"),
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": codex_root_sid,
-                "cwd": str(repo),
-                "hook_event_name": "SessionEnd",
-                "reason": "other",
-            }
-        ),
+    child = json.loads(
+        run_cli(["session", "show", "--host", "codex", "--session-id", "codex-child-60", "--json"], cwd=repo)[1]
     )
-    assert code == 0, err
-    assert json.loads(out) == {}
+    assert (child["status"], child["role"]) == ("released", "leaf-worker")
+    assert [s["session_id"] for s in status_json(repo)["active_sessions"]] == ["codex-top"]
+    assert json.loads(run_cli(
+        commands["Stop"], cwd=repo, stdin_text=json.dumps({"thread_id": "codex-top", "cwd": str(repo)})
+    )[1]) == {}
+    assert run_cli(
+        commands["SessionEnd"], cwd=repo, stdin_text=json.dumps({"thread_id": "codex-top", "cwd": str(repo)})
+    )[0] == 0
     assert status_json(repo)["active_sessions"] == []
-    end_show = json.loads(
-        run_cli(["session", "show", "--host", "codex", "--session-id", codex_root_sid, "--json"], cwd=repo)[1]
-    )
-    assert end_show["status"] == "released"
 
-
-# ---------------------------------------------------------------------------
-# Unresolved subagents fail open; parallel subagents bind by their own route token
-# ---------------------------------------------------------------------------
-
-_DELEGATIONS = (
-    ("Bash", {"command": "agr plan --decision d.json"}),
-    ("Bash", {"command": "agr exec route-999999999999 -- echo hi"}),
-    ("Bash", {"command": "codex exec 'nested'"}),
-)
-
-
-def _subagent_pre_tool(
-    repo: Path,
-    host: str,
-    agent_id: str,
-    tool_name: str,
-    tool_input: dict[str, object],
-    *,
-    env: dict[str, str] | None = None,
-    **extra: object,
-) -> dict[str, object]:
+    # --- Claude Code through the same commands ---
     code, out, err = run_cli(
-        ["hook", "pre-tool", "--host", host],
+        commands["SessionStart"],
         cwd=repo,
-        env=env,
-        stdin_text=json.dumps(
-            {
-                "session_id": "root",
-                "agent_id": agent_id,
-                "cwd": str(repo),
-                "tool_name": tool_name,
-                "tool_input": tool_input,
-                **extra,
-            }
-        ),
+        stdin_text=json.dumps({"session_id": "claude-top", "cwd": str(repo)}),
     )
     assert code == 0, err
-    return json.loads(out)
+    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "agrein topology: role=workstream-coordinator"
+    assert [(s["host"], s["session_id"]) for s in status_json(repo)["active_sessions"]] == [("claude", "claude-top")]
+    assert run_cli(
+        commands["SessionEnd"], cwd=repo, stdin_text=json.dumps({"session_id": "claude-top", "cwd": str(repo)})
+    )[0] == 0
+    assert status_json(repo)["active_sessions"] == []
 
-
-def _denial_reason(result: dict[str, object]) -> str:
-    output = result["hookSpecificOutput"]
-    assert output["permissionDecision"] == "deny"
-    return str(output["permissionDecisionReason"])
-
-
-def _admit_parallel(repo: Path, host: str, routes: dict[str, dict[str, str]]) -> None:
-    """Admit one native dispatch per route id and bind the route ids from router events."""
-    events: list[dict[str, object]] = []
-    for route_id, meta in routes.items():
-        payload = make_pre_plan_payload(
-            repo,
-            decision_id=f"dec-{route_id}",
-            host_agent=host,
-            target_agent=host,
-            meta=meta,
-            owner_session={"host": host, "session_id": "root"},
-        )
-        code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))
-        assert code == 0, err
-        events.append(
-            {
-                "format": "agroute-route-v1",
-                "route_id": route_id,
-                "decision_id": f"dec-{route_id}",
-                "host_agent": host,
-                "target_agent": host,
-                "created_at": payload["evaluated_at"],
-                "owner_session": {"host": host, "session_id": "root"},
-                "meta": meta,
-            }
-        )
-    write_router_events(repo / ".git" / "agroute", events)
-
-
-def _write_jsonl(path: Path, records: list[dict[str, object]]) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
-    return path
-
-
-def _claude_child_transcript(path: Path, agent_id: str, content: object) -> Path:
-    return _write_jsonl(
-        path,
-        [
-            {"type": "user", "agentId": agent_id, "message": {"role": "user", "content": content}},
-            {
-                "type": "user",
-                "agentId": agent_id,
-                "message": {"role": "user", "content": "later agroute-route: route-eeeeeeeeeeee"},
-            },
-        ],
-    )
-
-
-def _bound_sessions(repo: Path) -> dict[str, str]:
-    sessions = status_json(repo)["active_sessions"]
-    return {s["session_id"]: s["role"] for s in sessions if s["session_id"] != "root"}
-
-
-@pytest.mark.parametrize("project", ["plain-directory", "tracked-repo"])
-@pytest.mark.parametrize("host", ["claude", "codex"])
-def test_ad_hoc_subagent_without_dispatches_is_allowed_to_delegate(tmp_path: Path, project: str, host: str) -> None:
-    if project == "tracked-repo":
-        repo = init_git_repo(tmp_path / "repo")
+    # Ending a session that was never registered, or ending twice, changes nothing.
+    for sid in ("claude-never", "claude-top"):
         assert run_cli(
-            ["session", "register", "--host", host, "--session-id", "root", "--role", "workstream-coordinator"],
-            cwd=repo,
+            commands["SessionEnd"], cwd=repo, stdin_text=json.dumps({"session_id": sid, "cwd": str(repo)})
         )[0] == 0
-    else:
-        repo = tmp_path / "plain"
-        repo.mkdir()
-    spawn = "Agent" if host == "claude" else "spawn_agent"
-    for tool, tool_input in (*_DELEGATIONS, (spawn, {"prompt": "help"})):
-        assert _subagent_pre_tool(repo, host, "adhoc-1", tool, tool_input) == {}
+    assert {s["session_id"] for s in status_json(repo)["historical_sessions"]} == {"codex-top", "codex-child-60", "claude-top"}
 
 
-def test_unresolved_subagent_is_still_gated_by_require_routed_spawns(tmp_path: Path) -> None:
+@pytest.mark.parametrize("event", ["pre-tool", "post-tool"])
+@pytest.mark.parametrize("host_args", [[], ["--host", "agy"], ["--host", "claude"], ["--host", "codex"]])
+def test_stale_tool_call_hooks_fail_open_without_touching_state(
+    tmp_path: Path, event: str, host_args: list[str]
+) -> None:
+    """A plugin manifest installed before the removal still calls these on every tool call."""
     repo = init_git_repo(tmp_path / "repo")
+    payloads = [
+        json.dumps({"session_id": "stale-1", "cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "agr plan"}}),
+        json.dumps({"conversationId": "stale-agy", "cwd": str(repo), "toolCall": {"name": "swarm"}}),
+        "",
+        "not-json{",
+    ]
+    for payload in payloads:
+        code, out, err = run_cli(["hook", event, *host_args], cwd=repo, stdin_text=payload)
+        assert code == 0, err
+        assert err == ""
+        assert json.loads(out) == {}
+    assert not (repo / ".git" / "agrein").exists()
+
+    # It reads neither configuration nor state, so a stale config cannot turn it into an error.
     (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
-    for tool, tool_input in (
-        ("Agent", {"prompt": "help"}),
-        ("Bash", {"command": "codex exec 'nested'"}),
-        ("Bash", {"command": "agr exec route-999999999999 -- echo hi"}),
-    ):
-        reason = _denial_reason(_subagent_pre_tool(repo, "claude", "adhoc-1", tool, tool_input))
-        assert "require_routed_spawns" in reason
-        assert "cannot delegate" not in reason
-    assert _subagent_pre_tool(repo, "claude", "adhoc-1", "Bash", {"command": "agr plan --decision d.json"}) == {}
-
-
-@pytest.mark.parametrize("roles", [("reviewer", "reviewer"), ("leaf-worker", "reviewer")])
-def test_unresolved_subagent_with_ambiguous_dispatches_fails_open(tmp_path: Path, roles: tuple[str, str]) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(
-        repo,
-        "claude",
-        {
-            "route-aaaaaaaaaaaa": {"role": roles[0], "ticket": "#71"},
-            "route-bbbbbbbbbbbb": {"role": roles[1], "ticket": "#72"},
-        },
-    )
-    for tool, tool_input in (*_DELEGATIONS, ("Agent", {"prompt": "help"})):
-        assert _subagent_pre_tool(repo, "claude", "unknown-1", tool, tool_input) == {}
-    assert "unknown-1" not in _bound_sessions(repo)
-
-
-@pytest.mark.parametrize("role", ["leaf-worker", "reviewer"])
-def test_explicit_env_role_still_denies_unbound_subagent(tmp_path: Path, role: str) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    env = {"AGREIN_ROLE": role, "AGREIN_SESSION_ID": "env-child"}
-    assert role in _denial_reason(
-        _subagent_pre_tool(repo, "claude", "env-child", "Agent", {"prompt": "help"}, env=env)
-    )
-    # The same export does not apply to a different subagent.
-    assert _subagent_pre_tool(repo, "claude", "other-child", "Agent", {"prompt": "help"}, env=env) == {}
-
-
-@pytest.mark.parametrize("location", ["derived", "agent_transcript_path", "agentTranscriptPath"])
-@pytest.mark.parametrize(
-    "first_meta", [{"role": "epic-coordinator", "epic": "#58"}, {"role": "reviewer", "ticket": "#60"}]
-)
-def test_parallel_claude_subagents_bind_by_their_own_route_token(
-    tmp_path: Path, location: str, first_meta: dict[str, str]
-) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(
-        repo,
-        "claude",
-        {"route-aaaaaaaaaaaa": first_meta, "route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}},
-    )
-    parent = tmp_path / "projects" / "root.jsonl"
-    children = {
-        "child-a": "Work\n\nagroute-route: route-aaaaaaaaaaaa",
-        "child-b": [{"type": "text", "text": "Implement #61"}, {"type": "text", "text": "agroute-route: route-bbbbbbbbbbbb"}],
-    }
-
-    def call(agent_id: str, tool: str, tool_input: dict[str, object]) -> dict[str, object]:
-        extra: dict[str, object] = {"transcript_path": str(parent)}
-        if location != "derived":
-            extra[location] = str(tmp_path / "explicit" / f"{agent_id}.jsonl")
-        return _subagent_pre_tool(repo, "claude", agent_id, tool, tool_input, **extra)
-
-    for agent_id, content in children.items():
-        path = (
-            tmp_path / "projects" / "root" / "subagents" / f"agent-{agent_id}.jsonl"
-            if location == "derived"
-            else tmp_path / "explicit" / f"{agent_id}.jsonl"
-        )
-        _claude_child_transcript(path, agent_id, content)
-
-    # The later-dispatched child calls first: resolution must not depend on arrival order.
-    reason = _denial_reason(call("child-b", "Agent", {"prompt": "nested"}))
-    assert "leaf-worker" in reason and "#61" in reason
-    plan = call("child-a", "Bash", {"command": "agr plan --decision d.json"})
-    if first_meta["role"] == "reviewer":
-        assert "'reviewer'" in _denial_reason(plan)
-    else:
-        assert plan == {}
-    assert _bound_sessions(repo) == {"child-a": first_meta["role"], "child-b": "leaf-worker"}
-
-
-@pytest.mark.parametrize(
-    "attack",
-    [
-        "symlinked-file",
-        "symlinked-directory",
-        "dotdot-explicit-path",
-        "traversing-agent-id",
-        "foreign-agentId",
-        "conflicting-tokens",
-        "token-only-in-later-message",
-        "no-token",
-    ],
-)
-def test_claude_subagent_transcripts_that_prove_nothing_do_not_bind(tmp_path: Path, attack: str) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(
-        repo,
-        "claude",
-        {
-            "route-aaaaaaaaaaaa": {"role": "reviewer", "ticket": "#60"},
-            "route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"},
-        },
-    )
-    agent_id = "../escape" if attack == "traversing-agent-id" else "child-x"
-    parent = tmp_path / "projects" / "root.jsonl"
-    subagents = tmp_path / "projects" / "root" / "subagents"
-    subagents.mkdir(parents=True)
-    target = subagents / f"agent-{agent_id}.jsonl"
-    prompt = "agroute-route: route-bbbbbbbbbbbb"
-    extra: dict[str, object] = {"transcript_path": str(parent)}
-    if attack == "symlinked-file":
-        target.symlink_to(_claude_child_transcript(tmp_path / "real.jsonl", agent_id, prompt))
-    elif attack == "symlinked-directory":
-        real = tmp_path / "real-dir"
-        _claude_child_transcript(real / "t.jsonl", agent_id, prompt)
-        (tmp_path / "linked").symlink_to(real, target_is_directory=True)
-        extra["agent_transcript_path"] = str(tmp_path / "linked" / "t.jsonl")
-    elif attack == "dotdot-explicit-path":
-        _claude_child_transcript(tmp_path / "outside.jsonl", agent_id, prompt)
-        extra["agent_transcript_path"] = f"{subagents}/../../../outside.jsonl"
-    elif attack == "traversing-agent-id":
-        (subagents / "agent-..").mkdir()
-        _claude_child_transcript(subagents / "agent-.." / "escape.jsonl", agent_id, prompt)
-        assert target.is_file()
-    elif attack == "foreign-agentId":
-        _claude_child_transcript(target, "somebody-else", prompt)
-    elif attack == "conflicting-tokens":
-        _claude_child_transcript(target, agent_id, prompt + "\nagroute-route: route-aaaaaaaaaaaa")
-    elif attack == "token-only-in-later-message":
-        _write_jsonl(
-            target,
-            [
-                {"type": "user", "message": {"role": "user", "content": "no token here"}},
-                {"type": "user", "message": {"role": "user", "content": prompt}},
-            ],
-        )
-    else:
-        _claude_child_transcript(target, agent_id, "just explore the repository")
-
-    assert _subagent_pre_tool(repo, "claude", agent_id, "Agent", {"prompt": "nested"}, **extra) == {}
-    assert _bound_sessions(repo) == {}
-    assert [d["status"] for d in status_json(repo)["admitted_dispatches"]] == ["admitted", "admitted"]
-
-
-@pytest.mark.parametrize(
-    "prompt", ["Review\nagroute-route: route-dddddddddddd", "just explore the repository"], ids=["stale-token", "no-token"]
-)
-def test_claude_subagent_does_not_take_an_unrelated_single_routed_dispatch(tmp_path: Path, prompt: str) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, "claude", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
-    path = _claude_child_transcript(tmp_path / "child.jsonl", "adhoc-2", prompt)
-    assert _subagent_pre_tool(
-        repo, "claude", "adhoc-2", "Agent", {"prompt": "nested"}, agent_transcript_path=str(path)
-    ) == {}
-    assert _bound_sessions(repo) == {}
-    assert [d["status"] for d in status_json(repo)["admitted_dispatches"]] == ["admitted"]
-
-
-def test_single_dispatch_prebind_without_a_readable_child_transcript(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, "claude", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
-    reason = _denial_reason(
-        _subagent_pre_tool(
-            repo, "claude", "child-b", "Agent", {"prompt": "nested"},
-            transcript_path=str(tmp_path / "projects" / "root.jsonl"),
-        )
-    )
-    assert "leaf-worker" in reason and "#61" in reason
-
-
-def test_single_unrouted_dispatch_prebinds_a_tokenless_child(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    payload = make_pre_plan_payload(
-        repo,
-        host_agent="claude",
-        target_agent="claude",
-        meta={"role": "leaf-worker", "ticket": "#61"},
-        owner_session={"host": "claude", "session_id": "root"},
-    )
-    assert run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))[0] == 0
-    path = _claude_child_transcript(tmp_path / "child.jsonl", "child-b", "Implement #61")
-    assert "leaf-worker" in _denial_reason(
-        _subagent_pre_tool(repo, "claude", "child-b", "Agent", {"prompt": "nested"}, agent_transcript_path=str(path))
-    )
-
-
-def _codex_rollout(path: Path, thread_id: str, prompt: str, *, event_msg: bool = False) -> Path:
-    example = "agroute-route: route-aaaaaaaaaaaa"
-
-    def message(role: str, text: str) -> dict[str, object]:
-        return {
-            "type": "response_item",
-            "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]},
-        }
-
-    user = (
-        {"type": "event_msg", "payload": {"type": "user_message", "message": prompt}}
-        if event_msg
-        else message("user", prompt)
-    )
-    return _write_jsonl(
-        path,
-        [
-            {"type": "session_meta", "payload": {"id": thread_id, "base_instructions": {"text": "x" * 40000}}},
-            {"type": "event_msg", "payload": {"type": "task_started"}},
-            *[message("developer", f"example {i}: {example}") for i in range(3)],
-            {"type": "response_item", "payload": {"type": "message", "role": "system", "content": example}},
-            message("user", f"# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\n{example}\n</INSTRUCTIONS>"),
-            message("user", f"<environment_context>\n  {example}\n</environment_context>"),
-            {"type": "turn_context", "payload": {}},
-            user,
-            message("user", "later agroute-route: route-eeeeeeeeeeee"),
-        ],
-    )
-
-
-@pytest.mark.parametrize("event_msg", [False, True], ids=["response_item", "event_msg"])
-def test_parallel_codex_subagents_bind_by_their_own_rollout_prompt(tmp_path: Path, event_msg: bool) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(
-        repo,
-        "codex",
-        {
-            "route-aaaaaaaaaaaa": {"role": "epic-coordinator", "epic": "#58"},
-            "route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"},
-            "route-cccccccccccc": {"role": "reviewer", "ticket": "#60"},
-        },
-    )
-    rollouts = {
-        child: _codex_rollout(
-            tmp_path / "sessions" / f"rollout-{child}.jsonl",
-            child,
-            f"Do the work.\n\nagroute-route: route-{letter * 12}",
-            event_msg=event_msg,
-        )
-        for child, letter in (("cx-epic", "a"), ("cx-leaf", "b"), ("cx-review", "c"))
-    }
-
-    def call(child: str, tool: str, tool_input: dict[str, object]) -> dict[str, object]:
-        return _subagent_pre_tool(
-            repo, "codex", child, tool, tool_input, turn_id="t-1", transcript_path=str(rollouts[child])
-        )
-
-    assert "'reviewer'" in _denial_reason(call("cx-review", "spawn_agent", {"message": "nested"}))
-    assert "'leaf-worker'" in _denial_reason(call("cx-leaf", "Bash", {"command": "codex exec 'nested'"}))
-    assert call("cx-epic", "Bash", {"command": "agr plan --decision d.json"}) == {}
-    assert _bound_sessions(repo) == {
-        "cx-epic": "epic-coordinator",
-        "cx-leaf": "leaf-worker",
-        "cx-review": "reviewer",
-    }
-
-
-@pytest.mark.parametrize("case", ["foreign-thread", "symlink"])
-def test_codex_rollout_that_is_not_the_subagents_own_does_not_bind(tmp_path: Path, case: str) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(
-        repo,
-        "codex",
-        {
-            "route-aaaaaaaaaaaa": {"role": "reviewer", "ticket": "#60"},
-            "route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"},
-        },
-    )
-    path = _codex_rollout(
-        tmp_path / "rollout.jsonl",
-        "root" if case == "foreign-thread" else "cx-child",
-        "agroute-route: route-bbbbbbbbbbbb",
-    )
-    if case == "symlink":
-        link = tmp_path / "rollout-link.jsonl"
-        link.symlink_to(path)
-        path = link
-    assert _subagent_pre_tool(
-        repo, "codex", "cx-child", "spawn_agent", {"message": "nested"}, turn_id="t-1", transcript_path=str(path)
-    ) == {}
-    assert _bound_sessions(repo) == {}
-
-
-def test_nested_claude_subagent_binds_by_token_to_its_coordinators_dispatch(tmp_path: Path) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(
-        repo,
-        "claude",
-        {
-            "route-aaaaaaaaaaaa": {"role": "epic-coordinator", "epic": "#58"},
-            "route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"},
-        },
-    )
-    epic = _claude_child_transcript(tmp_path / "epic.jsonl", "child-epic", "agroute-route: route-aaaaaaaaaaaa")
-    assert _subagent_pre_tool(
-        repo, "claude", "child-epic", "Bash", {"command": "agr plan --decision d.json"},
-        agent_transcript_path=str(epic),
-    ) == {}
-    payload = make_pre_plan_payload(
-        repo,
-        decision_id="dec-grand",
-        host_agent="claude",
-        target_agent="claude",
-        meta={"role": "reviewer", "ticket": "#62"},
-        owner_session={"host": "claude", "session_id": "child-epic"},
-    )
-    code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))
+    code, out, err = run_cli(["hook", event, *host_args], cwd=repo, stdin_text=payloads[0])
     assert code == 0, err
-    write_router_events(
-        repo / ".git" / "agroute",
-        [
-            {
-                "format": "agroute-route-v1",
-                "route_id": "route-cccccccccccc",
-                "decision_id": "dec-grand",
-                "host_agent": "claude",
-                "target_agent": "claude",
-                "created_at": payload["evaluated_at"],
-                "owner_session": {"host": "claude", "session_id": "child-epic"},
-                "meta": {"role": "reviewer", "ticket": "#62"},
-            }
-        ],
-    )
-    # Claude reports the root session id for grandchildren, and root still owns the leaf dispatch.
-    grand = _claude_child_transcript(tmp_path / "grand.jsonl", "grand-1", "agroute-route: route-cccccccccccc")
-    reason = _denial_reason(
-        _subagent_pre_tool(repo, "claude", "grand-1", "Agent", {"prompt": "x"}, agent_transcript_path=str(grand))
-    )
-    assert "'reviewer'" in reason and "#62" in reason
+    assert err == ""
+    assert json.loads(out) == {}
+    assert not (repo / ".git" / "agrein").exists()
 
 
-def _admit_replacement(
-    repo: Path, route_id: str, replaces: str, meta: dict[str, str], host: str = "claude"
-) -> None:
-    payload = make_pre_plan_payload(
-        repo,
-        decision_id=f"dec-{route_id}",
-        host_agent=host,
-        target_agent=host,
-        meta=meta,
-        owner_session={"host": host, "session_id": "root"},
-    )
-    payload["replaces"] = replaces
-    code, _, err = run_cli(["pre-plan"], cwd=repo, stdin_text=json.dumps(payload))
-    assert code == 0, err
-    write_router_events(
-        repo / ".git" / "agroute",
-        [
-            {
-                "format": "agroute-route-v1",
-                "route_id": route_id,
-                "decision_id": f"dec-{route_id}",
-                "host_agent": host,
-                "target_agent": host,
-                "created_at": payload["evaluated_at"],
-                "owner_session": {"host": host, "session_id": "root"},
-                "meta": meta,
-            }
-        ],
-    )
-
-
-def _claude_call(
-    repo: Path,
-    agent_id: str,
-    prompt: str,
-    tool: str = "Agent",
-    tool_input: dict[str, object] | None = None,
-) -> dict[str, object]:
-    path = _claude_child_transcript(repo.parent / "own" / f"{agent_id}.jsonl", agent_id, prompt)
-    return _subagent_pre_tool(
-        repo, "claude", agent_id, tool, tool_input or {"prompt": "nested"}, agent_transcript_path=str(path)
-    )
-
-
-def test_token_identified_leaf_is_denied_when_its_registration_conflicts(tmp_path: Path) -> None:
+def test_manifests_register_no_tool_call_hooks(tmp_path: Path) -> None:
     repo = init_git_repo(tmp_path / "repo")
-    meta = {"role": "leaf-worker", "ticket": "#61"}
-    _admit_parallel(repo, "claude", {"route-aaaaaaaaaaaa": meta})
-    assert "leaf-worker" in _denial_reason(_claude_call(repo, "child-a", "agroute-route: route-aaaaaaaaaaaa"))
-    _admit_replacement(repo, "route-bbbbbbbbbbbb", "route-aaaaaaaaaaaa", meta)
+    antigravity = json.loads((ROOT / "hooks.json").read_text(encoding="utf-8"))["agrein-topology"]
+    shared = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    assert set(antigravity) == {"SessionStart", "PreInvocation", "Stop"}
+    assert set(shared) == {"SessionStart", "Stop", "SessionEnd"}
 
-    for tool, tool_input in (
-        ("Agent", {"prompt": "nested"}),
-        ("Bash", {"command": "codex exec 'nested'"}),
-        ("Bash", {"command": "agr plan --decision d.json"}),
-    ):
-        reason = _denial_reason(_claude_call(repo, "child-b", "agroute-route: route-bbbbbbbbbbbb", tool, tool_input))
-        assert "'leaf-worker'" in reason and "#61" in reason and "cannot delegate" in reason
-    # Enforcing the role does not take ownership from the still-active first worker.
-    assert _bound_sessions(repo) == {"child-a": "leaf-worker"}
+    # No event of either manifest is a tool-call event, and none carries a tool matcher.
+    for events in (antigravity, shared):
+        assert not [event for event in events if "Tool" in event]
+        assert not [entry for entries in events.values() for entry in entries if "matcher" in entry]
 
-
-def test_token_identified_reviewer_is_denied_when_its_registration_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from agrein import hooks
-    from agrein.validation import AgReinError
-
-    def refuse(*_args: object, **_kwargs: object) -> None:
-        raise AgReinError("session register: refused")
-
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, "claude", {"route-bbbbbbbbbbbb": {"role": "reviewer", "ticket": "#61"}})
-    monkeypatch.setattr(hooks, "_register_child_from_dispatch", refuse)
-    reason = _denial_reason(_claude_call(repo, "child-b", "agroute-route: route-bbbbbbbbbbbb"))
-    assert "'reviewer'" in reason and "#61" in reason
-
-
-def test_token_identified_epic_coordinator_keeps_coordinator_rules_when_registration_conflicts(
-    tmp_path: Path,
-) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    meta = {"role": "epic-coordinator", "epic": "#58"}
-    _admit_parallel(repo, "claude", {"route-aaaaaaaaaaaa": meta})
-    plan = {"command": "agr plan --decision d.json"}
-    assert _claude_call(repo, "epic-a", "agroute-route: route-aaaaaaaaaaaa", "Bash", plan) == {}
-    _admit_replacement(repo, "route-bbbbbbbbbbbb", "route-aaaaaaaaaaaa", meta)
-
-    # Rule A never applies to a coordinator; Rule B still does when enabled.
-    assert _claude_call(repo, "epic-b", "agroute-route: route-bbbbbbbbbbbb", "Bash", plan) == {}
-    assert _claude_call(repo, "epic-b", "agroute-route: route-bbbbbbbbbbbb") == {}
-    assert _bound_sessions(repo) == {"epic-a": "epic-coordinator"}
-    (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
-    reason = _denial_reason(_claude_call(repo, "epic-b", "agroute-route: route-bbbbbbbbbbbb"))
-    assert "require_routed_spawns" in reason and "cannot delegate" not in reason
-
-
-@pytest.mark.parametrize("gate", ["require_routed_spawns", "env-role"])
-@pytest.mark.parametrize(
-    "case", ["unsearchable-directory", "unsearchable-derived-directory", "unreadable-file", "unknown-home"]
-)
-def test_unreadable_transcript_does_not_bypass_policy_or_env_role(tmp_path: Path, case: str, gate: str) -> None:
-    if case != "unknown-home" and os.geteuid() == 0:
-        pytest.skip("permission bits do not restrict root")
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, "claude", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
-    env: dict[str, str] | None = None
-    if gate == "env-role":
-        env = {"AGREIN_ROLE": "reviewer", "AGREIN_SESSION_ID": "child-x"}
-    else:
-        (repo / "agrein.toml").write_text("[policy]\nrequire_routed_spawns = true\n", encoding="utf-8")
-
-    extra: dict[str, object]
-    locked: Path | None = None
-    if case == "unknown-home":
-        extra = {"agent_transcript_path": "~agrein-no-such-user/t.jsonl"}
-    elif case == "unsearchable-derived-directory":
-        parent = tmp_path / "projects" / "root.jsonl"
-        _claude_child_transcript(
-            parent.with_suffix("") / "subagents" / "agent-child-x.jsonl", "child-x", "no token"
-        )
-        locked = parent.with_suffix("") / "subagents"
-        extra = {"transcript_path": str(parent)}
-    else:
-        path = _claude_child_transcript(tmp_path / "locked" / "t.jsonl", "child-x", "no token")
-        locked = path if case == "unreadable-file" else path.parent
-        extra = {"agent_transcript_path": str(path)}
-
-    mode = locked.stat().st_mode if locked is not None else 0
-    try:
-        if locked is not None:
-            locked.chmod(0)
-        result = _subagent_pre_tool(repo, "claude", "child-x", "Agent", {"prompt": "nested"}, env=env, **extra)
-    finally:
-        if locked is not None:
-            locked.chmod(mode)
-
-    reason = _denial_reason(result)
-    assert ("'reviewer'" if gate == "env-role" else "require_routed_spawns = true blocks") in reason
-    assert _bound_sessions(repo) == {}
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        "foreign-agentId",
-        "symlinked-file-stale-token",
-        "symlinked-file-conflicting-tokens",
-        "symlinked-file-matching-token",
-        "symlinked-directory-no-token",
-        "symlinked-directory-missing-file",
-        "dotdot-explicit-path",
-        "traversing-agent-id",
-        "own-file-conflicting-tokens",
-        "own-file-stale-token",
-    ],
-)
-def test_untrusted_claude_transcript_does_not_take_the_single_routed_dispatch(tmp_path: Path, case: str) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, "claude", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
-    match = "agroute-route: route-bbbbbbbbbbbb"
-    stale = "agroute-route: route-dddddddddddd"
-    agent_id = "../escape" if case == "traversing-agent-id" else "adhoc-3"
-    owner = "somebody-else" if case == "foreign-agentId" else agent_id
-    prompt = {
-        "symlinked-file-conflicting-tokens": f"{match}\n{stale}",
-        "own-file-conflicting-tokens": f"{match}\n{stale}",
-        "symlinked-file-matching-token": match,
-        "symlinked-directory-no-token": "just explore",
-    }.get(case, stale)
-    path = _claude_child_transcript(tmp_path / "real" / "t.jsonl", owner, prompt)
-    extra: dict[str, object] = {"agent_transcript_path": str(path)}
-    if case.startswith("symlinked-file"):
-        link = tmp_path / "link.jsonl"
-        link.symlink_to(path)
-        extra = {"agent_transcript_path": str(link)}
-    elif case.startswith("symlinked-directory"):
-        link = tmp_path / "linked"
-        link.symlink_to(path.parent, target_is_directory=True)
-        name = "absent.jsonl" if case.endswith("missing-file") else "t.jsonl"
-        extra = {"agent_transcript_path": str(link / name)}
-    elif case == "dotdot-explicit-path":
-        extra = {"agent_transcript_path": f"{path.parent}/../real/t.jsonl"}
-    elif case == "traversing-agent-id":
-        extra = {"transcript_path": str(tmp_path / "projects" / "root.jsonl")}
-
-    assert _subagent_pre_tool(repo, "claude", agent_id, "Agent", {"prompt": "nested"}, **extra) == {}
-    assert _bound_sessions(repo) == {}
-    assert [d["status"] for d in status_json(repo)["admitted_dispatches"]] == ["admitted"]
-    # The dispatch is still there for the worker it was admitted for.
-    reason = _denial_reason(_claude_call(repo, "real-leaf", match))
-    assert "'leaf-worker'" in reason and "#61" in reason
-
-
-@pytest.mark.parametrize("case", ["foreign-thread", "symlink"])
-def test_untrusted_codex_rollout_does_not_take_the_single_routed_dispatch(tmp_path: Path, case: str) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, "codex", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
-    path = _codex_rollout(
-        tmp_path / "rollout.jsonl",
-        "root" if case == "foreign-thread" else "cx-adhoc",
-        "agroute-route: route-dddddddddddd",
-    )
-    if case == "symlink":
-        link = tmp_path / "rollout-link.jsonl"
-        link.symlink_to(path)
-        path = link
-    call = {"message": "nested"}
-    assert _subagent_pre_tool(
-        repo, "codex", "cx-adhoc", "spawn_agent", call, turn_id="t-1", transcript_path=str(path)
-    ) == {}
-    assert _bound_sessions(repo) == {}
-    own = _codex_rollout(tmp_path / "own.jsonl", "cx-leaf", "agroute-route: route-bbbbbbbbbbbb")
-    assert "'leaf-worker'" in _denial_reason(
-        _subagent_pre_tool(repo, "codex", "cx-leaf", "spawn_agent", call, turn_id="t-2", transcript_path=str(own))
-    )
-
-
-def _symlinked_host_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_dir: str) -> Path:
-    """Make ``<tmp>/home/<host_dir>`` a symlink into separate storage and point ``HOME`` at ``home``.
-
-    Everything lives under *tmp_path*: the real ``~/.claude`` and ``~/.codex`` are never touched.
-    """
-    home = tmp_path / "home"
-    storage = tmp_path / "storage" / host_dir.lstrip(".")
-    storage.mkdir(parents=True)
-    home.mkdir()
-    (home / host_dir).symlink_to(storage, target_is_directory=True)
-    monkeypatch.setenv("HOME", str(home))
-    return home
-
-
-@pytest.mark.parametrize("location", ["derived", "agent_transcript_path", "agentTranscriptPath"])
-@pytest.mark.parametrize("parallel", [False, True], ids=["single", "parallel"])
-def test_claude_subagent_under_symlinked_claude_home_binds_and_is_denied(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, location: str, parallel: bool
-) -> None:
-    """A symlinked ``~/.claude`` is host storage, not a symlinked transcript: the routed leaf binds."""
-    repo = init_git_repo(tmp_path / "repo")
-    routes = {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}}
-    if parallel:
-        routes = {"route-aaaaaaaaaaaa": {"role": "reviewer", "ticket": "#60"}, **routes}
-    _admit_parallel(repo, "claude", routes)
-    home = _symlinked_host_home(tmp_path, monkeypatch, ".claude")
-    parent = home / ".claude" / "projects" / "repo" / "root.jsonl"
-    child = parent.with_suffix("") / "subagents" / "agent-child-b.jsonl"
-    _claude_child_transcript(child, "child-b", "Implement #61\n\nagroute-route: route-bbbbbbbbbbbb")
-    extra: dict[str, object] = {"transcript_path": str(parent)} if location == "derived" else {location: str(child)}
-
-    reason = _denial_reason(_subagent_pre_tool(repo, "claude", "child-b", "Agent", {"prompt": "nested"}, **extra))
-    assert "'leaf-worker'" in reason and "#61" in reason and "cannot delegate" in reason
-    assert _bound_sessions(repo) == {"child-b": "leaf-worker"}
-
-
-@pytest.mark.parametrize("parallel", [False, True], ids=["single", "parallel"])
-def test_codex_subagent_under_symlinked_codex_home_binds_and_is_denied(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parallel: bool
-) -> None:
-    """A symlinked ``~/.codex`` is host storage, not a symlinked rollout: the routed leaf binds."""
-    repo = init_git_repo(tmp_path / "repo")
-    routes = {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}}
-    if parallel:
-        routes = {"route-aaaaaaaaaaaa": {"role": "reviewer", "ticket": "#60"}, **routes}
-    _admit_parallel(repo, "codex", routes)
-    home = _symlinked_host_home(tmp_path, monkeypatch, ".codex")
-    rollout = _codex_rollout(
-        home / ".codex" / "sessions" / "2026" / "12" / "17" / "rollout-cx-leaf.jsonl",
-        "cx-leaf",
-        "Do the work.\n\nagroute-route: route-bbbbbbbbbbbb",
-    )
-
-    reason = _denial_reason(
-        _subagent_pre_tool(
-            repo, "codex", "cx-leaf", "spawn_agent", {"message": "nested"}, turn_id="t-1", transcript_path=str(rollout)
-        )
-    )
-    assert "'leaf-worker'" in reason and "#61" in reason and "cannot delegate" in reason
-    assert _bound_sessions(repo) == {"cx-leaf": "leaf-worker"}
-
-
-@pytest.mark.parametrize("case", ["symlinked-leaf", "symlinked-subagents-directory"])
-def test_symlinked_claude_transcript_under_symlinked_home_still_binds_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
-) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, "claude", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
-    home = _symlinked_host_home(tmp_path, monkeypatch, ".claude")
-    parent = home / ".claude" / "projects" / "repo" / "root.jsonl"
-    subagents = parent.with_suffix("") / "subagents"
-    prompt = "Implement #61\n\nagroute-route: route-bbbbbbbbbbbb"
-    real_dir = tmp_path / "elsewhere" / "subagents"
-    if case == "symlinked-leaf":
-        subagents.mkdir(parents=True)
-        real = _claude_child_transcript(real_dir / "agent-child-b.jsonl", "child-b", prompt)
-        (subagents / real.name).symlink_to(real)
-    else:
-        _claude_child_transcript(real_dir / "agent-child-b.jsonl", "child-b", prompt)
-        parent.with_suffix("").mkdir(parents=True)
-        subagents.symlink_to(real_dir, target_is_directory=True)
-
-    assert _subagent_pre_tool(
-        repo, "claude", "child-b", "Agent", {"prompt": "nested"}, transcript_path=str(parent)
-    ) == {}
-    assert _bound_sessions(repo) == {}
-    assert [d["status"] for d in status_json(repo)["admitted_dispatches"]] == ["admitted"]
-
-
-@pytest.mark.parametrize("case", ["symlinked-leaf", "symlinked-day-directory"])
-def test_symlinked_codex_rollout_under_symlinked_home_still_binds_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
-) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, "codex", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
-    home = _symlinked_host_home(tmp_path, monkeypatch, ".codex")
-    day = home / ".codex" / "sessions" / "2026" / "12" / "17"
-    real_dir = tmp_path / "elsewhere"
-    rollout = _codex_rollout(real_dir / "rollout-cx-leaf.jsonl", "cx-leaf", "agroute-route: route-bbbbbbbbbbbb")
-    if case == "symlinked-leaf":
-        day.mkdir(parents=True)
-        (day / rollout.name).symlink_to(rollout)
-    else:
-        day.parent.mkdir(parents=True)
-        day.symlink_to(real_dir, target_is_directory=True)
-
-    assert _subagent_pre_tool(
-        repo,
-        "codex",
-        "cx-leaf",
-        "spawn_agent",
-        {"message": "nested"},
-        turn_id="t-1",
-        transcript_path=str(day / rollout.name),
-    ) == {}
-    assert _bound_sessions(repo) == {}
-    assert [d["status"] for d in status_json(repo)["admitted_dispatches"]] == ["admitted"]
-
-
-@pytest.mark.parametrize("kind", ["fifo", "directory"])
-def test_non_regular_claude_transcript_binds_nothing_and_never_blocks(tmp_path: Path, kind: str) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, "claude", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
-    parent = tmp_path / "projects" / "root.jsonl"
-    subagents = parent.with_suffix("") / "subagents"
-    subagents.mkdir(parents=True)
-    target = subagents / "agent-child-x.jsonl"
-    if kind == "fifo":
-        os.mkfifo(target)
-    else:
-        target.mkdir()
-
-    outcome: list[dict[str, object]] = []
-    # Opening a FIFO without O_NONBLOCK waits for a writer forever: run the call off the main thread
-    # so a regression fails this test instead of hanging the whole suite.
-    caller = threading.Thread(
-        target=lambda: outcome.append(
-            _subagent_pre_tool(repo, "claude", "child-x", "Agent", {"prompt": "nested"}, transcript_path=str(parent))
-        ),
-        daemon=True,
-    )
-    caller.start()
-    caller.join(timeout=30)
-    assert not caller.is_alive(), "the hook blocked on a non-regular transcript"
-    assert outcome == [{}]
-    assert _bound_sessions(repo) == {}
-    assert [d["status"] for d in status_json(repo)["admitted_dispatches"]] == ["admitted"]
-
-
-def _root_spawn_post_tool(repo: Path, host: str, child: str, prompt: str, status: str | None) -> None:
-    response = {"agentId": child, "status": status} if host == "claude" else {"agent_id": child}
-    code, _, err = run_cli(
-        ["hook", "post-tool", "--host", host],
-        cwd=repo,
-        stdin_text=json.dumps(
-            {
-                "session_id": "root",
-                "cwd": str(repo),
-                "tool_name": "Agent" if host == "claude" else "spawn_agent",
-                "tool_input": {"prompt": prompt},
-                "tool_response": response,
-            }
-        ),
-    )
-    assert code == 0, err
-
-
-@pytest.mark.parametrize(
-    ("host", "status"),
-    [("claude", "async_launched"), ("claude", "completed"), ("codex", None)],
-    ids=["claude-background", "claude-foreground", "codex"],
-)
-def test_tokenless_spawn_post_tool_does_not_take_a_routed_dispatch(
-    tmp_path: Path, host: str, status: str | None
-) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, host, {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
-    _root_spawn_post_tool(repo, host, "explore-1", "Explore the repository", status)
-
-    assert _bound_sessions(repo) == {}
-    assert run_cli(["session", "show", "--host", host, "--session-id", "explore-1", "--json"], cwd=repo)[0] != 0
-    dispatch, = status_json(repo)["admitted_dispatches"]
-    assert dispatch["status"] == "admitted"
-
-    match = "agroute-route: route-bbbbbbbbbbbb"
-    if host == "claude":
-        assert _claude_call(repo, "explore-1", "Explore the repository") == {}
-        result = _claude_call(repo, "real-leaf", match)
-    else:
-        own = _codex_rollout(tmp_path / "own.jsonl", "real-leaf", match)
-        result = _subagent_pre_tool(
-            repo, "codex", "real-leaf", "spawn_agent", {"message": "nested"}, turn_id="t-2", transcript_path=str(own)
-        )
-    reason = _denial_reason(result)
-    assert "'leaf-worker'" in reason and "#61" in reason
-
-
-@pytest.mark.parametrize("host", ["claude", "codex"])
-def test_tokened_spawn_post_tool_binds_its_routed_dispatch(tmp_path: Path, host: str) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, host, {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
-    _root_spawn_post_tool(repo, host, "leaf-1", "Implement\n\nagroute-route: route-bbbbbbbbbbbb", "async_launched")
-    assert _bound_sessions(repo) == {"leaf-1": "leaf-worker"}
-
-
-@pytest.mark.parametrize("bound", ["lines", "bytes"])
-@pytest.mark.parametrize("past", [False, True], ids=["just-within", "just-past"])
-def test_subagent_prompt_is_read_only_within_the_head_bound(tmp_path: Path, bound: str, past: bool) -> None:
-    repo = init_git_repo(tmp_path / "repo")
-    _admit_parallel(repo, "claude", {"route-bbbbbbbbbbbb": {"role": "leaf-worker", "ticket": "#61"}})
-    prompt = {
-        "type": "user",
-        "agentId": "child-b",
-        "message": {"role": "user", "content": "agroute-route: route-bbbbbbbbbbbb"},
-    }
-    if bound == "lines":
-        preamble: list[dict[str, object]] = [{"type": "summary"}] * (128 if past else 127)
-    else:
-        prompt_bytes = len(json.dumps(prompt)) + 1
-        empty_bytes = len(json.dumps({"type": "summary", "pad": ""})) + 1
-        # The prompt line ends one byte inside the 4 MiB budget, or one byte beyond it.
-        total = (4 << 20) + (1 if past else -1)
-        preamble = [{"type": "summary", "pad": "x" * (total - prompt_bytes - empty_bytes)}]
-    path = _write_jsonl(tmp_path / "child.jsonl", [*preamble, prompt])
-    result = _subagent_pre_tool(
-        repo, "claude", "child-b", "Agent", {"prompt": "nested"}, agent_transcript_path=str(path)
-    )
-    if past:
-        assert result == {}
-        assert _bound_sessions(repo) == {}
-    else:
-        assert "'leaf-worker'" in _denial_reason(result)
-        assert _bound_sessions(repo) == {"child-b": "leaf-worker"}
+    # Every registered command is a live `agrein hook` event that exits 0 and fails open.
+    for events in (antigravity, shared):
+        for argv in _manifest_commands(events).values():
+            assert argv[1] in HOOK_EVENTS, argv
+            code, out, err = run_cli(argv, cwd=repo, stdin_text="")
+            assert code == 0, (argv, err)
+            assert json.loads(out) == {}

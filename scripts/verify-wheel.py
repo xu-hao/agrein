@@ -94,7 +94,6 @@ def check_wheel(wheel: Path, expected: str) -> None:
             "agrein/coord.py",
             "agrein/files.py",
             "agrein/hooks.py",
-            "agrein/pre_plan.py",
             "agrein/quota.py",
             "agrein/state.py",
             "agrein/store.py",
@@ -162,9 +161,11 @@ def check_sdist(sdist: Path, expected: str) -> None:
             "scripts/verify-wheel.py",
             "src/agrein/hooks.py",
             "tests/test_coord_handoff.py",
+            "tests/fixtures/topology-0.8.0.sql",
             "tests/test_hooks_cross_host.py",
+            "tests/test_legacy_state.py",
             "tests/test_plugin_package.py",
-            "tests/test_topology_and_pre_plan.py",
+            "tests/test_topology.py",
         ):
             assert f"{prefix}/{expected_path}" in names, f"Missing {expected_path} in sdist"
 
@@ -278,74 +279,26 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
         assert reg_out["role"] == "workstream-coordinator"
         assert reg_out["status"] == "active"
 
-        admit_payload = {
-            "format": "agroute-pre-plan-v1",
-            "evaluated_at": "2026-12-15T08:01:00Z",
-            "capture_root": str(work_dir),
-            "state_root": str(work_dir / ".agroute"),
-            "host_agent": "agy",
-            "target_agent": "codex",
-            "execution_mode": "cli",
-            "profile": "coordinator",
-            "decision_id": "dec-wheel-1",
-            "howhard_cell": {"model": "codex/gpt-5.4", "effort": "high"},
-            "resolved_target": {"agent": "codex", "model": "gpt-5.4", "effort": "high", "surface": "cli"},
-            "needs_review": False,
-            "cap_met": True,
-            "role": "Epic Coordinator",
-            "subagent_type": None,
-            "workspace": "inherit",
-            "replaces": None,
-            "prompt": "Coordinate epic #58.",
-            "meta": {"role": "epic-coordinator", "epic": "#58"},
-            "owner_session": {"host": "agy", "session_id": "wheel-coord"},
-            "owner_process": {"pid": os.getpid()},
-            "active_routes": [],
-        }
-        admit = subprocess.run(
+        removed = subprocess.run(
             [str(agrein), "pre-plan"],
-            input=json.dumps(admit_payload),
+            input="{}",
             cwd=work_dir,
             env=env,
             capture_output=True,
             text=True,
             check=False,
         )
-        assert admit.returncode == 0, admit.stdout + admit.stderr
-        admit_json = json.loads(admit.stdout)
-        assert admit_json["format"] == "agrein-pre-plan-result-v1"
-        assert admit_json["admitted"] is True
-        assert admit_json["child_role"] == "epic-coordinator"
-        assert admit_json["epic"] == "#58"
-        assert "warnings" not in admit_json
-
-        deny_payload = {
-            **admit_payload,
-            "decision_id": "dec-wheel-2",
-            "meta": {"role": "leaf-worker", "epic": "#58", "ticket": "#59"},
-        }
-        deny = subprocess.run(
-            [str(agrein), "pre-plan"],
-            input=json.dumps(deny_payload),
-            cwd=work_dir,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert deny.returncode == 1, f"Expected pre-plan denial, got {deny.returncode}"
-        assert "agrein pre-plan:" in deny.stderr
-        assert "#58" in deny.stderr
+        assert removed.returncode == 1, f"Expected pre-plan to be removed, got {removed.returncode}"
+        assert removed.stdout == ""
+        assert "`agrein pre-plan` was removed" in removed.stderr
 
         status_out = json.loads(
             subprocess.check_output(
                 [str(agrein), "status", "--json"], cwd=work_dir, env=env, text=True
             )
         )
-        assert status_out["format"] == "agrein-status-v1"
+        assert status_out["format"] == "agrein-status-v2"
         assert len(status_out["active_sessions"]) == 1
-        assert len(status_out["admitted_dispatches"]) == 1
-        assert [e["epic"] for e in status_out["epics"]] == ["#58"]
         assert status_out["coordinator_batons"] == []
 
         coord_out = json.loads(
@@ -441,7 +394,7 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
         assert rel_out["released"] is True
         assert rel_out["baton"]["status"] == "released"
 
-        # Layer 2 hook smoke checks in the clean stdlib-only wheel venv.
+        # Lifecycle hook smoke checks in the clean stdlib-only wheel venv.
         hook_start = subprocess.run(
             [str(agrein), "hook", "session-start", "--host", "claude"],
             input=json.dumps({"session_id": "wheel-hook-top", "cwd": str(work_dir)}),
@@ -454,45 +407,19 @@ def smoke_test_installed_wheel(wheel: Path, expected: str) -> None:
         assert hook_start.returncode == 0, hook_start.stdout + hook_start.stderr
         assert json.loads(hook_start.stdout)["hookSpecificOutput"]["hookEventName"] == "SessionStart"
 
-        subprocess.run(
-            [
-                str(agrein),
-                "session",
-                "register",
-                "--host",
-                "agy",
-                "--session-id",
-                "wheel-leaf",
-                "--role",
-                "leaf-worker",
-                "--ticket",
-                "#60",
-            ],
-            cwd=work_dir,
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        hook_deny = subprocess.run(
+        # A plugin manifest from before the removal still calls the tool-call hooks; they fail open.
+        hook_stale = subprocess.run(
             [str(agrein), "hook", "pre-tool", "--host", "agy"],
-            input=json.dumps(
-                {
-                    "conversationId": "wheel-leaf",
-                    "cwd": str(work_dir),
-                    "toolCall": {"name": "swarm", "args": {"action": "add", "name": "sub"}},
-                }
-            ),
+            input=json.dumps({"conversationId": "wheel-leaf", "cwd": str(work_dir)}),
             cwd=work_dir,
             env=env,
             capture_output=True,
             text=True,
             check=False,
         )
-        assert hook_deny.returncode == 0, hook_deny.stdout + hook_deny.stderr
-        deny_payload_out = json.loads(hook_deny.stdout)
-        assert deny_payload_out["decision"] == "deny"
-        assert "leaf-worker" in deny_payload_out["reason"]
+        assert hook_stale.returncode == 0, hook_stale.stdout + hook_stale.stderr
+        assert json.loads(hook_stale.stdout) == {}
+        assert hook_stale.stderr == ""
 
 
 def main() -> None:

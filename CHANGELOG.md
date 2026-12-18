@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **Breaking:** remove the launch-tracking and enforcement layer, so agrein works
+  standalone with no router (`#90`). Ticket ownership comes from the tracker's assignee,
+  and agrein no longer admits, tracks, or restricts delegation. Removed: `agrein pre-plan`
+  (delete `[hooks] pre_plan = ["agrein", "pre-plan"]` from the router's configuration);
+  `agrein hook pre-tool` and `post-tool`, their entries in `hooks.json` and
+  `hooks/hooks.json`, the shell scanner, and subagent role resolution; `agrein epic` and
+  `agrein dispatch`; the `session register` options `--parent-session-id`, `--epic`,
+  `--ticket`, `--route-id`, `--worker-name`, and `--handoff` with their unique-ownership
+  check; the `session-end` release cascade into subagents and dispatch claims; dispatch
+  and route state, including reading a router's `routes.sqlite3`; and the `[policy]` and
+  `[profiles]` settings. `agrein pre-plan`, `epic`, and `dispatch` exit `1` with a message
+  naming the removal, and their `--help` prints that message instead of generic usage;
+  an `agrein.toml` that still sets `[policy]` or `[profiles]` is refused (hooks fail
+  open) until those tables are deleted. A plugin manifest from an earlier release that
+  still calls `agrein hook pre-tool` and `post-tool` on every tool call keeps working:
+  both exit `0` with `{}` and touch no configuration or state until the plugin is
+  updated.
+  `agrein status --json` is now `agrein-status-v2` (no `admitted_dispatches`,
+  `historical_dispatches`, or `epics`; sessions carry only host, session ID, role,
+  status, and timestamps) and `agrein config show --json` is `agrein-config-v2` (no
+  `policy` or `profiles`). Kept: `agrein coord`, `attach`, `handoff`, the baton, and
+  `status`; the `session-start` hook (role and baton state) and the Antigravity
+  `pre-invocation` injection; and `session-end`, which now releases only that session.
+  An existing `topology.sqlite3` needs no migration: the dispatch tables and ownership
+  columns are left in place, unread and unwritten. See "Removed delegation tracking" in
+  `docs/cli.md`.
 - Skills: ticket ownership now comes from the tracker's assignee. A worker reads the
   ticket's assignee before starting and does not start when someone else holds it,
   otherwise it assigns itself; a coordinator assigns the ticket when it dispatches

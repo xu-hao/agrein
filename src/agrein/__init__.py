@@ -1,4 +1,4 @@
-"""agrein: portable contributor workflow skills and delegation topology CLI."""
+"""agrein: portable contributor workflow skills and a session-role and coordinator-continuity CLI."""
 
 __version__ = "0.8.0"
 
