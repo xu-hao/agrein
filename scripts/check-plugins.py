@@ -9,7 +9,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_COUNT = 6
-HOOK_COUNT = 1
+# The plugin ships no runtime hooks, so Antigravity must report none.
+HOOK_COUNT = 0
+MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json")
 
 
 def run(*command):
@@ -22,6 +24,17 @@ def run(*command):
         print(result.stderr, flush=True)
     result.check_returncode()
     return result.stdout
+
+
+def plugin_version():
+    # The release version lives only in the manifests, so they must all agree.
+    versions = {
+        manifest: json.loads((ROOT / manifest).read_text(encoding="utf-8"))["version"]
+        for manifest in MANIFESTS
+    }
+    if len(set(versions.values())) != 1:
+        raise ValueError(f"Plugin manifest versions disagree: {versions}")
+    return versions[MANIFESTS[0]]
 
 
 def validate_agy(path, *, strict=False):
@@ -37,10 +50,12 @@ def validate_agy(path, *, strict=False):
         raise ValueError(f"Expected {SKILL_COUNT} skills in {path}, got {count!r}")
     hooks = report["components"]["hooks"]
     if type(hooks) is not int or hooks != HOOK_COUNT:
-        raise ValueError(f"Expected {HOOK_COUNT} hook manifest in {path}, got {hooks!r}")
+        raise ValueError(f"Expected {HOOK_COUNT} hooks in {path}, got {hooks!r}")
 
 
 def main():
+    version = plugin_version()
+    print(f"Verified {len(MANIFESTS)} plugin manifests at version {version}", flush=True)
     run("claude", "plugin", "validate", str(ROOT), "--strict")
     validate_agy(ROOT)
 
@@ -53,7 +68,6 @@ def main():
         shutil.copytree(ROOT / ".antigravity-plugin", payload / ".antigravity-plugin")
         shutil.copytree(ROOT / "skills", payload / "skills")
         shutil.copy2(ROOT / "AGENTS.snippet.md", payload / "AGENTS.snippet.md")
-        shutil.copy2(ROOT / "hooks.json", payload / "hooks.json")
         validate_agy(payload, strict=True)
     print("Verified Claude manifests and Antigravity checkout/exact payload; no installs")
 

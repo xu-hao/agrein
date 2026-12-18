@@ -3,7 +3,7 @@ name: handoff
 description: >-
   Use when the owner asks for a handoff—to hand off, wrap up, or pass a
   session's unfinished work to another agent—or at clean turn boundaries inside
-  an opt-in `agrein coord` session for automatic low-credit coordinator handoff.
+  an opt-in `portula coord` session for automatic low-credit coordinator handoff.
   Inventory in-flight work, write the full state on each owning ticket, and give
   a short successor prompt. By default detach: leave external work running and
   stop tracking it. When the owner asks, finish (keep tracking and reporting
@@ -155,39 +155,27 @@ successor. In **detach** mode, check once to answer; do not resume tracking.
 
 ## Automatic low-credit coordinator handoff
 
-Running `claude`, `codex`, or `agy` directly keeps manual handoffs unchanged.
-Automatic cross-host coordinator handoff is opt-in and activates only inside a
-single-baton `agrein coord` session (`AGREIN_COORD_MANAGED=1`).
+Automatic cross-host coordinator handoff is not part of this plugin. The optional
+[portula](https://github.com/xu-hao/portula) companion provides it: inside a `portula coord`
+session, check host credit at clean turn boundaries with `portula handoff --check`, and when
+the active host runs low, transfer the single coordinator baton with `portula handoff --auto`
+or `--to`. Use portula's coordinator-handoff skill for those steps and for launch and exit
+mechanics.
 
-1. **Check only at clean turn boundaries:** between tasks or completed steps
-   (never mid-edit or mid-tool sequence), run `agrein handoff --check --json`.
-   This evaluates active host headroom, hysteresis (`low_headroom_pct` and
-   `min_target_headroom_pct`), and cooldown (`cooldown_seconds`) without
-   mutating state.
-2. **Respect owner gates and unsafe session-bound work:** never auto-handoff
-   while waiting on an unsettled product/policy ruling or a per-operation live
-   approval under [owner-escalation](../owner-escalation/SKILL.md), or while a
-   session-bound command unsafe to cut off midway is running. Resolve the gate
-   or operation first; hand off manually only if the owner asks.
-3. **Reuse detach mode and transfer the single baton:** when `should_handoff` is
-   `true` and no gate blocks handoff:
-   - inventory in-flight work and post full state on every owning ticket in
-     **detach** mode so external jobs survive and the successor continues from
-     the ticket comments alone;
-   - write only the short successor prompt (referencing those ticket comments,
-     immediate next checks, and governing rules) and run
-     `agrein handoff --auto --prompt-file <path> --reason "<summary>"` (adding
-     `--pre-create` when pre-warming a supported target session);
-   - if `--auto` reports `no_eligible_target` or `cooldown_active`, the active
-     baton is preserved—continue working or report low credit to the owner
-     without releasing it.
-4. **Report the new holder and exit cleanly:** state which host and baton
-   generation/session now hold the workstream, then exit the outgoing TUI
-   cleanly (`/exit` or `Ctrl+D`) so the `agrein coord` tmux pane launches the
-   successor host in place; a `/exit` without a handoff closes the session.
+Running `claude`, `codex`, or `agy` directly keeps manual handoffs unchanged. Before any
+automatic handoff, apply this skill's procedure:
 
-See [automatic low-credit handoff](references/automatic-handoff.md) for the
-baton lifecycle, host launch/exit mechanics, and a worked cross-host example.
+1. **Respect owner gates and unsafe session-bound work:** never hand off while waiting on an
+   unsettled product/policy ruling or a per-operation live approval under
+   [owner-escalation](../owner-escalation/SKILL.md), or while a session-bound command that is
+   unsafe to cut off midway is running. Resolve the gate or operation first, and hand off by
+   hand only if the owner asks.
+2. **Reuse detach mode:** inventory in-flight work and post the full state on every owning
+   ticket in **detach** mode, so external jobs survive and the successor continues from the
+   ticket comments alone. Then give the short successor prompt, which refers to those comments,
+   the immediate next checks, and the governing rules.
+3. **Report the new holder:** state in your handoff message which host now holds the
+   coordinator baton.
 
 Close the exchange with the handoff sections in
 [ticket-delivery](../ticket-delivery/SKILL.md), adding the decision sections
