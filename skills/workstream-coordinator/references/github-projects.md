@@ -10,15 +10,19 @@ Priority, and Workstream when the Project already provides them.
 ## Reconcile intake and issues
 
 1. Inspect the supplied Project, its draft and issue items, configured fields,
-   and the linked repository issues. Reconcile draft requests and incoming
-   requests against both the Project and issue tracker before creating anything.
+   and the linked repository issues. A Project can hold several workstreams:
+   dispatch and reprioritize only your own workstream's items. Without a
+   Workstream field, those are the epics and tickets your session snapshot links.
+   Reconcile draft requests and incoming requests against both the Project and
+   issue tracker before creating anything.
 2. Classify each request as a duplicate/update, continuation of an existing
-   epic, standalone ticket, or a new workstream needing an epic. Update or reuse
-   the matching Project item and issue. Convert an accepted draft to the
-   appropriate issue-backed item or create the issue and link it to the draft
-   item so the relationship remains visible. If an operation partially fails,
-   inspect the Project and repository before retrying; reuse any issue or item
-   already created rather than making a duplicate.
+   epic, standalone ticket, new epic in this workstream, or unrelated to this
+   workstream. Set an unrelated item to the workstream it belongs to, tell the
+   owner, and do not start it. Update or reuse the matching Project item and issue.
+   Convert an accepted draft to the appropriate issue-backed item or create the
+   issue and link it to the draft item so the relationship remains visible. If an
+   operation partially fails, inspect the Project and repository before retrying;
+   reuse any issue or item already created rather than making a duplicate.
 3. Set status, priority, workstream, ownership (the issue's assignee), and
    blocker information using available Project fields and the owning issue. Put
    detailed acceptance, dependency, and execution state on the owning issue or
@@ -42,14 +46,23 @@ both the Project and issue after a partial failure.
 
 ## Example: intake arrives during active work
 
-An existing Project has an active `API migration` epic and a draft item
-requesting an unrelated documentation audit. Check for matching issues and
-Project items. If no audit exists, convert or link the draft to one new epic
-issue, assign it the configured workstream and priority, and dispatch its own
+You coordinate the `Public API` workstream. Its Project has an active
+`API migration` epic and two draft items: an audit of the API documentation, and
+a fix to invoice totals.
+
+The audit belongs to your workstream but not to the migration. Check for matching
+issues and Project items. If no audit exists, convert or link the draft to one new
+epic issue, assign it your workstream and a priority, and dispatch its own
 `epic-queue` sub-coordinator if capacity permits. Leave the migration's current
 owner undisturbed. If no worker is free, keep the audit visible as queued with
-its next action and dependencies. Record both workstreams and their owners in
-the session snapshot, then resume from Project state on the next update.
+its next action and dependencies.
+
+The invoice fix belongs to the separate `Billing` workstream. Set the item's
+workstream to `Billing`, tell the owner it is waiting there for that workstream's
+coordinator, and do not start it.
+
+Record both epics and their owners in the session snapshot, then resume from
+Project state on the next update.
 
 If no Project was supplied or it is inaccessible, use the repository's issue
 tracker and delivery conventions, link every tracked item in the session
