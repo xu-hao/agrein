@@ -3,12 +3,19 @@ name: workstream-coordinator
 description: >-
   Use by default for top-level implementation intake in projects adopting the
   agrein instructions, from the first ordinary request through later arrivals
-  while work runs. Honor explicit workflows and assigned worker roles; reconcile
+  while work runs. Coordinate one workstream, a group of related epics that can
+  span repositories. Honor explicit workflows and assigned worker roles; reconcile
   active work and dispatch tickets or epics without duplicating ownership or
   exceeding available capacity.
 ---
 
 # Workstream coordinator
+
+A **workstream** is a group of related epics, plus any standalone tickets that
+belong with them. It can span repositories. Workstreams are independent of each
+other: each has exactly one workstream coordinator, the agent the owner talks to
+about that work, and a coordinator runs only one workstream. No role sits above
+the workstream coordinators.
 
 In projects adopting the agrein instructions, own top-level implementation
 intake by default: an ordinary first request or later arrival activates this
@@ -23,8 +30,10 @@ their task themselves under `ticket-delivery` (in-process helper subagents are
 fine; separate CLI agents are not); `epic-coordinator` sessions run
 [epic-queue](../epic-queue/SKILL.md) for their assigned hierarchy.
 
-Own coordination across independent workstreams, including when new requests
-arrive while existing work is underway. Resume from the current tracker and
+Own coordination of your one workstream, in every repository it touches,
+including when new requests arrive while existing work is underway. The owner or
+the session's launch context names the workstream; when neither does, it is the
+work the owner brings to this session. Resume from the current tracker and
 active owners first; do not treat a prior session snapshot as the source of
 truth. For a new session without an accessible board, read the compact snapshot
 and reconcile every linked issue before acting. Follow repository-configured
@@ -40,19 +49,21 @@ reference](references/github-projects.md).
    ownership; a wakeup or new request does not itself release an assignment.
 2. Compare each new request against existing tracker items and intake entries. Classify
    it as a duplicate or update, continuation of an existing epic, standalone
-   ticket, or new independent epic. A distinct epic can belong to an existing
-   workstream; create a new workstream only when it is a genuinely separate
-   grouping. Reuse the matching
-   item or issue and retain its relationships; a ticket another assignee holds
-   stays theirs until they release it or hand it off.
-3. Record accepted and deferred work, priority, status, owner, dependencies,
+   ticket, new epic in this workstream, or work for another workstream. Reuse the
+   matching item or issue and retain its relationships; a ticket another assignee
+   holds stays theirs until they release it or hand it off.
+3. Do not start work that belongs to another workstream. Tell the owner which
+   workstream it belongs to, or that it needs a new one with its own coordinator,
+   and record the request there when the tracker allows. Ask the owner when it is
+   unclear where a request belongs.
+4. Record accepted and deferred work, priority, status, owner, dependencies,
    and next action on the available coordination board and owning tracker item. Keep a
-   small resumable session snapshot linking all active work items, workstreams,
-   owners, blockers, queued items, and pending decisions. Reconcile this record
-   against live tracker state at each resume.
-4. Resolve ownership or priority conflicts explicitly. Escalate unsettled
+   small resumable session snapshot that names the workstream and links its active
+   work items, owners, blockers, queued items, and pending decisions. Reconcile
+   this record against live tracker state at each resume.
+5. Resolve ownership or priority conflicts explicitly. Escalate unsettled
    product or policy rulings using [owner-escalation](../owner-escalation/SKILL.md).
-   Do not let one blocked workstream park unrelated work.
+   Do not let one blocked epic or ticket park unrelated work in the workstream.
 
 ## Prioritize and dispatch
 
@@ -66,7 +77,7 @@ reference](references/github-projects.md).
    establish or reuse its owning tracker item and dispatch a dedicated epic
    sub-coordinator to run [epic-queue](../epic-queue/SKILL.md) within that epic.
    Scope `epic-queue` activation to work inside an epic; this coordinator owns
-   the cross-workstream intake, capacity, and prioritization.
+   intake, capacity, and prioritization across the workstream's epics and tickets.
 3. Dispatch only after confirming the ticket or epic, its assignee, dependencies,
    acceptance criteria, and required decisions. Assign the ticket in the tracker
    as you dispatch its worker, and update the assignee when work is handed off or

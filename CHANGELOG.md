@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The skills now define a workstream: a group of related epics, plus any standalone
+  tickets that belong with them, in one or more repositories. Each workstream has exactly
+  one workstream coordinator, and a coordinator runs only one workstream. The
+  `workstream-coordinator` skill previously told one agent to coordinate across
+  independent workstreams. A request that belongs to another workstream is now recorded
+  there and reported to the owner, not started (`#101`).
+
 ## 0.9.0 (2026-12-18)
 
 - **Breaking:** agrein is now a plugin only (`#93`). It ships the six skills and the native
