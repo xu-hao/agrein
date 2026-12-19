@@ -6,7 +6,7 @@
   tickets that belong with them, in one or more repositories. Each workstream has exactly
   one workstream coordinator, and a coordinator runs only one workstream. The
   `workstream-coordinator` skill previously told one agent to coordinate across
-  independent workstreams. It now reports a request that clearly belongs to another
+  independent workstreams. It now reports a request that is unrelated to its
   workstream to the owner and files it on the tracker, without starting it (`#101`).
 
 ## 0.9.0 (2026-12-18)

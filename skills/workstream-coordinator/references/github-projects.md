@@ -16,9 +16,9 @@ Priority, and Workstream when the Project already provides them.
    Reconcile draft requests and incoming requests against both the Project and
    issue tracker before creating anything.
 2. Classify each request as a duplicate/update, continuation of an existing
-   epic, standalone ticket, new epic in this workstream, or work for another
-   workstream. Set another workstream's item to that workstream, tell the owner,
-   and do not start it. Update or reuse the matching Project item and issue.
+   epic, standalone ticket, new epic in this workstream, or unrelated to this
+   workstream. Set an unrelated item to the workstream it belongs to, tell the
+   owner, and do not start it. Update or reuse the matching Project item and issue.
    Convert an accepted draft to the appropriate issue-backed item or create the
    issue and link it to the draft item so the relationship remains visible. If an
    operation partially fails, inspect the Project and repository before retrying;

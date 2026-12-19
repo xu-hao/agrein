@@ -50,15 +50,17 @@ reference](references/github-projects.md).
    ownership; a wakeup or new request does not itself release an assignment.
 2. Compare each new request against existing tracker items and intake entries. Classify
    it as a duplicate or update, continuation of an existing epic, standalone
-   ticket, new epic in this workstream, or work for another workstream. Reuse the
+   ticket, new epic in this workstream, or unrelated to this workstream. Reuse the
    matching item or issue and retain its relationships; a ticket another assignee
    holds stays theirs until they release it or hand it off.
-3. Do not start work that clearly belongs to another workstream. Tell the owner
-   which workstream it belongs to, or that it needs a new one with its own
-   coordinator. File or update its tracker item, marked with that workstream where
-   the tracker has a field or label for it. When it is unclear where a request
-   belongs, treat it as part of this workstream and say so, so the owner can
-   redirect it.
+3. Do not start a request that is unrelated to this workstream's epics and goals,
+   even when no other workstream exists for it yet. For example, an invoice fix is
+   unrelated to a packaging workstream. Tell the owner which workstream it belongs
+   to, or that it needs a new one with its own coordinator. File or update its
+   tracker item, marked with that workstream where the tracker has a field or label
+   for it. Only when a request plausibly fits this workstream but the link is not
+   certain, take it as part of this workstream, and tell the owner so before
+   starting, so they can redirect it.
 4. Record accepted and deferred work, priority, status, owner, dependencies,
    and next action on the available coordination board and owning tracker item. Keep a
    small resumable session snapshot that names the workstream and links its active
