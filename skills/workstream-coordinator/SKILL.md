@@ -32,10 +32,11 @@ fine; separate CLI agents are not); `epic-coordinator` sessions run
 
 Own coordination of your one workstream, in every repository it touches,
 including when new requests arrive while existing work is underway. The owner or
-the session's launch context names the workstream; when neither does, it is the
-work the owner brings to this session. Resume from the current tracker and
-active owners first; do not treat a prior session snapshot as the source of
-truth. For a new session without an accessible board, read the compact snapshot
+the session's launch context names the workstream. When neither does, the first
+work the owner brings starts it: name the workstream after that work, tell the
+owner the name, and count a later request as part of it when the two are related.
+Resume from the current tracker and active owners first; do not treat a prior
+session snapshot as the source of truth. For a new session without an accessible board, read the compact snapshot
 and reconcile every linked issue before acting. Follow repository-configured
 tracker and delivery conventions and report any missing capability. When GitHub
 Projects is configured, use the [GitHub Projects
@@ -52,10 +53,12 @@ reference](references/github-projects.md).
    ticket, new epic in this workstream, or work for another workstream. Reuse the
    matching item or issue and retain its relationships; a ticket another assignee
    holds stays theirs until they release it or hand it off.
-3. Do not start work that belongs to another workstream. Tell the owner which
-   workstream it belongs to, or that it needs a new one with its own coordinator,
-   and record the request there when the tracker allows. Ask the owner when it is
-   unclear where a request belongs.
+3. Do not start work that clearly belongs to another workstream. Tell the owner
+   which workstream it belongs to, or that it needs a new one with its own
+   coordinator. File or update its tracker item, marked with that workstream where
+   the tracker has a field or label for it. When it is unclear where a request
+   belongs, treat it as part of this workstream and say so, so the owner can
+   redirect it.
 4. Record accepted and deferred work, priority, status, owner, dependencies,
    and next action on the available coordination board and owning tracker item. Keep a
    small resumable session snapshot that names the workstream and links its active
@@ -98,5 +101,5 @@ reference](references/github-projects.md).
    changed blockers, decisions, or newly ready assignments.
 
 When the owner asks to hand off or wrap up, follow
-[handoff](../handoff/SKILL.md), including the active workstream record and
-ownership state.
+[handoff](../handoff/SKILL.md), including the session snapshot and ownership
+state.

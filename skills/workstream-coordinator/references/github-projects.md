@@ -11,9 +11,10 @@ Priority, and Workstream when the Project already provides them.
 
 1. Inspect the supplied Project, its draft and issue items, configured fields,
    and the linked repository issues. A Project can hold several workstreams:
-   dispatch and reprioritize only your own workstream's items. Reconcile draft
-   requests and incoming requests against both the Project and issue tracker
-   before creating anything.
+   dispatch and reprioritize only your own workstream's items. Without a
+   Workstream field, those are the epics and tickets your session snapshot links.
+   Reconcile draft requests and incoming requests against both the Project and
+   issue tracker before creating anything.
 2. Classify each request as a duplicate/update, continuation of an existing
    epic, standalone ticket, new epic in this workstream, or work for another
    workstream. Set another workstream's item to that workstream, tell the owner,
