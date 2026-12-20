@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-20)
 
 - The skills now define a workstream: a group of related epics, plus any standalone
   tickets that belong with them, in one or more repositories. Each workstream has exactly
@@ -22,7 +22,8 @@
   section points at portula and keeps the manual procedure. Switch with the guide in
   `docs/switch-guide.md`: release the batons in every repository with agrein 0.8.0, update the
   plugin on each client, then uninstall the CLI. Hosts managed by gardenia are upgraded through
-  gardenia, which refreshes the plugin before it removes the CLI.- Maintenance: `scripts/check` no longer builds or verifies a wheel or sdist. Its dependencies
+  gardenia, which refreshes the plugin before it removes the CLI.
+- Maintenance: `scripts/check` no longer builds or verifies a wheel or sdist. Its dependencies
   are declared in `requirements-check.txt`, which Read the Docs also uses, and `agcoord.toml`
   no longer claims tmpfs. The plugin version is checked to agree across the three manifests,
   and the Sphinx build reads its release from the manifest.

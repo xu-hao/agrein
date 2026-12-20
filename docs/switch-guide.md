@@ -69,7 +69,7 @@ the plugin again from it:
    agy plugin install https://github.com/xu-hao/agrein
    ```
 
-Confirm the update before you go on. Each client's list must show agrein at 0.9.0:
+Confirm the update before you go on. Each client's list must show agrein at 0.9.0 or later:
 `claude plugin list` prints `Version:` under agrein, `codex plugin list` has a VERSION column, and
 `agy plugin list` prints a line such as `agrein (enabled, 0.9.0)`. Antigravity's entry must also no
 longer list a hook component (0.8.0 lists "1 hook"). If any list still shows 0.8.0, do not
@@ -77,7 +77,7 @@ uninstall the CLI yet.
 
 ### 2b. Uninstall the CLI
 
-Only when every client shows 0.9.0, remove the CLI with the tool that installed it:
+Only when every client shows 0.9.0 or later, remove the CLI with the tool that installed it:
 
    ```sh
    uv tool uninstall agrein        # installed with uv tool install
