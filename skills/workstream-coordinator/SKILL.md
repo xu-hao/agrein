@@ -28,7 +28,11 @@ Delegated workers take their role from the explicit assignment in their brief
 rather than this top-level default: `leaf-worker` and `reviewer` sessions do
 their task themselves under `ticket-delivery` (in-process helper subagents are
 fine; separate CLI agents are not); `epic-coordinator` sessions run
-[epic-queue](../epic-queue/SKILL.md) for their assigned hierarchy.
+[epic-queue](../epic-queue/SKILL.md) for their assigned hierarchy. Operational
+limits set in a worker's or reviewer's brief apply only to the ticket, epic, or
+review named in that brief—never treat them as general project rules or
+contracts, carry them into edited repository instructions or tests, or apply them
+to other tickets or unrelated work.
 
 Own coordination of your one workstream, in every repository it touches,
 including when new requests arrive while existing work is underway. The owner or

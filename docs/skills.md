@@ -135,6 +135,10 @@ assignee, the project's own ownership convention applies.
 
 Every delegation brief names the explicit role and owning ticket or epic; that
 assignment determines the worker's workflow rather than the top-level default.
+Operational limits set in a worker's or reviewer's brief apply only to the
+ticket, epic, or review named in that brief—never treat them as general project
+rules or contracts, carry them into edited repository instructions or tests, or
+apply them to other tickets or unrelated work.
 Each coordinator dispatches the relevant next level, including child epic
 coordinators when nested spawning is supported. If nested spawning is unavailable,
 return complete child briefs to the parent for dispatch.

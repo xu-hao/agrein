@@ -58,4 +58,8 @@ brief covering the explicit assignment that determines the worker's role
   coordinator to dispatch the reviewer.
 - **Bounds & authorization:** finite retry count and parking conditions for
   infrastructure outages, plus any live-operation approvals explicitly granted
-  under [owner-escalation](../../owner-escalation/SKILL.md).
+  under [owner-escalation](../../owner-escalation/SKILL.md). Operational limits
+  set in a worker's or reviewer's brief apply only to the ticket, epic, or
+  review named in that brief—never treat them as general project rules or
+  contracts, carry them into edited repository instructions or tests, or apply
+  them to other tickets or unrelated work.
