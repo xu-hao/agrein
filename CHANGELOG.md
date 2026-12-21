@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Skills: state explicitly in `ticket-delivery`, `epic-queue` (`coordination.md`),
+  `independent-review.md`, `workstream-coordinator`, and `docs/skills.md` that
+  operational limits set in a worker's or reviewer's delegation brief apply only to
+  the ticket, epic, or review named in that brief—never to other tickets, general
+  project rules or contracts, edited repository instructions or tests, or unrelated
+  work (`#108`).
+
 ## 0.10.0 (2026-12-20)
 
 - The skills now define a workstream: a group of related epics, plus any standalone

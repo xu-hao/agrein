@@ -41,6 +41,10 @@ instruction to review without editing. Do not give it the change review summary 
 implementer's account of the work: the reviewer judges the diff against the
 ticket, not against a description of the diff. The reviewer does the review
 itself: in-process helper subagents are fine, separate CLI agents are not.
+Operational limits set in a reviewer's brief apply only to the review named in
+that brief—never treat them as general project rules or contracts, carry them
+into edited repository instructions or tests, or apply them to other tickets,
+reviews, or unrelated work.
 
 ## What the reviewer checks
 

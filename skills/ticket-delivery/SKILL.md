@@ -65,7 +65,11 @@ search open tickets before filing duplicates.
    verification, tracker updates, change review, repository gates, landing, and
    cleanup. Use in-process helper subagents (Claude Code `Agent`, Codex
    `spawn_agent`, or your host's equivalent) however they help, but do not
-   launch separate CLI agents (`claude -p`, `codex exec`, `agy -p`). When the
+   launch separate CLI agents (`claude -p`, `codex exec`, `agy -p`).
+   Operational limits set in a worker's or reviewer's brief apply only to the
+   ticket, epic, or review named in that brief—never treat them as general
+   project rules or contracts, carry them into edited repository instructions
+   or tests, or apply them to other tickets or unrelated work. When the
    ticket requires an
    [independent review](references/independent-review.md) under a coordinator,
    hand back the ready change review (stable reference, head commit SHA, and check log summary) so
