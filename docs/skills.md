@@ -132,7 +132,8 @@ subagent support. When the host supports subagent delegation, a top-level
 session delegates non-trivial implementation, bug-fix, and independent-review
 tickets—including single tickets and cross-repo tasks, not only multi-ticket
 epics—to dedicated workers instead of executing them inline. Inline top-level
-execution stays bounded to read-only questions, ticket filing and maintenance,
+execution stays bounded to read-only questions, on-demand status, progress, or
+ETA checks (`status-report`), ticket filing and maintenance,
 foreground owner escalations and live-operation approvals, and explicit
 single-session requests or no-subagent fallback. If subagent delegation or
 native parenting is unavailable, report the gap. Use a project-approved
