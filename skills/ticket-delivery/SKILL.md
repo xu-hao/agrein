@@ -53,7 +53,8 @@ search open tickets before filing duplicates.
    single tickets and cross-repo tasks, not only multi-ticket epics—to a
    dedicated subagent worker instead of executing them inline. Keep inline
    execution in the top-level session strictly bounded to:
-   - read-only questions, repository inspection, and status checks;
+   - read-only questions, repository inspection, and on-demand session status,
+     progress, or ETA checks under [status-report](../status-report/SKILL.md);
    - filing, triaging, parenting, or maintaining tickets;
    - foreground product/policy rulings and live-operation approvals under
      [owner-escalation](../owner-escalation/SKILL.md); and

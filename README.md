@@ -1,7 +1,7 @@
 # agrein
 
 `agrein` combines **ag** + **rein**, pronounced *“a grain”*: a small set of
-contributor habits for agent-assisted projects. This public MIT repository ships six
+contributor habits for agent-assisted projects. This public MIT repository ships seven
 focused Agent Skills for Codex, Claude Code, and Antigravity as a plugin. It has no
 Python package and no `agrein` command. From 0.9.0 on, the coordinator runtime that
 earlier releases shipped is gone; the optional [portula](https://github.com/xu-hao/portula)
@@ -33,7 +33,7 @@ Reopen the agent if the new skills are not visible. Native clients manage plugin
 installation and discovery; see [Quickstart](docs/quickstart.md) for invocation
 and lifecycle commands.
 
-## The six skills
+## The seven skills
 
 | Skill | Workflow |
 | --- | --- |
@@ -41,7 +41,8 @@ and lifecycle commands.
 | [epic-queue](skills/epic-queue/SKILL.md) | Configured tracker parent/child relationships, explicit dependency DAG derivation, pre-dispatch bug-burst root-cause clustering, parallel upfront read-only probes, foreground rulings, ready-frontier dispatch to leaf workers and epic sub-coordinators, and delta-only updates |
 | [bug-investigation](skills/bug-investigation/SKILL.md) | Bug-burst root-cause clustering before dispatch, evidence-first reproduction, general problem-class diagnosis, `origin/main` proof for pre-existing failures, producer fixes over consumer fallbacks, and failing behavioral tests first |
 | [owner-escalation](skills/owner-escalation/SKILL.md) | Product/policy vs. engineering boundary, standalone jargon-free before/after single-select rulings, explicit per-operation live approval gates, and four-section decision handoffs |
-| [handoff](skills/handoff/SKILL.md) | Hands a session's unfinished work to another agent (manually on request, or automatically on low credit through the optional portula companion): inventories in-flight work, writes full state on each owning ticket and updates its assignee, and gives a short successor prompt, in detach (default), finish, or stop mode |
+| [status-report](skills/status-report/SKILL.md) | On-demand, strictly read-only session status reports with a sticky session goal (updated only on explicit owner pivots and inherited across handoffs), live-verified completion percentage with a visible denominator and capped partial credit, and a calibrated critical-path ETA separating active execution from external or owner waits |
+| [handoff](skills/handoff/SKILL.md) | Hands a session's unfinished work to another agent (manually on request, or automatically on low credit through the optional portula companion): inventories in-flight work, writes full state (including sticky goal and denominator) on each owning ticket and updates its assignee, and gives a short successor prompt, in detach (default), finish, or stop mode |
 | [workstream-coordinator](skills/workstream-coordinator/SKILL.md) | Defaults top-level implementation intake to coordination, from the first request through later arrivals; runs one workstream (a group of related epics that can span repositories), reconciles tracker-assignee ownership, and dispatches leaf workers or epic coordinators |
 
 Invoke `$<skill-name>` in Codex, `/agrein:<skill-name>` in Claude Code, or
@@ -56,13 +57,13 @@ native project instructions):
 Default top-level implementation intake, first and later requests, to
 workstream-coordinator; honor explicit workflows. Use ticket-delivery before
 changes, epic-queue within epics, bug-investigation for defects, owner-escalation
-for rulings/live approvals, and handoff to wrap up. Delegate non-trivial
-implementation, bug-fix, and review tickets where subagents exist; keep read-only
-questions, ticket upkeep, owner escalations, and single-session fallback inline.
-Briefs name role and ticket or epic. A ticket belongs to its tracker assignee:
-don't start one that is someone else's, assign yourself first, and update it on
-handoff or parking. Leaf workers and reviewers do the task themselves (in-process
-helper subagents fine, no CLI agents); epic/interior coordinators dispatch.
+for rulings/live approvals, status-report for status/ETA, and handoff to wrap up.
+Delegate non-trivial implementation, bug-fix, and review tickets where subagents
+exist; keep read-only checks, ticket upkeep, owner escalations, and single-session
+fallback inline. Briefs name role and ticket or epic. A ticket belongs to its
+tracker assignee: don't start one held by someone else, assign yourself first,
+and update it on handoff or parking. Leaf workers and reviewers work directly
+(in-process helpers fine, no CLI agents); epic/interior coordinators dispatch.
 ```
 
 The same text ships as [AGENTS.snippet.md](AGENTS.snippet.md) for copying or

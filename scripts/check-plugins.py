@@ -8,7 +8,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL_COUNT = 6
+SKILL_COUNT = 7
 # The plugin ships no runtime hooks, so Antigravity must report none.
 HOOK_COUNT = 0
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json")

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Skills: add the on-demand, read-only `status-report` skill (`skills/status-report/SKILL.md`
+  and `skills/status-report/references/worked-status-report.md`) across Codex, Claude Code,
+  and Antigravity, providing a sticky session goal (updated only on explicit owner pivots and
+  inherited across handoffs), a live-verified completion percentage with a visible denominator
+  and capped partial credit, and a calibrated critical-path ETA separating active execution
+  from external or owner waits (`#112`). `handoff`, `workstream-coordinator`, and
+  `ticket-delivery` now link `status-report` and carry the sticky goal and denominator across
+  handoffs and session snapshots.
 - Skills: state explicitly in `ticket-delivery`, `epic-queue` (`coordination.md`),
   `independent-review.md`, `workstream-coordinator`, and `docs/skills.md` that
   operational limits set in a worker's or reviewer's delegation brief apply only to

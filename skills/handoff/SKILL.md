@@ -14,8 +14,10 @@ description: >-
 # Handoff
 
 Apply when the owner asks to hand off, wrap up, or move the session's work to
-another agent. A plain status question ("is the work done?") does not start a
-handoff: answer it directly from what the session is tracking.
+another agent. A plain status, progress, or ETA question ("where do we stand?",
+"how long left?") does not start a handoff: answer it read-only through
+[status-report](../status-report/SKILL.md) against live ground truth instead of
+answering solely from session memory.
 
 ## Choose detach, finish, or stop
 
@@ -94,9 +96,13 @@ Post one comment on each owning ticket (track untracked work first, as
 able to continue from the comment alone:
 
 1. **State:** branch, head, change review, environment, and log locations.
-2. **Findings with evidence:** job IDs, timestamps, and commit SHAs, marking
+2. **Sticky goal and denominator:** the session's sticky goal (including any
+   explicit owner pivots) and its completion denominator (units or lifecycle
+   phases, plus what 100% done means), so a successor continues without
+   drifting or resetting `%`.
+3. **Findings with evidence:** job IDs, timestamps, and commit SHAs, marking
    what is verified and what is inferred.
-3. **In-flight items:**
+4. **In-flight items:**
    - in **detach** mode, each running or queued item's ID, output or log path,
      expected finish, and the exact follow-up command that reads its result;
      state that this session no longer tracks it, and name any session-bound
@@ -106,10 +112,10 @@ able to continue from the comment alone:
    - in **stop** mode, what was stopped, how far it got, any partial effects it
      left (pushed commits, uploaded artifacts, half-applied live changes), and
      the exact command to resume or rerun it.
-4. **Blocked items:** what blocks each one (a missing permission, an owner
+5. **Blocked items:** what blocks each one (a missing permission, an owner
    decision, an outage).
-5. **Next steps:** in order, with exact commands.
-6. **Context a successor cannot infer:** owner decisions and every approval with
+6. **Next steps:** in order, with exact commands.
+7. **Context a successor cannot infer:** owner decisions and every approval with
    its exact scope; an approval covers only the operation it named
    ([owner-escalation](../owner-escalation/SKILL.md)).
 
@@ -127,11 +133,13 @@ credentials, or tokens in a ticket comment.
 ## Give a short successor prompt
 
 Give the owner a prompt of a few lines for the next agent: which tickets to take
-over (the successor claims each through its assignee before starting), a pointer
-to the handoff comments instead of a copy of them, the immediate next step, and
-the rules that govern the work (repository instructions, the landing path,
-approval boundaries). In **detach** mode, the immediate next step
-includes checking the items left running, because nobody else is watching them.
+over (the successor claims each through its assignee before starting), the
+sticky session goal (including any explicit owner pivots) and completion
+denominator, a pointer to the handoff comments instead of a copy of them, the
+immediate next step, and the rules that govern the work (repository
+instructions, the landing path, approval boundaries). In **detach** mode, the
+immediate next step includes checking the items left running, because nobody
+else is watching them.
 
 ## End or keep tracking, by mode
 
@@ -149,9 +157,10 @@ where the successor reads their output.
 In **stop** mode, confirm that each item this session owned has stopped, correct
 the ticket if one finished first, and end the handoff. Nothing remains to track.
 
-After a handoff in any mode, answer a status question plainly: what is finished,
-what is still running (IDs and expected finish), and what now belongs to the
-successor. In **detach** mode, check once to answer; do not resume tracking.
+After a handoff in any mode, answer a status, progress, or ETA question through
+[status-report](../status-report/SKILL.md): check live state once (what is
+finished, what is still running with IDs and expected finish, and what now
+belongs to the successor) without resuming tracking.
 
 ## Automatic low-credit coordinator handoff
 

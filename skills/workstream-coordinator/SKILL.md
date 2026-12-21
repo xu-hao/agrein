@@ -67,9 +67,10 @@ reference](references/github-projects.md).
    starting, so they can redirect it.
 4. Record accepted and deferred work, priority, status, owner, dependencies,
    and next action on the available coordination board and owning tracker item. Keep a
-   small resumable session snapshot that names the workstream and links its active
-   work items, owners, blockers, queued items, and pending decisions. Reconcile
-   this record against live tracker state at each resume.
+   small resumable session snapshot that names the workstream, records its sticky
+   session goal (including any explicit owner pivots) and completion denominator,
+   and links its active work items, owners, blockers, queued items, and pending
+   decisions. Reconcile this record against live tracker state at each resume.
 5. Resolve ownership or priority conflicts explicitly. Escalate unsettled
    product or policy rulings using [owner-escalation](../owner-escalation/SKILL.md).
    Do not let one blocked epic or ticket park unrelated work in the workstream.
@@ -104,7 +105,10 @@ reference](references/github-projects.md).
 5. On updates, verify the change in the owning tracker or change review before marking it
    complete or redispatching newly ready work. Recompute capacity and
    dependencies, then report only material changes: new work, completed work,
-   changed blockers, decisions, or newly ready assignments.
+   changed blockers, decisions, or newly ready assignments. Do not add a
+   recurring status banner to normal delta updates; when the owner asks for a
+   status report, percentage completion, or remaining time/ETA, answer
+   on demand through [status-report](../status-report/SKILL.md).
 
 When the owner asks to hand off or wrap up, follow
 [handoff](../handoff/SKILL.md), including the session snapshot and ownership

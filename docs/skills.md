@@ -1,6 +1,6 @@
 # Skills and native packaging
 
-All six workflows use Agent Skills Markdown with YAML `name` and `description`
+All seven workflows use Agent Skills Markdown with YAML `name` and `description`
 frontmatter, keeping each skill scoped to one activation trigger while pushing
 operational detail into progressive references. The shared workflows use the
 project’s configured tracker and review conventions; GitHub is a supported
@@ -51,19 +51,34 @@ adapter, not a prerequisite:
 - [Worked rulings, approval gates, and handoffs](https://github.com/xu-hao/agrein/blob/main/skills/owner-escalation/references/worked-rulings-and-gates.md)
   provides a complete worked question, the live-operation approval table, and
   handoff examples.
+- [status-report](https://github.com/xu-hao/agrein/blob/main/skills/status-report/SKILL.md)
+  answers on-demand requests for a session status report, percentage completion,
+  or remaining time/ETA without modifying files, dispatching workers, starting
+  waiters, or starting a handoff. It anchors a sticky session goal (updated only
+  on explicit owner pivots and inherited across handoffs), computes a grounded
+  completion percentage from an explicit denominator verified against live
+  tracker, change review, `origin/main`, and job state (capping partial credit
+  on unlanded work and surfacing drift or stalls), and gives a calibrated
+  critical-path ETA separating active execution from external or owner waits.
+- [Worked status reports](https://github.com/xu-hao/agrein/blob/main/skills/status-report/references/worked-status-report.md)
+  provides worked examples for an active multi-ticket report with critical-path
+  ETA and owner wait, an explicit owner pivot with denominator shift and
+  unbounded investigation, and a handed-off continuation.
 - [handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/SKILL.md)
   hands a session's unfinished work to another agent when the owner asks to hand
   off or wrap up; with the optional portula companion it also covers automatic
   low-credit coordinator handoff: it inventories in-flight
-  work, writes the full state on each owning ticket and updates its assignee, and
-  gives a short successor prompt. It has three modes: **detach**, the default when the owner names none,
-  leaves external work running,
+  work, writes the full state (including the sticky session goal, any owner
+  pivots, and the completion denominator) on each owning ticket and updates its
+  assignee, and gives a short successor prompt. It has three modes: **detach**,
+  the default when the owner names none, leaves external work running,
   stops tracking it, and ends the handoff at once; **finish** keeps tracking that
   work and reports each result until the session ends; **stop** cancels this
   session's own work and records how to resume it. It asks first only when the
   wording is unclear about cancelling work or when stopping or cutting off work
   midway is unsafe, and never auto-hands off across open owner rulings or live
-  approvals. A plain status question does not start a handoff.
+  approvals. A plain status, progress, or ETA question does not start a handoff
+  and routes to `status-report`.
 - [Worked handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/references/worked-handoff.md)
   shows a default detach handoff (inventory, ticket comments, successor prompt,
   and closing message), a finish-mode result update, and a stop-mode record.
@@ -90,7 +105,7 @@ adapter, not a prerequisite:
 | Antigravity | `.antigravity-plugin/plugin.json` | `skills/*/SKILL.md` |
 
 The marketplace source `./` resolves to the repository root. Default skill discovery
-loads the exact same six folders for every host; no per-host skill path override
+loads the exact same seven folders for every host; no per-host skill path override
 is needed. The plugin ships no lifecycle hooks and no runtime, and the skills do not
 depend on any companion tool.
 `CLAUDE.md` is a contributor-instruction symlink to `AGENTS.md`, not another
@@ -117,7 +132,8 @@ subagent support. When the host supports subagent delegation, a top-level
 session delegates non-trivial implementation, bug-fix, and independent-review
 tickets—including single tickets and cross-repo tasks, not only multi-ticket
 epics—to dedicated workers instead of executing them inline. Inline top-level
-execution stays bounded to read-only questions, ticket filing and maintenance,
+execution stays bounded to read-only questions, on-demand status, progress, or
+ETA checks (`status-report`), ticket filing and maintenance,
 foreground owner escalations and live-operation approvals, and explicit
 single-session requests or no-subagent fallback. If subagent delegation or
 native parenting is unavailable, report the gap. Use a project-approved

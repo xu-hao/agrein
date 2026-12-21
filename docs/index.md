@@ -1,6 +1,6 @@
 # agrein
 
-**ag** + **rein**, *“a grain”*: six portable contributor workflows for agent-assisted
+**ag** + **rein**, *“a grain”*: seven portable contributor workflows for agent-assisted
 projects, shipped as a plugin. The MIT plugin ships the same Agent Skills to Codex, Claude
 Code, and Antigravity through thin native manifests. It has no Python package and no
 `agrein` command. Coordinator continuity across hosts is provided by the optional portula
@@ -8,8 +8,8 @@ companion; users of the earlier CLI should read the [switch guide](switch-guide.
 
 Start with native installation, then add the project instruction trigger. The
 workflows separate single-ticket delivery, multi-ticket epic coordination,
-evidence-first bug investigation, concrete owner escalations, and handoffs of
-unfinished work to another agent.
+evidence-first bug investigation, concrete owner escalations, on-demand status
+reports, and handoffs of unfinished work to another agent.
 
 ```{toctree}
 :maxdepth: 2
