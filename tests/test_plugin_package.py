@@ -21,6 +21,7 @@ SKILLS = {
     "epic-queue",
     "bug-investigation",
     "owner-escalation",
+    "status-report",
     "handoff",
     "workstream-coordinator",
 }
@@ -203,9 +204,9 @@ def test_skill_and_reference_relative_links_resolve(document):
 # Workflow hand-offs between skills and progressive references, as parsed links.
 SKILL_LINK_GRAPH = {
     "ticket-delivery": {
-        "epic-queue", "bug-investigation", "owner-escalation", "handoff",
-        "references/worktrees-and-cleanup.md", "references/independent-review.md",
-        "references/github-workflow.md",
+        "epic-queue", "bug-investigation", "owner-escalation", "status-report",
+        "handoff", "references/worktrees-and-cleanup.md",
+        "references/independent-review.md", "references/github-workflow.md",
     },
     "epic-queue": {
         "bug-investigation", "owner-escalation", "ticket-delivery",
@@ -216,14 +217,19 @@ SKILL_LINK_GRAPH = {
     "owner-escalation": {
         "ticket-delivery", "handoff", "references/worked-rulings-and-gates.md",
     },
+    "status-report": {
+        "ticket-delivery", "owner-escalation", "handoff",
+        "workstream-coordinator", "references/worked-status-report.md",
+    },
     "handoff": {
         "ticket-delivery",
         "owner-escalation",
+        "status-report",
         "references/worked-handoff.md",
     },
     "workstream-coordinator": {
-        "ticket-delivery", "epic-queue", "owner-escalation", "handoff",
-        "references/github-projects.md",
+        "ticket-delivery", "epic-queue", "owner-escalation", "status-report",
+        "handoff", "references/github-projects.md",
     },
 }
 
@@ -342,6 +348,7 @@ if strict:
         "epic-queue",
         "bug-investigation",
         "owner-escalation",
+        "status-report",
         "handoff",
         "workstream-coordinator",
     }
@@ -359,7 +366,7 @@ if case == "strict-warning" and strict:
     findings = [{"severity": "warning", "message": "ignored payload field"}]
 if case == "strict-error" and strict:
     findings = [{"severity": "error", "message": "rejected payload"}]
-count = 6
+count = 7
 if (case == "checkout-count" and not strict) or (case == "strict-count" and strict):
     count = 4
 hooks_count = 0

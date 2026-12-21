@@ -35,6 +35,13 @@ On #41:
   Worktree `/var/tmp/agrein-41-wt`, environment `/var/tmp/agrein-41-venv`,
   logs `/var/tmp/agrein-41-scratch/`.
 
+### Sticky goal and denominator
+- Sticky session goal: ship `#41 — check skill links in the Antigravity
+  payload` and `#57 — fix the intermittent documentation build timeout` through
+  landing on `origin/main` (no owner pivots).
+- Completion denominator: 2 equal ticket units (`#41`, `#57`); 100% done means
+  both are merged on `origin/main`, closed, and cleaned up.
+
 ### Findings
 - Verified: the strict payload check now fails on a broken skill link; the new
   test fails on main and passes on `4e1b2c9` (job `check-51d2`).
@@ -97,6 +104,13 @@ On #57:
   that adds timing output, not a fix). Worktree `/var/tmp/agrein-57-wt`,
   environment `/var/tmp/agrein-57-venv`, logs `/var/tmp/agrein-57-scratch/`.
 
+### Sticky goal and denominator
+- Sticky session goal: ship `#41 — check skill links in the Antigravity
+  payload` and `#57 — fix the intermittent documentation build timeout` through
+  landing on `origin/main` (no owner pivots).
+- Completion denominator: 2 equal ticket units (`#41`, `#57`); 100% done means
+  both are merged on `origin/main`, closed, and cleaned up.
+
 ### Findings
 - Verified: the documentation build timed out in 2 of 20 gate runs this week
   (jobs `check-4410` and `check-4467`), both while the theme loaded remote
@@ -131,6 +145,7 @@ claims each ticket after reading its comment.
 
 ```text
 Take over #41 (PR #63) and #57. Read the latest handoff comment on each first.
+Sticky goal: ship #41 and #57 through landing on origin/main (denominator: 2 equal ticket units; no pivots).
 Two jobs are still running and nobody is watching them.
 #41: check landing request land-7f3a (`agc wait land-7f3a`), then verify the
 merge and clean up, or fix and resubmit if its gate failed. #57: read the timing
