@@ -1,13 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-22)
 
 - Run `agc` gates and `agc run` jobs in the repository's self-contained
   `.agcoord/Dockerfile` toolchain image (`local_image = true` in `agcoord.toml`,
   with `python:3.12-slim`, `requirements-check.txt`, `claude`, and `agy` on
   `/usr/local/bin`), so lands from different worktrees batch without a local
-  virtualenv (`#107`).
-
+  virtualenv (`#110`, `#107`).
 - **Breaking:** replace `workstream-coordinator` and the separate workstream layer
   with a four-level coordination hierarchy (`portfolio-coordinator` ->
   `project-coordinator` -> recursive `epic-queue` -> `ticket-delivery`), shipping
