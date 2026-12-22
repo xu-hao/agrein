@@ -46,5 +46,75 @@ gh issue view NUMBER --repo OWNER/REPO --json state
 ```
 
 Require `MERGED` and `CLOSED` respectively; do not infer closure from body text.
+
+## Milestones and release readiness
+
+Every open issue has at most one GitHub milestone: empty (untriaged, blocks
+release `V`), a semver title `X.Y.Z` (blocks release `V` if `<= V`, does not
+block if `> V`), or `Backlog` (triaged unscheduled, never blocks). Only the
+owner defers an open issue to a future version milestone or `Backlog`; workers
+and coordinators never self-defer an issue to unblock a release.
+
+List open milestones or create a semver (`X.Y.Z`) or `Backlog` milestone:
+
+```sh
+gh api repos/OWNER/REPO/milestones --paginate \
+  --jq '.[] | {number, title, state, open_issues}'
+gh api -X POST repos/OWNER/REPO/milestones -f title="0.19.0" -f description="Planned for 0.19.0"
+gh api -X POST repos/OWNER/REPO/milestones -f title="Backlog" -f description="Triaged, unscheduled work"
+```
+
+Assign a milestone when creating an issue, or edit or clear it afterward:
+
+```sh
+gh issue create --repo OWNER/REPO --title "One sentence describing the work" \
+  --body-file issue.md --milestone "0.19.0"
+gh issue edit NUMBER --repo OWNER/REPO --milestone "0.19.0"
+gh issue edit NUMBER --repo OWNER/REPO --milestone "Backlog"
+gh issue edit NUMBER --repo OWNER/REPO --remove-milestone
+```
+
+Audit all open issues blocking release `V` (set `V` to the target `X.Y.Z`
+version and `RELEASE_ISSUE` to the release's own issue number, or `0` if none
+exists yet). This skips pull requests and compares semver tuples numerically
+(so `0.10.0 > 0.9.0`), allows `Backlog` and semver `> V`, and reports untriaged
+(`null`), semver `<= V`, and any unrecognized non-semver milestone:
+
+```sh
+V="0.18.0"
+RELEASE_ISSUE=50
+gh api "repos/OWNER/REPO/issues?state=open&per_page=100" --paginate | jq -s \
+  --arg v "$V" --argjson release_issue "$RELEASE_ISSUE" '
+  (add // [])
+  | ($v | split(".") | map(tonumber)) as $target
+  | .[]
+  | select(.pull_request == null and .number != $release_issue)
+  | (.milestone.title // null) as $m
+  | if $m == null then
+      {number, title, milestone: null, reason: "untriaged"}
+    elif $m == "Backlog" then
+      empty
+    elif ($m | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) then
+      if ($m | split(".") | map(tonumber)) <= $target then
+        {number, title, milestone: $m, reason: "planned <= \($v)"}
+      else
+        empty
+      end
+    else
+      {number, title, milestone: $m, reason: "unrecognized milestone"}
+    end
+'
+```
+
+Release `V` is ready only when this audit prints no issues (and the owner has
+explicitly approved release `V`). Once release `V` publishes, close milestone
+`V`:
+
+```sh
+MILESTONE_NUMBER=$(gh api repos/OWNER/REPO/milestones --paginate | jq -rs \
+  --arg v "$V" '(add // []) | .[] | select(.title == $v) | .number')
+gh api -X PATCH "repos/OWNER/REPO/milestones/${MILESTONE_NUMBER}" -f state=closed
+```
+
 For native epic attachment and exact parent verification, use the
 [GitHub sub-issues adapter](../../epic-queue/references/github-sub-issues.md).

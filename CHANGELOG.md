@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Skills: own three-state milestone-based release readiness (empty = untriaged/blocks,
+  semver `X.Y.Z` blocks `<= V` and skips `> V`, `Backlog` never blocks; owner-only
+  deferral; close milestone `V` after publication) in `owner-escalation`
+  (`SKILL.md` and `references/worked-rulings-and-gates.md`) and `ticket-delivery`,
+  and document the GitHub milestone CLI adapter (list, create, assign/edit/clear,
+  numeric semver release-readiness audit, and close) in
+  `skills/ticket-delivery/references/github-workflow.md` (`#114`).
 - Skills: add the on-demand, read-only `status-report` skill (`skills/status-report/SKILL.md`
   and `skills/status-report/references/worked-status-report.md`) across Codex, Claude Code,
   and Antigravity, providing a sticky session goal (updated only on explicit owner pivots and

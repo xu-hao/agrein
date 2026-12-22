@@ -2,9 +2,9 @@
 name: owner-escalation
 description: >-
   Use when an unsettled product or policy rule needs an owner decision, when
-  checking explicit approval before a deployment, release, upload, host
-  installation, or state reset, or when writing a full four-section decision or
-  incident handoff.
+  checking milestone release readiness or explicit approval before a deployment,
+  release, upload, host installation, or state reset, or when writing a full
+  four-section decision or incident handoff.
 ---
 
 # Owner escalation
@@ -56,6 +56,34 @@ specific operation**:
   session, execute within that scope without asking again.
 - Otherwise prepare and validate the concrete artifact, continue independent
   authorized work, and stop cleanly at the approval boundary.
+
+## Gate releases on milestone readiness
+
+Before starting or cutting release `V`, audit open issues in the configured
+tracker (excluding the release's own tracking issue) in addition to securing
+explicit owner approval for release `V`. Each open issue carries **at most one
+milestone** (for example, a GitHub milestone), giving three mutually exclusive
+states:
+
+1. **No milestone (empty):** untriaged (such as a newly filed bug or request).
+   **Blocks** cutting release `V` until closed or triaged by the owner so fresh
+   issues are never silently skipped.
+2. **Semver milestone (`X.Y.Z`, e.g., `0.18.0`, `0.19.0`):** planned for that
+   specific release. **Blocks** release `V` if `<= V`; does **not** block
+   release `V` if `> V` (and automatically surfaces as the planned queue when
+   that version starts).
+3. **`Backlog` milestone:** explicitly triaged by the owner as unscheduled.
+   **Never** blocks a release and avoids inventing fake version numbers.
+
+- **Owner-only deferral:** only the owner defers an open issue to a future
+  version milestone (`> V`) or `Backlog`. Workers and coordinators never
+  self-defer an issue to unblock a release; escalate blocking open issues to the
+  owner instead.
+- **Release cleanup:** close milestone `V` once release `V` publishes.
+
+See [worked rulings, approval gates, and handoffs](references/worked-rulings-and-gates.md)
+for a worked release-readiness audit and [ticket-delivery](../ticket-delivery/SKILL.md)
+for tracker-specific milestone commands.
 
 ## Complete four-section decision and incident handoffs
 
