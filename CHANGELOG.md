@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **Breaking:** replace `workstream-coordinator` and the separate workstream layer
+  with a four-level coordination hierarchy (`portfolio-coordinator` ->
+  `project-coordinator` -> recursive `epic-queue` -> `ticket-delivery`), shipping
+  eight shared skills across Codex, Claude Code, and Antigravity (`#116`).
+  `portfolio-coordinator` (`skills/portfolio-coordinator/SKILL.md` and
+  `references/portfolio-coordination.md`) is now the single thin front-door agent
+  across all of an owner's projects: it accepts requests for any project,
+  delegates each project to at most one active `project-coordinator` (supporting
+  nested subagents, peer coordinator sessions, and parent-relay or single-project
+  fallback without claiming unavailable delegation), maintains a resumable
+  portfolio registry, coordinates cross-project dependencies, batches
+  `owner-escalation` gates, rolls up on-demand cross-project `status-report`s,
+  and supports `handoff`. `project-coordinator`
+  (`skills/project-coordinator/SKILL.md` and `references/github-projects.md`)
+  coordinates one project (a coherent product, repository, or multi-repo suite
+  sharing a tracker or GitHub Project, release cadence, and contributor rules),
+  returns out-of-project requests without starting them, audits milestone release
+  readiness, and dispatches `epic-coordinator`, `leaf-worker`, and `reviewer`
+  roles. Multi-epic initiatives inside a project are modeled as nested epics
+  (parent epic -> child sub-epics via native `sub_issues`) under `epic-queue`.
+  Updated `AGENTS.snippet.md`, `README.md`, `AGENTS.md`, manifests,
+  `scripts/check-plugins.py` (`SKILL_COUNT = 8`), `tests/test_plugin_package.py`,
+  and canonical docs.
 - Skills: own three-state milestone-based release readiness (empty = untriaged/blocks,
   semver `X.Y.Z` blocks `<= V` and skips `> V`, `Backlog` never blocks; owner-only
   deferral; close milestone `V` after publication) in `owner-escalation`

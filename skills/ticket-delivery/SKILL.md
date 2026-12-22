@@ -44,44 +44,64 @@ search open tickets before filing duplicates.
 
 ## Delegate or execute by session role
 
-1. **Top-level session:** default implementation intake to
-   `workstream-coordinator`, including the
-   first request and later arrivals, unless explicitly instructed otherwise.
-   Worker roles come from their assignment. Name the role and owning ticket or
-   epic in each delegation brief, and assign the ticket in the tracker when you
-   dispatch the worker. When the host supports subagent delegation, delegate
-   non-trivial implementation, bug-fix, and independent-review tickets—including
-   single tickets and cross-repo tasks, not only multi-ticket epics—to a
-   dedicated subagent worker instead of executing them inline. Keep inline
-   execution in the top-level session strictly bounded to:
+1. **Top-level session:** default implementation intake across all of an owner's
+   projects to [portfolio-coordinator](../portfolio-coordinator/SKILL.md) (or to
+   [project-coordinator](../project-coordinator/SKILL.md) when a session is
+   explicitly scoped to a single project), including the first request and later
+   arrivals, unless explicitly instructed otherwise. Delegated sessions take
+   their role from their explicit assignment across the four-level hierarchy
+   (`portfolio-coordinator` -> `project-coordinator` -> recursive `epic-queue`
+   -> `ticket-delivery`), using four delegated roles:
+   - `project-coordinator` — coordinates one project's live tracker, milestones,
+     top-level epics, and standalone tickets under
+     [project-coordinator](../project-coordinator/SKILL.md);
+   - `epic-coordinator` — coordinates an epic (including a parent epic grouping
+     child sub-epics, or a child sub-epic) under
+     [epic-queue](../epic-queue/SKILL.md);
+   - `leaf-worker` — executes one assigned leaf ticket end-to-end directly; and
+   - `reviewer` — reviews a ready change review independently without editing.
+
+   Name the explicit role and owning project, epic, or ticket in each delegation
+   brief, and assign the ticket or epic in the tracker when you dispatch its
+   worker. When the host supports subagent delegation, delegate non-trivial
+   implementation, bug-fix, and independent-review work—including single tickets
+   and cross-repo tasks, not only multi-ticket epics—to a dedicated subagent
+   instead of executing it inline. Keep inline execution in a top-level
+   coordinator session strictly bounded to:
    - read-only questions, repository inspection, and on-demand session status,
      progress, or ETA checks under [status-report](../status-report/SKILL.md);
-   - filing, triaging, parenting, or maintaining tickets;
+   - filing, triaging, parenting, routing, or maintaining tickets and
+     milestones;
    - foreground product/policy rulings and live-operation approvals under
      [owner-escalation](../owner-escalation/SKILL.md); and
    - explicit single-session requests from the owner, or hosts without subagent
      delegation (report the missing capability and settle an inline or sequential
      plan instead of claiming delegation occurred).
-2. **Assigned leaf-ticket worker or reviewer:** do the task yourself. A leaf
-   worker executes its ticket end-to-end directly—worktree setup, behavioral
-   verification, tracker updates, change review, repository gates, landing, and
-   cleanup. Use in-process helper subagents (Claude Code `Agent`, Codex
-   `spawn_agent`, or your host's equivalent) however they help, but do not
+2. **Assigned `leaf-worker` or `reviewer`:** do the task yourself. A
+   `leaf-worker` executes its ticket end-to-end directly—worktree setup,
+   behavioral verification, tracker updates, change review, repository gates,
+   landing, and cleanup. Use in-process helper subagents (Claude Code `Agent`,
+   Codex `spawn_agent`, or your host's equivalent) however they help, but do not
    launch separate CLI agents (`claude -p`, `codex exec`, `agy -p`).
    Operational limits set in a worker's or reviewer's brief apply only to the
-   ticket, epic, or review named in that brief—never treat them as general
-   project rules or contracts, carry them into edited repository instructions
-   or tests, or apply them to other tickets or unrelated work. When the
-   ticket requires an
+   project, epic, ticket, or review named in that brief—never treat them as
+   general project rules or contracts, carry them into edited repository
+   instructions or tests, or apply them to other tickets or unrelated work. When
+   the ticket requires an
    [independent review](references/independent-review.md) under a coordinator,
-   hand back the ready change review (stable reference, head commit SHA, and check log summary) so
-   the coordinator dispatches a separate reviewer before landing.
-3. **Assigned epic or interior multi-ticket subagent:** act as a
-   **sub-coordinator** under [epic-queue](../epic-queue/SKILL.md)—owning the configured
-   parent/child wiring, dependency DAG derivation, and delegation of ready frontier
-   child subtickets to dedicated workers, while escalating unsettled
-   product/policy rulings and live-operation approvals up to its parent
-   coordinator (or the owner).
+   hand back the ready change review (stable reference, head commit SHA, and
+   check log summary) so the coordinator dispatches a separate `reviewer` before
+   landing.
+3. **Assigned `project-coordinator` or `epic-coordinator`:** a
+   `project-coordinator` reconciles its single assigned project and dispatches
+   top-level epics, standalone `leaf-worker`s, and `reviewer`s under
+   [project-coordinator](../project-coordinator/SKILL.md); an `epic-coordinator`
+   runs [epic-queue](../epic-queue/SKILL.md) for its assigned parent epic or
+   child sub-epic—owning direct parent/child wiring, dependency DAG derivation,
+   and delegation of ready frontier children (or returning prepared child briefs
+   to its parent coordinator when the host restricts nested subagent spawning),
+   while escalating unsettled product/policy rulings and live-operation approvals
+   upward.
 
 ## Isolate in a ticket worktree
 

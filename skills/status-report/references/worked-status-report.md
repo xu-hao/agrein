@@ -143,3 +143,46 @@ are landed on `origin/main` and closed.
 - **Main risk:** Sphinx theme behavior under offline build requiring an extra
   test iteration (+10–15 min).
 ```
+
+## 4. Portfolio-level cross-project rollup
+
+A `portfolio-coordinator` session is coordinating two projects (`Public API` in
+`<org>/<api-repo>` and `Billing` in `<org>/<billing-repo>`). The owner asks:
+"Give me a status report across all active projects."
+
+```markdown
+### What this session is about
+Ship the `Public API` line-item v2 schema epic (`#12`) and `0.4.0` release
+readiness alongside the `Billing` CSV export crash fix (`#31`) and v2
+invoice-rounding adoption (`#34`). 100% done means all three work items are
+merged on their project default branches and `Public API` `0.4.0` is audited and
+ready for owner release approval.
+
+### Where we are — 53% (1.6 / 3 equal deliverable units across 2 projects)
+- **Project `Public API` (`<org>/<api-repo>`, `pc-public-api`):**
+  - Epic `#12 — publish invoice line-item v2 schema`: **0.6 / 1.0 (in review,
+    partial credit capped)** — verified PR #19 open with passing gate;
+    independent review running.
+- **Project `Billing` (`<org>/<billing-repo>`, `pc-billing`):**
+  - `#31 — fix CSV export crash on empty tax row`: **1.0 / 1.0 (done)** —
+    verified merged on `main` and issue closed.
+  - `#34 — adopt line-item v2 schema in invoice totals`: **0.0 / 1.0 (blocked on
+    cross-project prerequisite)** — read-only v2 schema probe finished; code
+    implementation waits on `Public API` `#12` landing.
+- **Verified vs. unverified:** both project trackers, PR #19 gate status, and
+  `Billing` `main` commits verified live.
+- **Drift / stalls noticed:** none; `Billing` `#34` is intentionally held on the
+  recorded cross-project edge from `Public API` `#12`, and `Public API` `0.4.0`
+  has 0 untriaged or `<= 0.4.0` open blockers outside `#12`.
+
+### How long to complete — 30–50 min active execution + owner approval wait for 0.4.0
+- **Active execution (30–50 min):**
+  - Critical path runs sequentially through `Public API` `#12` review + landing
+    (10–15 min) followed by `Billing` `#34` implementation, gate, and landing
+    (20–35 min). `Public API` `0.4.0` milestone audit verification overlaps
+    `Billing` `#34`.
+- **External / owner wait:** cutting `Public API` `0.4.0` after `#12` merges
+  waits on explicit per-operation owner approval (`owner-escalation`).
+- **Main risk:** `Public API` `#12` review requesting a schema field adjustment
+  that changes `Billing` `#34`'s adapter (+15–25 min).
+```
