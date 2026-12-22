@@ -1,30 +1,40 @@
 ---
 name: epic-queue
 description: >-
-  Use when decomposing multi-ticket or cross-repo work, managing an epic
-  queue, wiring the configured tracker’s parent and child relationships, deriving an
-  explicit dependency DAG, clustering bug bursts by root cause before dispatch,
-  or coordinating leaf workers and epic sub-coordinators across ready frontier
-  tickets.
+  Use when decomposing multi-ticket, nested-epic, or cross-repo work, managing
+  an epic queue, wiring the configured tracker’s parent and child relationships
+  (including parent epics grouping child sub-epics), deriving an explicit
+  dependency DAG, clustering bug bursts by root cause before dispatch, or
+  coordinating leaf workers and epic sub-coordinators across ready frontier
+  nodes.
 ---
 
 # Epic queue
 
-Use within an epic to coordinate its multi-ticket or cross-repo work, when a
-repository requires every non-epic ticket to belong to a parent epic, or when a
-subagent is assigned an epic or interior multi-ticket node to run as a
-sub-coordinator. The explicit assignment determines a delegated worker's role.
-Default top-level implementation intake, including first and later requests,
-and prioritization across a workstream's epics belong to
-[workstream-coordinator](../workstream-coordinator/SKILL.md). Single
-non-trivial tickets also delegate from top-level sessions to a dedicated leaf
-worker under [ticket-delivery](../ticket-delivery/SKILL.md).
+Use within an epic—recursively across nested epics as well as single-level
+epics—to coordinate its multi-ticket or cross-repo work, when a repository
+requires every non-epic ticket to belong to a parent epic, or when a subagent is
+assigned an epic or interior multi-ticket node to run as an `epic-coordinator`.
+Multi-epic initiatives inside a project are modeled as **nested epics**: a
+**parent epic** groups multiple related **child sub-epics** (and/or standalone
+child tickets) using native tracker parent/child links (`sub_issues` on GitHub),
+replacing the retired workstream layer.
+
+The explicit assignment determines a delegated worker's role. Default top-level
+intake across all of an owner's projects belongs to
+[portfolio-coordinator](../portfolio-coordinator/SKILL.md), and project-level
+triage, milestone readiness, and prioritization across one project's top-level
+epics and standalone tickets belong to
+[project-coordinator](../project-coordinator/SKILL.md). Single non-trivial
+standalone tickets delegate to a dedicated `leaf-worker` under
+[ticket-delivery](../ticket-delivery/SKILL.md).
 
 ## Establish and verify the owning hierarchy
 
-1. Organize multi-ticket work under one owning epic in the configured tracker.
-   Use and verify native parent/child links where available; a checklist or
-   cross-link alone does not establish a native relationship.
+1. Organize multi-ticket or multi-epic initiative work under one owning epic in
+   the configured tracker, attaching child sub-epics and leaf child tickets via
+   verified native parent/child links where available; a checklist or cross-link
+   alone does not establish a native relationship.
 2. Find or create the owning epic first, then attach each child before execution.
    Cite stable, unambiguous ticket references plus a sentence describing the work.
    For GitHub’s numeric attachment and exact verification commands, see the
@@ -96,18 +106,20 @@ the merge queue.
    agents (`claude -p`, `codex exec`, `agy -p`) are not. When an independent
    review is required, the leaf worker hands back its ready change review for the
    coordinator to dispatch a separate reviewer, and lands after a clean verdict.
-3. **Assigned epic or interior multi-ticket subagent (sub-coordinator):** when a
-   subagent is assigned an epic or interior multi-ticket node rather than a leaf
-   ticket, it checks the epic's assignee like any worker before starting, then
-   acts as a **sub-coordinator** under `epic-queue`: owning its
-   parent/child wiring, dependency DAG derivation, and delegation of ready frontier
-   child subtickets to dedicated workers (or reporting child briefs back to its
-   parent coordinator if the host restricts nested subagent spawning). It
-   escalates unsettled product/policy rulings and live-operation approvals up to
-   its parent coordinator/owner through
+3. **Assigned epic or interior multi-ticket subagent (`epic-coordinator`):**
+   when a subagent is assigned a parent epic, child sub-epic, or interior
+   multi-ticket node rather than a leaf ticket, it checks the epic's assignee
+   like any worker before starting, then acts as an `epic-coordinator`
+   (sub-coordinator) under `epic-queue`: owning its direct parent/child wiring,
+   dependency DAG derivation across child sub-epics and child tickets, and
+   delegation of ready frontier children to dedicated `epic-coordinator`s or
+   `leaf-worker`s (or returning prepared child briefs to its parent
+   `project-coordinator` or `portfolio-coordinator` if the host restricts nested
+   subagent spawning). It escalates unsettled product/policy rulings and
+   live-operation approvals up to its parent coordinator/owner through
    [owner-escalation](../owner-escalation/SKILL.md).
-4. **Coordinator boundary and delta-only handbacks:** a top-level coordinator or
-   epic sub-coordinator owns its DAG, ready frontier, review dispatch, and
+4. **Coordinator boundary and delta-only handbacks:** a `project-coordinator` or
+   `epic-coordinator` owns its DAG, ready frontier, review dispatch, and
    escalations; it does not collect worker diffs into one worktree or become a
    change-landing bottleneck, and it pauses affected downstream nodes when a worker
    uncovers an unsettled product rule. After the initial status summary, wakeups

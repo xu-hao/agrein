@@ -17,13 +17,14 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = {
+    "portfolio-coordinator",
+    "project-coordinator",
     "ticket-delivery",
     "epic-queue",
     "bug-investigation",
     "owner-escalation",
     "status-report",
     "handoff",
-    "workstream-coordinator",
 }
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json")
 CHECK_DEPENDENCIES = {"pytest", "pyyaml", "markdown-it-py", "sphinx", "myst-parser", "furo"}
@@ -70,6 +71,11 @@ def test_manifest_contract(manifest):
 def test_manifests_declare_one_release_version():
     versions = {manifest: load_json(ROOT / manifest)["version"] for manifest in MANIFESTS}
     assert len(set(versions.values())) == 1, versions
+    descriptions = {manifest: load_json(ROOT / manifest)["description"] for manifest in MANIFESTS}
+    claude_marketplace = load_json(ROOT / ".claude-plugin" / "marketplace.json")
+    descriptions[".claude-plugin/marketplace.json"] = claude_marketplace["description"]
+    descriptions[".claude-plugin/marketplace.json#plugins[0]"] = claude_marketplace["plugins"][0]["description"]
+    assert len(set(descriptions.values())) == 1, descriptions
 
 
 def test_sphinx_release_is_read_from_the_manifest():
@@ -203,14 +209,26 @@ def test_skill_and_reference_relative_links_resolve(document):
 
 # Workflow hand-offs between skills and progressive references, as parsed links.
 SKILL_LINK_GRAPH = {
+    "portfolio-coordinator": {
+        "project-coordinator", "epic-queue", "ticket-delivery",
+        "owner-escalation", "status-report", "handoff",
+        "references/portfolio-coordination.md",
+    },
+    "project-coordinator": {
+        "portfolio-coordinator", "epic-queue", "ticket-delivery",
+        "owner-escalation", "status-report", "handoff",
+        "references/github-projects.md",
+    },
     "ticket-delivery": {
+        "portfolio-coordinator", "project-coordinator",
         "epic-queue", "bug-investigation", "owner-escalation", "status-report",
         "handoff", "references/worktrees-and-cleanup.md",
         "references/independent-review.md", "references/github-workflow.md",
     },
     "epic-queue": {
+        "portfolio-coordinator", "project-coordinator",
         "bug-investigation", "owner-escalation", "ticket-delivery",
-        "workstream-coordinator", "references/github-sub-issues.md",
+        "references/github-sub-issues.md",
         "references/coordination.md",
     },
     "bug-investigation": {"owner-escalation", "ticket-delivery"},
@@ -218,18 +236,16 @@ SKILL_LINK_GRAPH = {
         "ticket-delivery", "handoff", "references/worked-rulings-and-gates.md",
     },
     "status-report": {
+        "portfolio-coordinator", "project-coordinator",
         "ticket-delivery", "owner-escalation", "handoff",
-        "workstream-coordinator", "references/worked-status-report.md",
+        "references/worked-status-report.md",
     },
     "handoff": {
+        "portfolio-coordinator", "project-coordinator",
         "ticket-delivery",
         "owner-escalation",
         "status-report",
         "references/worked-handoff.md",
-    },
-    "workstream-coordinator": {
-        "ticket-delivery", "epic-queue", "owner-escalation", "status-report",
-        "handoff", "references/github-projects.md",
     },
 }
 
@@ -285,6 +301,9 @@ def test_agents_snippet_is_concise_and_matches_readme_byte_for_byte():
     assert len(text.splitlines()) <= 10 and len(raw) <= 800
     # Paste-ready: no HTML comment (managed block) delimiters.
     assert "<!--" not in text and "-->" not in text
+    for skill in SKILLS:
+        assert re.search(rf"\b{re.escape(skill)}\b", text), f"AGENTS.snippet.md missing {skill}"
+    assert "workstream-coordinator" not in text
     readme = fences(ROOT / "README.md", "text")
     assert len(readme) == 1
     assert readme[0].content.encode("utf-8") == raw
@@ -307,6 +326,21 @@ def test_quickstart_includes_canonical_agents_snippet():
     (include,) = fences(quickstart, "{literalinclude} ../AGENTS.snippet.md")
     assert include.content == ":language: text\n"
     assert (quickstart.parent / "../AGENTS.snippet.md").resolve() == SNIPPET
+
+
+def test_quickstart_lists_native_invocations_for_every_skill():
+    text = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8")
+    for skill in SKILLS:
+        assert f"`${skill}`" in text
+        assert f"`/agrein:{skill}`" in text
+        assert f"`/{skill}`" in text
+    assert "workstream-coordinator" not in text
+
+
+def test_howhard_description_stays_within_limit_and_drops_removed_skill():
+    text = (ROOT / ".howhard-description").read_text(encoding="utf-8").strip()
+    assert 0 < len(text) <= 1000
+    assert re.search(r"\bworkstream\b", text, re.IGNORECASE) is None
 
 
 def test_contributor_symlink_resolves_to_canonical_instructions():
@@ -344,13 +378,14 @@ if strict:
     assert snippet.read_bytes() == (Path.cwd() / "AGENTS.snippet.md").read_bytes()
     assert (root / ".antigravity-plugin" / "plugin.json").is_file()
     assert {p.parent.name for p in root.glob("skills/*/SKILL.md")} == {
+        "portfolio-coordinator",
+        "project-coordinator",
         "ticket-delivery",
         "epic-queue",
         "bug-investigation",
         "owner-escalation",
         "status-report",
         "handoff",
-        "workstream-coordinator",
     }
     if case == "strict-exit":
         sys.exit(8)
@@ -366,7 +401,7 @@ if case == "strict-warning" and strict:
     findings = [{"severity": "warning", "message": "ignored payload field"}]
 if case == "strict-error" and strict:
     findings = [{"severity": "error", "message": "rejected payload"}]
-count = 7
+count = 8
 if (case == "checkout-count" and not strict) or (case == "strict-count" and strict):
     count = 4
 hooks_count = 0

@@ -2,21 +2,23 @@
 
 ## Recording the epic dependency DAG
 
-Summarize three buckets in the epic body or tracking note before dispatching,
-derived from actual contract, code, and state prerequisites rather than prose
-list position:
+A parent epic may group multiple related **child sub-epics** (replacing a
+separate workstream layer) alongside standalone child tickets via native tracker
+parent/child links (`sub_issues` on GitHub). Summarize three buckets in the epic
+body or tracking note before dispatching, derived from actual contract, code,
+and state prerequisites rather than prose list position:
 
 - **Upfront read-only probes & foreground rulings:** read-only feasibility probes
   and canonical-contract derivations runnable immediately in parallel against
   `main` while upstream code builds, vs. unsettled product or policy rulings
   handled sequentially in the foreground.
-- **Ready DAG frontier:** interior and leaf subtickets whose upstream contract
-  and code prerequisites are on `main` and whose product decisions are settled
-  (treating disjoint edits to a shared index, schema, or registry file as
-  mergeable rather than blocking edges).
-- **Blocked downstream nodes:** subtickets waiting on named prerequisite edges
-  (upstream contract/code tickets or unsettled owner rulings), never merely a
-  later slot in a narrative `A -> B -> C` list.
+- **Ready DAG frontier:** child sub-epics, interior nodes, and leaf subtickets
+  whose upstream contract and code prerequisites are on `main` and whose product
+  decisions are settled (treating disjoint edits to a shared index, schema, or
+  registry file as mergeable rather than blocking edges).
+- **Blocked downstream nodes:** child sub-epics and subtickets waiting on named
+  prerequisite edges (upstream contract/code tickets or unsettled owner
+  rulings), never merely a later slot in a narrative `A -> B -> C` list.
 
 Whenever `main` advances, recompute these buckets to promote newly unblocked
 frontier nodes and check commit ancestry (`git merge-base --is-ancestor` against
@@ -35,14 +37,17 @@ brief covering the explicit assignment that determines the worker's role
   you dispatch it. The worker checks the assignee before starting (stopping and
   reporting if it names someone else) and updates it when it hands the ticket off
   or parks it.
-- **Role:** whether the subagent is an assigned **leaf-ticket worker**
+- **Role:** whether the subagent is an assigned **`leaf-worker`**
   (executes its single ticket end-to-end itself; in-process helper subagents are
   fine, separate CLI agents are not),
   an **upfront read-only probe** (reports findings and candidate rulings without
-  editing), or an **epic / interior sub-coordinator** (wires child relationships,
-  derives its dependency DAG, delegates ready frontier subtickets to dedicated
-  workers, and escalates unsettled product/policy rulings up to its parent
-  coordinator/owner).
+  editing), a **`reviewer`** (performs an independent review without editing), or
+  an **`epic-coordinator`** (wires and verifies direct child sub-epics and child
+  tickets, derives its dependency DAG, delegates ready frontier children to
+  dedicated `epic-coordinator`s or `leaf-worker`s—or returns prepared child
+  briefs to its parent `project-coordinator` or `portfolio-coordinator` when
+  nested subagent spawning is restricted—and escalates unsettled product/policy
+  rulings upward).
 - **Settled contract:** observable before/after behavior, allowed scope, and
   resolved upstream dependencies.
 - **Isolation namespace:** exact worktree, branch, environment, log, and scratch
