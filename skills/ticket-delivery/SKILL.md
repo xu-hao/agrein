@@ -33,7 +33,8 @@ search open tickets before filing duplicates.
 3. Cite every ticket with a stable, unambiguous tracker reference or URL plus
    one sentence describing the actual work; never use a bare number or title.
    Follow the project’s configured tracker and change review workflow. For
-   GitHub commands (including the assignee) and closure syntax, see the
+   GitHub commands (including assignees, milestones, and release-readiness
+   audits) and closure syntax, see the
    [GitHub workflow](references/github-workflow.md).
 4. For multi-ticket work, cross-repo coordination, or repositories that require
    parent epics, attach and schedule with [epic-queue](../epic-queue/SKILL.md).
@@ -122,7 +123,13 @@ removal.
    its current behavior has no open blocking findings. Deployments,
    tags/releases, package-index uploads, live host/service installations, and
    state resets require separate per-operation approval under
-   [owner-escalation](../owner-escalation/SKILL.md).
+   [owner-escalation](../owner-escalation/SKILL.md). Before starting release `V`,
+   also audit open tracker issues (excluding the release's own issue) by their
+   single milestone: untriaged issues with no milestone and issues in a semver
+   milestone `<= V` block release `V`, while semver milestones `> V` and
+   `Backlog` do not. Only the owner may defer an open issue to a future version
+   milestone or `Backlog`—workers and coordinators never self-defer an issue to
+   unblock a release—and milestone `V` is closed once release `V` publishes.
 4. After landing, verify the commit on `origin/main` and ticket closure, confirm
    the worktree has no uncommitted changes, check patch equivalence with
    `git cherry origin/main` so squash-merged branches are handled accurately, and

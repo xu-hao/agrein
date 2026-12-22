@@ -16,8 +16,9 @@ adapter, not a prerequisite:
   reviewers, do their task themselves (in-process helper subagents are fine;
   separate CLI agents are not), captures complete test logs without truncating
   pipes, gets an independent review before landing design, contract, or large
-  changes, lands through the configured review gate and closure convention, cleans up
-  safely with `git cherry`, and closes with a concise handoff.
+  changes, gates releases on three-state milestone readiness and owner-only
+  deferral, lands through the configured review gate and closure convention,
+  cleans up safely with `git cherry`, and closes with a concise handoff.
 - [Worktrees and cleanup](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/references/worktrees-and-cleanup.md)
   covers ticket-scoped isolation paths, full-log capture, and squash-safe cleanup.
 - [Independent review before landing](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/references/independent-review.md)
@@ -37,7 +38,9 @@ adapter, not a prerequisite:
 - [Coordination details](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/references/coordination.md)
   covers forge-neutral DAG frontier buckets, ancestry checks, and worker briefs.
 - [GitHub workflow adapter](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/references/github-workflow.md)
-  covers GitHub issue and PR commands, `Closes #N`, and closure verification.
+  covers GitHub issue, assignee, milestone, and PR commands, numeric semver
+  release-readiness audits, milestone closure, `Closes #N`, and closure
+  verification.
 - [bug-investigation](https://github.com/xu-hao/agrein/blob/main/skills/bug-investigation/SKILL.md)
   clusters simultaneous bug tickets by failure signature and code path before
   dispatching fixes, measures and reproduces defects before editing, steps back
@@ -47,10 +50,12 @@ adapter, not a prerequisite:
 - [owner-escalation](https://github.com/xu-hao/agrein/blob/main/skills/owner-escalation/SKILL.md)
   reserves owner prompts for unsettled product/policy rules, presents standalone
   jargon-free choices with exact before/after states and option costs, enforces
-  per-operation live approval gates, and structures four-section decision handoffs.
+  per-operation live approval gates and three-state milestone release readiness
+  (with owner-only deferral and post-release milestone closure), and structures
+  four-section decision handoffs.
 - [Worked rulings, approval gates, and handoffs](https://github.com/xu-hao/agrein/blob/main/skills/owner-escalation/references/worked-rulings-and-gates.md)
-  provides a complete worked question, the live-operation approval table, and
-  handoff examples.
+  provides a complete worked question, the live-operation approval table, a
+  worked release-readiness milestone audit, and handoff examples.
 - [status-report](https://github.com/xu-hao/agrein/blob/main/skills/status-report/SKILL.md)
   answers on-demand requests for a session status report, percentage completion,
   or remaining time/ETA without modifying files, dispatching workers, starting
