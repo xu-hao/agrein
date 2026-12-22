@@ -40,12 +40,12 @@ they do not install the plugin or call a live agent. Run:
 ./scripts/check
 ```
 
-Where `agc` is available, coordinate the same gate. `agc` takes its resource claims and gate
-command from `agcoord.toml`:
+Where `agc` is available, coordinate the same gate inside the repository's toolchain image
+(`.agcoord/Dockerfile`, no local virtualenv, `PATH=...`, or `--no-overflow` needed). `agc`
+takes its resource claims and gate command from `agcoord.toml`:
 
 ```sh
-PATH="/var/tmp/agrein-N-venv/bin:$PATH" agc run --no-overflow \
-  --label "agrein-N-check" -- ./scripts/check
+agc run --label "agrein-N-check" -- ./scripts/check
 ```
 
 The gate runs `python -m pytest -q`, `python scripts/check-plugins.py`, and
@@ -74,8 +74,7 @@ An explicit authorization already given for the specific operation remains valid
 Where available, run one guarded landing with the same gate:
 
 ```sh
-PATH="/var/tmp/agrein-N-venv/bin:$PATH" agc land PR_NUMBER --no-overflow \
-  --label "agrein-N-land" -- ./scripts/check
+agc land PR_NUMBER --label "agrein-N-land"
 ```
 
 After merge, verify the commit on `origin/main` and ticket closure, check
