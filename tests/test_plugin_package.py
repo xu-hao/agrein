@@ -520,3 +520,37 @@ def test_check_executes_every_required_stage(tmp_path):
         ["scripts/check-plugins.py"],
         ["-m", "sphinx", "-W", "--keep-going", "-b", "html", "docs", "docs/_build/html"],
     ]
+
+
+def test_agcoord_local_image_contract() -> None:
+    import tomllib
+
+    agcoord_toml = tomllib.loads((ROOT / "agcoord.toml").read_text(encoding="utf-8"))
+    gate = agcoord_toml["gate"]
+    assert gate["command"] == ["bash", "scripts/check"]
+    assert gate["local_image"] is True
+    assert "no_overflow" not in gate
+    assert "environment" not in gate
+
+    gate_resources = gate["resources"]
+    assert gate_resources["cpu"] >= 2
+    assert gate_resources["memory"]
+    assert gate_resources["tmpfs"]
+    assert gate_resources["tmpfs_inodes"] >= 65536
+
+    run_cfg = agcoord_toml["run"]
+    assert run_cfg["local_image"] is True
+    assert "no_overflow" not in run_cfg
+    run_resources = run_cfg["resources"]
+    assert run_resources["tmpfs"]["default"]
+    assert run_resources["tmpfs_inodes"]["default"] >= 65536
+
+    overflow = json.loads((ROOT / ".agcoord" / "overflow.json").read_text(encoding="utf-8"))
+    assert overflow == {"dockerfile": ".agcoord/Dockerfile", "context": "."}
+
+    dockerfile = (ROOT / ".agcoord" / "Dockerfile").read_text(encoding="utf-8")
+    assert "FROM python:3.12-slim" in dockerfile
+    assert "COPY requirements-check.txt" in dockerfile
+    assert "COPY . " not in dockerfile
+    assert "/usr/local/bin/claude" in dockerfile
+    assert "/usr/local/bin/agy" in dockerfile
