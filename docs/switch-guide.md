@@ -4,7 +4,10 @@ agrein 0.8.0 is the last release that shipped the `agrein` CLI, and the last one
 0.9.0 on, agrein is a plugin only: there is no `agrein` command, no Python package, and no
 lifecycle hooks. Ticket ownership still comes from the tracker's assignee. (0.11.0 later
 expanded the plugin to eight shared skills, replacing `workstream-coordinator` with
-`portfolio-coordinator` and `project-coordinator` and adding `status-report`.)
+`portfolio-coordinator` and `project-coordinator` and adding `status-report`;
+unreleased changes after 0.11.0 subsequently removed `portfolio-coordinator`
+in favor of proportional three-layer intake, leaving portfolio coordination to
+the optional `portula` companion.)
 
 Coordinator continuity across hosts moved to the optional [portula](https://github.com/xu-hao/portula)
 companion. Portula keeps its own state, and nothing migrates from agrein's state, so start

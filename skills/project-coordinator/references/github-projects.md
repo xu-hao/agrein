@@ -21,12 +21,15 @@ repository/epic context when the Project already provides them.
    repository issue tracker before creating anything.
 2. Classify each item or request as a duplicate/update, continuation of an
    existing epic, child sub-epic or subticket under a parent epic, standalone
-   ticket, new top-level epic in this project, or **out-of-project**. Do not
-   start an out-of-project item: if the shared board has a `Project` field, tag
-   the target project (without claiming the issue's assignee), and return the
-   item to [portfolio-coordinator](../../portfolio-coordinator/SKILL.md) (or
-   tell the owner which project owns it in a single-project session). For
-   in-project items, update or reuse the matching Project item and issue.
+   ticket, new top-level epic, or—in an explicitly scoped session—**out-of-project**.
+   In a standalone top-level session, you may coordinate items in another
+   repository alongside your current work by filing them in that repository's
+   tracker and dispatching workers. In an explicitly scoped session (for
+   example, under a parent coordinator brief), do not start an out-of-project
+   item: if the shared board has a `Project` field, tag the target project
+   (without claiming the issue's assignee), and return the item upward to the
+   parent coordinator (or tell the owner which project owns it). For in-scope
+   items, update or reuse the matching Project item and issue.
    Convert an accepted draft to an issue-backed item or create the repository
    issue and link it to the draft item so the relationship stays visible; for
    multi-epic initiatives inside the project, wire parent epic -> child sub-epic
@@ -75,12 +78,13 @@ dispatch its own `epic-coordinator` under
 `API v2 rollout` epic's active owner undisturbed. If capacity is full, keep the
 new epic visible as queued on the board with its next action and dependencies.
 
-The `Invoice tax rounding fix` belongs to the separate `Billing` project. If the
-board is shared across the organization and provides a `Project` field, set it
-to `Billing` without assigning yourself; return the request to
-`portfolio-coordinator` (or tell the owner it belongs to `Billing` so
-`portfolio-coordinator` routes it to `Billing`'s `project-coordinator`), and do
-not start it.
+The `Invoice tax rounding fix` belongs to the separate `Billing` project. In an
+explicitly scoped session, if the board is shared across the organization and
+provides a `Project` field, set it to `Billing` without assigning yourself,
+return the request to the parent coordinator (or tell the owner it belongs to
+`Billing`), and do not start it. In a standalone / unscoped top-level session,
+file the issue in `Billing`'s repository tracker and coordinate it alongside
+`Public API` in the same session.
 
 Record the `Public API` epics and their owners in your project snapshot, then
 reconcile against live GitHub Project and issue state on the next wakeup.

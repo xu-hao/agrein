@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking:** remove `portfolio-coordinator` (`SKILL_COUNT = 7`) and scope
+  `agrein` to proportional three-layer autonomy (`project-coordinator` ->
+  recursive `epic-queue` -> `ticket-delivery`) alongside `bug-investigation`,
+  `owner-escalation`, `status-report`, and `handoff` (`#121`).
+  - Size top-level intake proportionally: `ticket-delivery` (with
+    `bug-investigation` for defects) for a single ticket, `epic-queue` for one
+    multi-ticket feature or nested sub-epic hierarchy, and `project-coordinator`
+    for multiple concurrent epics/tickets, backlog triage, or milestone release
+    readiness.
+  - Clarify standalone vs. brief-scoped `project-coordinator` behavior: in an
+    unscoped top-level session, coordinate concurrent epics and tickets across
+    repositories without refusing cross-repo requests; when a parent coordinator
+    brief (such as an optional `portula` portfolio coordinator) assigns an
+    explicit project scope, stay strictly inside that scope and return
+    out-of-scope requests upward.
+  - Remove `skills/portfolio-coordinator/`, update `AGENTS.snippet.md`,
+    `AGENTS.md`, manifests, `scripts/check-plugins.py`,
+    `tests/test_plugin_package.py`, `README.md`, remaining skill references,
+    and canonical docs.
+
 ## 0.11.0 (2026-12-22)
 
 - Run `agc` gates and `agc run` jobs in the repository's self-contained

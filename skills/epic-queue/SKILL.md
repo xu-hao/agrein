@@ -20,11 +20,9 @@ Multi-epic initiatives inside a project are modeled as **nested epics**: a
 child tickets) using native tracker parent/child links (`sub_issues` on GitHub),
 replacing the retired workstream layer.
 
-The explicit assignment determines a delegated worker's role. Default top-level
-intake across all of an owner's projects belongs to
-[portfolio-coordinator](../portfolio-coordinator/SKILL.md), and project-level
-triage, milestone readiness, and prioritization across one project's top-level
-epics and standalone tickets belong to
+The explicit assignment determines a delegated worker's role. Multiple
+concurrent epics or standalone tickets, backlog triage, and milestone
+release-readiness work belong to
 [project-coordinator](../project-coordinator/SKILL.md). Single non-trivial
 standalone tickets delegate to a dedicated `leaf-worker` under
 [ticket-delivery](../ticket-delivery/SKILL.md).
@@ -114,8 +112,7 @@ the merge queue.
    dependency DAG derivation across child sub-epics and child tickets, and
    delegation of ready frontier children to dedicated `epic-coordinator`s or
    `leaf-worker`s (or returning prepared child briefs to its parent
-   `project-coordinator` or `portfolio-coordinator` if the host restricts nested
-   subagent spawning). It escalates unsettled product/policy rulings and
+   `project-coordinator` if the host restricts nested subagent spawning). It escalates unsettled product/policy rulings and
    live-operation approvals up to its parent coordinator/owner through
    [owner-escalation](../owner-escalation/SKILL.md).
 4. **Coordinator boundary and delta-only handbacks:** a `project-coordinator` or
