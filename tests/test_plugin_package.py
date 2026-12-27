@@ -298,6 +298,7 @@ def test_agents_snippet_is_concise_and_matches_readme_byte_for_byte():
     for skill in SKILLS:
         assert re.search(rf"\b{re.escape(skill)}\b", text), f"AGENTS.snippet.md missing {skill}"
     assert "workstream-coordinator" not in text
+    assert "portfolio-coordinator" not in text
     readme = fences(ROOT / "README.md", "text")
     assert len(readme) == 1
     assert readme[0].content.encode("utf-8") == raw
@@ -329,12 +330,14 @@ def test_quickstart_lists_native_invocations_for_every_skill():
         assert f"`/agrein:{skill}`" in text
         assert f"`/{skill}`" in text
     assert "workstream-coordinator" not in text
+    assert "portfolio-coordinator" not in text
 
 
 def test_howhard_description_stays_within_limit_and_drops_removed_skill():
     text = (ROOT / ".howhard-description").read_text(encoding="utf-8").strip()
     assert 0 < len(text) <= 1000
     assert re.search(r"\bworkstream\b", text, re.IGNORECASE) is None
+    assert "portfolio-coordinator" not in text
 
 
 def test_contributor_symlink_resolves_to_canonical_instructions():

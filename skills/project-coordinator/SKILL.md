@@ -66,12 +66,13 @@ truth over live state. Follow the project's configured tracker and delivery
 conventions and report any missing capability. When GitHub Projects is
 configured, use the [GitHub Projects reference](references/github-projects.md).
 
-## Reconcile and triage one project
+## Reconcile and triage live work
 
-1. **Reconcile live project state:** inspect open issues, top-level epics and
+1. **Reconcile live state:** inspect open issues, top-level epics and
    nested sub-epics, tracker assignees, milestones, queued items, blockers, open
-   change reviews (PRs/MRs), and recent updates across the project's
-   repositories and optional GitHub Project board. Confirm with each assignee
+   change reviews (PRs/MRs), and recent updates across the active
+   repositories (within the assigned project scope when delegated) and optional
+   GitHub Project board. Confirm with each assignee
    before redispatching work whose status or ownership is unclear. Preserve
    settled ownership; a wakeup or new request does not release an assignment.
 2. **Classify incoming work:** compare each incoming or routed request against
@@ -94,14 +95,14 @@ configured, use the [GitHub Projects reference](references/github-projects.md).
      project without starting work. Only when a request plausibly belongs to the
      assigned project and the boundary is uncertain, state that assumption to
      the parent coordinator or owner before starting so they can redirect it.
-4. **Maintain a resumable project snapshot:** record accepted and deferred work,
+4. **Maintain a resumable snapshot:** record accepted and deferred work,
    priority, status, assignee/owner, milestones, dependencies (including
-   cross-project prerequisites), and next action on the project tracker and
-   available board. Keep a compact resumable session snapshot naming the
-   project, its repositories/board, its sticky goal (including any explicit
-   owner pivots) and completion denominator, active epics and tickets with
-   owners, blockers, queued items, and pending owner decisions. Reconcile this
-   snapshot against live tracker state on every resume.
+   cross-repo or cross-project prerequisites), and next action on each tracker
+   and available board. Keep a compact resumable session snapshot naming the
+   scope (repositories/board), sticky goal (including any explicit owner pivots)
+   and completion denominator, active epics and tickets with owners, blockers,
+   queued items, and pending owner decisions. Reconcile this snapshot against
+   live tracker state on every resume.
 5. **Resolve conflicts and escalate rulings:** resolve priority or capacity
    conflicts within the project explicitly, and escalate unsettled
    product/policy rulings or per-operation live approvals upward through

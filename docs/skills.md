@@ -25,7 +25,7 @@ adapter, not a prerequisite:
   worker does not start a ticket someone else holds, and handoff or parking
   updates the assignee), requires top-level coordinator sessions on
   subagent-capable hosts to delegate non-trivial implementation, bug-fix, and
-  review work across the four-level hierarchy (`project-coordinator`,
+  review work across the three-layer hierarchy (`project-coordinator`,
   `epic-coordinator`, `leaf-worker`, `reviewer`) while assigned `leaf-worker`s
   execute directly in an isolated `git worktree` and, like `reviewer`s, do their
   task themselves (in-process helper subagents are fine; separate CLI agents are
@@ -74,7 +74,7 @@ adapter, not a prerequisite:
   provides a complete worked question, the live-operation approval table, a
   worked release-readiness milestone audit, and handoff examples.
 - [status-report](https://github.com/xu-hao/agrein/blob/main/skills/status-report/SKILL.md)
-  answers on-demand requests for a portfolio, project, epic, or single-ticket
+  answers on-demand requests for a project, multi-repo, epic, or single-ticket
   status report, percentage completion, or remaining time/ETA without modifying
   files, dispatching workers, starting waiters, or starting a handoff. It
   anchors a sticky session goal (updated only on explicit owner pivots and
@@ -86,8 +86,8 @@ adapter, not a prerequisite:
 - [Worked status reports](https://github.com/xu-hao/agrein/blob/main/skills/status-report/references/worked-status-report.md)
   provides worked examples for an active multi-ticket report with critical-path
   ETA and owner wait, an explicit owner pivot with denominator shift and
-  unbounded investigation, a handed-off continuation, and a portfolio-level
-  cross-project rollup.
+  unbounded investigation, a handed-off continuation, and a multi-epic /
+  multi-repo `project-coordinator` rollup.
 - [handoff](https://github.com/xu-hao/agrein/blob/main/skills/handoff/SKILL.md)
   hands a session's unfinished work to another agent when the owner asks to hand
   off or wrap up; with the optional portula companion it also covers automatic

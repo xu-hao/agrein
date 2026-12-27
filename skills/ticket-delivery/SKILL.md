@@ -58,8 +58,10 @@ search open tickets before filing duplicates.
 
    Delegated sessions take their role from their explicit assignment using four
    delegated roles:
-   - `project-coordinator` — coordinates one project's live tracker, milestones,
-     top-level epics, and standalone tickets under
+   - `project-coordinator` — coordinates multiple concurrent epics/tickets,
+     backlog triage, and milestone release readiness (open across repositories
+     in a standalone top-level session, or strictly within an assigned project
+     scope when delegated by a parent coordinator brief) under
      [project-coordinator](../project-coordinator/SKILL.md);
    - `epic-coordinator` — coordinates an epic (including a parent epic grouping
      child sub-epics, or a child sub-epic) under
@@ -99,7 +101,8 @@ search open tickets before filing duplicates.
    check log summary) so the coordinator dispatches a separate `reviewer` before
    landing.
 3. **Assigned `project-coordinator` or `epic-coordinator`:** a
-   `project-coordinator` reconciles its single assigned project and dispatches
+   `project-coordinator` reconciles its assigned project scope (or multiple
+   repositories in a standalone top-level session) and dispatches
    top-level epics, standalone `leaf-worker`s, and `reviewer`s under
    [project-coordinator](../project-coordinator/SKILL.md); an `epic-coordinator`
    runs [epic-queue](../epic-queue/SKILL.md) for its assigned parent epic or

@@ -112,8 +112,7 @@ the merge queue.
    dependency DAG derivation across child sub-epics and child tickets, and
    delegation of ready frontier children to dedicated `epic-coordinator`s or
    `leaf-worker`s (or returning prepared child briefs to its parent
-   briefs to its parent `project-coordinator` if the host restricts nested
-   subagent spawning). It escalates unsettled product/policy rulings and
+   `project-coordinator` if the host restricts nested subagent spawning). It escalates unsettled product/policy rulings and
    live-operation approvals up to its parent coordinator/owner through
    [owner-escalation](../owner-escalation/SKILL.md).
 4. **Coordinator boundary and delta-only handbacks:** a `project-coordinator` or
