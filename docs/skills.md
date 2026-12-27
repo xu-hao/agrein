@@ -1,39 +1,25 @@
 # Skills and native packaging
 
-All eight workflows use Agent Skills Markdown with YAML `name` and `description`
+All seven workflows use Agent Skills Markdown with YAML `name` and `description`
 frontmatter, keeping each skill scoped to one activation trigger while pushing
 operational detail into progressive references. The shared workflows use the
 project’s configured tracker and review conventions; GitHub is a supported
 adapter, not a prerequisite:
 
-- [portfolio-coordinator](https://github.com/xu-hao/agrein/blob/main/skills/portfolio-coordinator/SKILL.md)
-  is the single thin front-door agent across all of an owner's projects when a
-  project adopts the agrein instructions, handling the first ordinary request
-  and later arrivals for any project without turning away work belonging to a
-  different project. It delegates each active project to at most one
-  `project-coordinator` (using nested subagents, peer coordinator sessions, or
-  top-level dispatch relay when nesting is restricted), maintains a resumable
-  portfolio registry, coordinates cross-project dependencies, batches foreground
-  owner escalations, rolls up on-demand cross-project status reports, and
-  supports handoff.
-- [Portfolio coordination reference](https://github.com/xu-hao/agrein/blob/main/skills/portfolio-coordinator/references/portfolio-coordination.md)
-  provides a resumable portfolio snapshot template, a worked multi-project
-  intake and cross-project dependency routing example, and the host-nesting
-  capability fallback matrix.
 - [project-coordinator](https://github.com/xu-hao/agrein/blob/main/skills/project-coordinator/SKILL.md)
-  coordinates a single project—a coherent product, repository, or multi-repo
-  suite sharing a tracker or GitHub Project, release cadence, and contributor
-  rules—either delegated under `portfolio-coordinator` or directly in a
-  single-project session. It reconciles live tracker issues, assignees,
-  milestones, and open change reviews, returns out-of-project requests without
-  starting them, organizes multi-epic initiatives as nested epics under
-  `epic-queue`, audits milestone release readiness, and dispatches
-  `epic-coordinator`, `leaf-worker`, and `reviewer` roles.
+  coordinates multiple concurrent epics or standalone tickets, backlog triage,
+  and milestone release readiness—either in a standalone top-level session
+  (including across repositories when the owner brings in another repo) or
+  strictly within an assigned project scope when delegated by a parent
+  coordinator brief (such as an optional `portula` portfolio coordinator). It
+  reconciles live tracker issues, assignees, milestones, and open change
+  reviews, organizes multi-epic initiatives as nested epics under `epic-queue`,
+  audits milestone release readiness, and dispatches `epic-coordinator`,
+  `leaf-worker`, and `reviewer` roles.
 - [GitHub Projects coordination](https://github.com/xu-hao/agrein/blob/main/skills/project-coordinator/references/github-projects.md)
-  covers project-scoped GitHub Project intake, issue and nested sub-epic
-  linkage, configured field reuse, routing out-of-project items back to
-  `portfolio-coordinator` or the owner, partial-failure recovery, and a worked
-  example of intake during active project work.
+  covers GitHub Project intake, issue and nested sub-epic linkage, configured
+  field reuse, standalone vs. explicitly scoped out-of-project handling,
+  partial-failure recovery, and a worked example of intake during active work.
 - [ticket-delivery](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/SKILL.md)
   tracks tickets before editing and claims each through its tracker assignee (a
   worker does not start a ticket someone else holds, and handoff or parking
@@ -134,7 +120,7 @@ adapter, not a prerequisite:
 | Antigravity | `.antigravity-plugin/plugin.json` | `skills/*/SKILL.md` |
 
 The marketplace source `./` resolves to the repository root. Default skill discovery
-loads the exact same eight folders for every host; no per-host skill path override
+loads the exact same seven folders for every host; no per-host skill path override
 is needed. The plugin ships no lifecycle hooks and no runtime, and the skills do not
 depend on any companion tool.
 `CLAUDE.md` is a contributor-instruction symlink to `AGENTS.md`, not another
@@ -185,15 +171,12 @@ top-level default. Operational limits set in a worker's or reviewer's brief
 apply only to the project, epic, ticket, or review named in that brief—never
 treat them as general project rules or contracts, carry them into edited
 repository instructions or tests, or apply them to other tickets or unrelated
-work. Across the four-level hierarchy (`portfolio-coordinator` ->
-`project-coordinator` -> recursive `epic-queue` -> `ticket-delivery`),
-`portfolio-coordinator` delegates at most one active `project-coordinator` per
-project (or routes through peer coordinator sessions) and each coordinator
-dispatches its immediate next level when nested spawning is supported. When
-nested subagent spawning is restricted to one level, child coordinators return
-complete prepared briefs to the top-level coordinator to relay dispatch (or
-run single-project coordination directly when only one project is active),
-stating the capability boundary plainly.
+work. Across the proportional three-layer hierarchy (`project-coordinator` ->
+recursive `epic-queue` -> `ticket-delivery`), each coordinator dispatches its
+immediate next level when nested spawning is supported. When nested subagent
+spawning is restricted to one level, child coordinators return complete
+prepared briefs to the top-level coordinator to relay dispatch, stating the
+capability boundary plainly.
 
 Delegated execution splits cleanly by node type: an assigned **leaf-ticket
 worker** or **reviewer** does its task itself. It may use in-process helper

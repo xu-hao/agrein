@@ -17,7 +17,6 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = {
-    "portfolio-coordinator",
     "project-coordinator",
     "ticket-delivery",
     "epic-queue",
@@ -209,24 +208,19 @@ def test_skill_and_reference_relative_links_resolve(document):
 
 # Workflow hand-offs between skills and progressive references, as parsed links.
 SKILL_LINK_GRAPH = {
-    "portfolio-coordinator": {
-        "project-coordinator", "epic-queue", "ticket-delivery",
-        "owner-escalation", "status-report", "handoff",
-        "references/portfolio-coordination.md",
-    },
     "project-coordinator": {
-        "portfolio-coordinator", "epic-queue", "ticket-delivery",
+        "epic-queue", "ticket-delivery",
         "owner-escalation", "status-report", "handoff",
         "references/github-projects.md",
     },
     "ticket-delivery": {
-        "portfolio-coordinator", "project-coordinator",
+        "project-coordinator",
         "epic-queue", "bug-investigation", "owner-escalation", "status-report",
         "handoff", "references/worktrees-and-cleanup.md",
         "references/independent-review.md", "references/github-workflow.md",
     },
     "epic-queue": {
-        "portfolio-coordinator", "project-coordinator",
+        "project-coordinator",
         "bug-investigation", "owner-escalation", "ticket-delivery",
         "references/github-sub-issues.md",
         "references/coordination.md",
@@ -236,12 +230,12 @@ SKILL_LINK_GRAPH = {
         "ticket-delivery", "handoff", "references/worked-rulings-and-gates.md",
     },
     "status-report": {
-        "portfolio-coordinator", "project-coordinator",
+        "project-coordinator",
         "ticket-delivery", "owner-escalation", "handoff",
         "references/worked-status-report.md",
     },
     "handoff": {
-        "portfolio-coordinator", "project-coordinator",
+        "project-coordinator",
         "ticket-delivery",
         "owner-escalation",
         "status-report",
@@ -378,7 +372,6 @@ if strict:
     assert snippet.read_bytes() == (Path.cwd() / "AGENTS.snippet.md").read_bytes()
     assert (root / ".antigravity-plugin" / "plugin.json").is_file()
     assert {p.parent.name for p in root.glob("skills/*/SKILL.md")} == {
-        "portfolio-coordinator",
         "project-coordinator",
         "ticket-delivery",
         "epic-queue",
@@ -401,7 +394,7 @@ if case == "strict-warning" and strict:
     findings = [{"severity": "warning", "message": "ignored payload field"}]
 if case == "strict-error" and strict:
     findings = [{"severity": "error", "message": "rejected payload"}]
-count = 8
+count = 7
 if (case == "checkout-count" and not strict) or (case == "strict-count" and strict):
     count = 4
 hooks_count = 0

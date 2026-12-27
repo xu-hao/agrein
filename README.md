@@ -1,7 +1,7 @@
 # agrein
 
 `agrein` combines **ag** + **rein**, pronounced *“a grain”*: a small set of
-contributor habits for agent-assisted projects. This public MIT repository ships eight
+contributor habits for agent-assisted projects. This public MIT repository ships seven
 focused Agent Skills for Codex, Claude Code, and Antigravity as a plugin. It has no
 Python package and no `agrein` command. From 0.9.0 on, the coordinator runtime that
 earlier releases shipped is gone; the optional [portula](https://github.com/xu-hao/portula)
@@ -33,12 +33,11 @@ Reopen the agent if the new skills are not visible. Native clients manage plugin
 installation and discovery; see [Quickstart](docs/quickstart.md) for invocation
 and lifecycle commands.
 
-## The eight skills
+## The seven skills
 
 | Skill | Workflow |
 | --- | --- |
-| [portfolio-coordinator](skills/portfolio-coordinator/SKILL.md) | Single thin front-door agent across all of an owner's projects: owns multi-project intake and routing, delegates each project to at most one active `project-coordinator` (honoring host nesting limits via subagents, peer sessions, or parent-relay fallback), maintains a resumable portfolio registry, coordinates cross-project dependencies, batches owner escalations, rolls up on-demand cross-project status reports, and supports handoff |
-| [project-coordinator](skills/project-coordinator/SKILL.md) | Coordinates one project (a coherent product, repository, or multi-repo suite sharing a tracker or GitHub Project, release cadence, and contributor rules): reconciles live tracker issues, assignees, milestones, and reviews, returns out-of-project requests without starting them, models multi-epic initiatives as nested epics under `epic-queue`, audits milestone release readiness, and dispatches `epic-coordinator`, `leaf-worker`, and `reviewer` roles |
+| [project-coordinator](skills/project-coordinator/SKILL.md) | Coordinates multiple concurrent epics or standalone tickets, backlog triage, and milestone release readiness—either in a standalone top-level session (including across repositories when the owner brings in another repo) or strictly within an assigned project scope when delegated by a parent coordinator brief. Reconciles live tracker issues, assignees, milestones, and reviews, models multi-epic initiatives as nested epics under `epic-queue`, audits milestone release readiness, and dispatches `epic-coordinator`, `leaf-worker`, and `reviewer` roles |
 | [epic-queue](skills/epic-queue/SKILL.md) | Recursive epic and nested sub-epic coordination (parent epics grouping child sub-epics and child tickets via verified native tracker parent/child links), explicit dependency DAG derivation, pre-dispatch bug-burst root-cause clustering, parallel upfront read-only probes, foreground rulings, ready-frontier dispatch to `leaf-worker`s and child `epic-coordinator`s, and delta-only updates |
 | [ticket-delivery](skills/ticket-delivery/SKILL.md) | Issues before changes, tracker-assignee ownership, four-level role delegation vs. direct `leaf-worker`/`reviewer` execution in isolated per-ticket worktrees (in-process helper subagents allowed, no CLI agents), complete-log behavioral verification, independent review before landing design or large changes, milestone-based release readiness and GitHub milestone workflow, configured change review gates and linked closure, squash-safe `git cherry` cleanup, and concise handoffs |
 | [bug-investigation](skills/bug-investigation/SKILL.md) | Bug-burst root-cause clustering before dispatch, evidence-first reproduction, general problem-class diagnosis, `origin/main` proof for pre-existing failures, producer fixes over consumer fallbacks, and failing behavioral tests first |
@@ -55,16 +54,15 @@ After installing, add this trigger to your project's `AGENTS.md` (or the host's
 native project instructions):
 
 ```text
-Default top-level intake, first and later requests, to portfolio-coordinator
-across projects (one project-coordinator per project); honor explicit workflows.
-Use ticket-delivery before changes, epic-queue for epics/sub-epics,
-bug-investigation for defects, owner-escalation for rulings/live approvals,
-status-report for status/ETA, and handoff to wrap up. Delegate non-trivial
-implementation, bug-fix, and review work where subagents exist; keep read-only
-checks, ticket upkeep, escalations, and single-session fallback inline. Briefs
-name role and project, epic, or ticket. Respect tracker assignees: never start
-another's ticket, claim yours first, update on handoff/parking. Leaf workers and
-reviewers work directly (in-process helpers fine, no CLI agents); coordinators dispatch.
+Size intake proportionally: ticket-delivery for a single ticket (with
+bug-investigation for defects), epic-queue for one epic or nested sub-epics,
+project-coordinator for multiple epics, triage, or releases; honor explicit
+workflows. Use owner-escalation for rulings/live approvals, status-report for
+status/ETA, and handoff to wrap up. Delegate non-trivial implementation,
+bug-fix, and review work where subagents exist; keep read-only checks, ticket
+upkeep, escalations, and single-session fallback inline. Briefs name role and
+scope. Respect tracker assignees: claim yours first, update on handoff/park.
+Leaf workers and reviewers work directly (no CLI agents); coordinators dispatch.
 ```
 
 The same text ships as [AGENTS.snippet.md](AGENTS.snippet.md) for copying or

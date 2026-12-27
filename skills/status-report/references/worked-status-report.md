@@ -144,11 +144,11 @@ are landed on `origin/main` and closed.
   test iteration (+10–15 min).
 ```
 
-## 4. Portfolio-level cross-project rollup
+## 4. Multi-epic, multi-repo `project-coordinator` rollup
 
-A `portfolio-coordinator` session is coordinating two projects (`Public API` in
-`<org>/<api-repo>` and `Billing` in `<org>/<billing-repo>`). The owner asks:
-"Give me a status report across all active projects."
+A standalone `project-coordinator` session is coordinating two repositories
+(`Public API` in `<org>/<api-repo>` and `Billing` in `<org>/<billing-repo>`).
+The owner asks: "Give me a status report across all active work."
 
 ```markdown
 ### What this session is about

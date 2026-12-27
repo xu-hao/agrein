@@ -82,9 +82,7 @@ closed:
 - open change reviews (PRs/MRs or equivalent) and their heads, and pushed but unmerged branches;
 - tickets and epics assigned to this session in each active project's tracker,
   plus any delegated [project-coordinator](../project-coordinator/SKILL.md) or
-  `epic-coordinator` sessions and resumable
-  [portfolio-coordinator](../portfolio-coordinator/SKILL.md) or project
-  snapshots;
+  `epic-coordinator` sessions and resumable project snapshots;
 - worktrees, environments, scratch directories, and logs;
 - live operations started or awaiting approval;
 - requests sent to other sessions or people that await a reply.
@@ -139,9 +137,9 @@ credentials, or tokens in a ticket comment.
 Give the owner a prompt of a few lines for the next agent: which projects,
 epics, or tickets to take over (the successor claims each through its assignee
 before starting), the sticky session goal (including any explicit owner pivots)
-and completion denominator (plus the resumable portfolio or project registry
-when handing off a `portfolio-coordinator` or `project-coordinator`), a pointer
-to the handoff comments instead of a copy of them, the immediate next step, and
+and completion denominator (plus the resumable project snapshot when handing
+off a `project-coordinator`), a pointer to the handoff comments instead of a
+copy of them, the immediate next step, and
 the rules that govern the work (repository instructions, the landing path,
 approval boundaries). In **detach** mode, the immediate next step includes
 checking the items left running, because nobody else is watching them.

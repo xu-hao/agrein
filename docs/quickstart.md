@@ -30,19 +30,19 @@ user/project scope with the host's supported options. Reopen the agent if needed
 ## Request a workflow
 
 After adopting the project trigger below, make ordinary implementation requests
-across any of your projects, such as “Add a packaging check.” The top-level
-session uses `portfolio-coordinator` by default across your projects for that
-first request and for later arrivals while work runs, routing each project to at
-most one `project-coordinator` (or use `project-coordinator` directly when
-running a dedicated single-project session); you do not need to name a role or
-skill. Explicit workflow instructions still take precedence, and these native
-commands remain available:
+such as “Add a packaging check.” Intake is sized proportionally to the work:
+`ticket-delivery` (with `bug-investigation` for defects) for a single ticket,
+`epic-queue` for one multi-ticket feature or nested sub-epic hierarchy, and
+`project-coordinator` for multiple concurrent epics/tickets, backlog triage, or
+milestone release readiness; you do not need to name a role or skill. Explicit
+workflow instructions still take precedence, and these native commands remain
+available:
 
-| Host | Portfolio coordinator | Project coordinator | Epic queue | Ticket delivery | Bug investigation | Owner escalation | Status report | Handoff |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Codex | `$portfolio-coordinator` | `$project-coordinator` | `$epic-queue` | `$ticket-delivery` | `$bug-investigation` | `$owner-escalation` | `$status-report` | `$handoff` |
-| Claude Code | `/agrein:portfolio-coordinator` | `/agrein:project-coordinator` | `/agrein:epic-queue` | `/agrein:ticket-delivery` | `/agrein:bug-investigation` | `/agrein:owner-escalation` | `/agrein:status-report` | `/agrein:handoff` |
-| Antigravity | `/portfolio-coordinator` | `/project-coordinator` | `/epic-queue` | `/ticket-delivery` | `/bug-investigation` | `/owner-escalation` | `/status-report` | `/handoff` |
+| Host | Project coordinator | Epic queue | Ticket delivery | Bug investigation | Owner escalation | Status report | Handoff |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Codex | `$project-coordinator` | `$epic-queue` | `$ticket-delivery` | `$bug-investigation` | `$owner-escalation` | `$status-report` | `$handoff` |
+| Claude Code | `/agrein:project-coordinator` | `/agrein:epic-queue` | `/agrein:ticket-delivery` | `/agrein:bug-investigation` | `/agrein:owner-escalation` | `/agrein:status-report` | `/agrein:handoff` |
+| Antigravity | `/project-coordinator` | `/epic-queue` | `/ticket-delivery` | `/bug-investigation` | `/owner-escalation` | `/status-report` | `/handoff` |
 
 Requesting a workflow does not grant permission for a release or deployment.
 

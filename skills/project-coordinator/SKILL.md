@@ -1,28 +1,41 @@
 ---
 name: project-coordinator
 description: >-
-  Use to coordinate one project—a coherent product, repository, or multi-repo
-  suite sharing a tracker or GitHub Project, release cadence, and contributor
-  rules—either delegated under portfolio-coordinator or directly in a
-  single-project session. Reconcile the project's live tracker, run multi-epic
-  initiatives as nested epics under epic-queue, audit milestone release
-  readiness, and dispatch epic-coordinator, leaf-worker, and reviewer roles.
+  Use to coordinate multiple concurrent epics or standalone tickets, backlog
+  triage, or milestone release readiness—either in a standalone top-level
+  session (including across repositories when the owner brings in another repo)
+  or scoped to one project by an explicit parent coordinator brief. Reconcile
+  live trackers, run multi-epic initiatives as nested epics under epic-queue,
+  audit milestone release readiness, and dispatch epic-coordinator, leaf-worker,
+  and reviewer roles.
 ---
 
 # Project coordinator
 
-A **project** is a coherent product, repository, or multi-repo suite sharing a
-tracker or GitHub Project, release cadence, and contributor rules. Each project
-has **at most one active `project-coordinator`**, and a `project-coordinator`
-runs **only one project**.
+In the proportional three-layer hierarchy (`project-coordinator` -> recursive
+`epic-queue` -> `ticket-delivery`), use:
 
-In the four-level hierarchy,
-[portfolio-coordinator](../portfolio-coordinator/SKILL.md) sits above
-`project-coordinator` as the single front-door agent across all of an owner's
-projects and delegates each active project here (or routes to a peer
-`project-coordinator` session). Run `project-coordinator` directly at top level
-only when the owner or launch context explicitly scopes the session to one
-project (or in a single-project relay fallback).
+- [ticket-delivery](../ticket-delivery/SKILL.md) (with `bug-investigation` for
+  defects) for a single ticket or defect;
+- [epic-queue](../epic-queue/SKILL.md) for one multi-ticket feature or nested
+  sub-epic hierarchy;
+- `project-coordinator` for multiple concurrent epics/tickets, backlog triage,
+  or milestone release-readiness work (or when explicitly assigned).
+
+A `project-coordinator` session operates in one of two scopes:
+
+- **Standalone / unscoped top-level session:** do not refuse requests in
+  another repository as "out-of-project". When the owner is working on one
+  epic or ticket and another bug or feature pops up in a second repository
+  ("create an epic there and work on that"), coordinate multiple concurrent
+  epics and standalone tickets across those repositories in the same
+  session—filing items in each repository's tracker and dispatching
+  `epic-coordinator`, `leaf-worker`, and `reviewer` roles.
+- **Explicitly scoped session:** when a parent coordinator brief—such as an
+  optional `portula` portfolio coordinator—assigns an explicit project scope,
+  stay strictly within that assigned project scope and return out-of-scope or
+  cross-project requests/bugs upward to the parent coordinator without starting
+  work in another project's repositories.
 
 Multi-epic initiatives inside a project are **nested epics**—a parent epic
 grouping related child sub-epics (and/or standalone child tickets) via native
@@ -62,22 +75,25 @@ configured, use the [GitHub Projects reference](references/github-projects.md).
    before redispatching work whose status or ownership is unclear. Preserve
    settled ownership; a wakeup or new request does not release an assignment.
 2. **Classify incoming work:** compare each incoming or routed request against
-   existing project tracker and board items. Classify it as a duplicate or
-   update, continuation of an existing epic, child sub-epic or subticket under a
-   parent epic, standalone ticket, new top-level epic in this project, or
-   **out-of-project**. Reuse matching tracker items and preserve native
+   existing tracker and board items. Classify it as a duplicate or update,
+   continuation of an existing epic, child sub-epic or subticket under a parent
+   epic, standalone ticket, new top-level epic, or—in an explicitly scoped
+   session—**out-of-project**. Reuse matching tracker items and preserve native
    parent/child links; a ticket another assignee holds stays theirs until they
    release or hand it off.
-3. **Return out-of-project requests without starting them:** never start work
-   that belongs to another project. Return an out-of-project request to
-   [portfolio-coordinator](../portfolio-coordinator/SKILL.md) (when running
-   under one) or tell the owner which project owns it so `portfolio-coordinator`
-   or that project's `project-coordinator` routes it. If the other project's
-   tracker or shared board is accessible and recording the item is appropriate,
-   file or tag it for that project without claiming its assignee or starting
-   execution. Only when a request plausibly belongs to this project and the
-   boundary is uncertain, state that assumption to `portfolio-coordinator` or
-   the owner before starting so they can redirect it.
+3. **Handle cross-repository requests by session scope:**
+   - **Standalone / unscoped top-level session:** file or reuse the epic or
+     ticket in the target repository's tracker and coordinate it alongside
+     existing work in the same session, dispatching `epic-coordinator`,
+     `leaf-worker`, or `reviewer` roles as appropriate.
+   - **Explicitly scoped session:** never start work that belongs to another
+     project. Return an out-of-project request upward to the parent coordinator
+     (or tell the owner which project owns it) without claiming its assignee or
+     starting execution. If the other project's tracker or shared board is
+     accessible and recording the item is appropriate, file or tag it for that
+     project without starting work. Only when a request plausibly belongs to the
+     assigned project and the boundary is uncertain, state that assumption to
+     the parent coordinator or owner before starting so they can redirect it.
 4. **Maintain a resumable project snapshot:** record accepted and deferred work,
    priority, status, assignee/owner, milestones, dependencies (including
    cross-project prerequisites), and next action on the project tracker and
@@ -89,7 +105,7 @@ configured, use the [GitHub Projects reference](references/github-projects.md).
 5. **Resolve conflicts and escalate rulings:** resolve priority or capacity
    conflicts within the project explicitly, and escalate unsettled
    product/policy rulings or per-operation live approvals upward through
-   [owner-escalation](../owner-escalation/SKILL.md) (to `portfolio-coordinator`
+   [owner-escalation](../owner-escalation/SKILL.md) (to the parent coordinator
    for batching when delegated, or directly to the owner at top level). Never
    let one blocked epic or ticket stall independent ready work in the project.
 
@@ -129,16 +145,16 @@ configured, use the [GitHub Projects reference](references/github-projects.md).
      [epic-queue](../epic-queue/SKILL.md). An optional router such as `agroute`
      may select the host and model; nothing here requires one.
 4. **Host nesting limits:** if nested subagent spawning is restricted (for
-   example, when running as a subagent under `portfolio-coordinator` on a
+   example, when running as a subagent under a parent coordinator on a
    single-level host), prepare complete `epic-coordinator`, `leaf-worker`, or
-   `reviewer` briefs and return them to `portfolio-coordinator` (the parent
-   session) for relay dispatch. State this capability boundary accurately and
-   never claim a worker was started. If the host has no delegation capability at
-   all, leave work queued or settle an explicit sequential plan with the owner.
+   `reviewer` briefs and return them to the parent coordinator session for relay
+   dispatch. State this capability boundary accurately and never claim a worker
+   was started. If the host has no delegation capability at all, leave work
+   queued or settle an explicit sequential plan with the owner.
 5. **Delta-only handbacks and on-demand status reports:** on updates, verify
    changes in the live tracker or change review before marking items complete or
    releasing newly unblocked work. Recompute capacity and dependencies, then
-   report **material deltas only** to `portfolio-coordinator` or the owner: new
+   report **material deltas only** to the parent coordinator or the owner: new
    work, completed work, changed blockers, surfaced decisions, or newly
    dispatched assignments. Do not emit recurring status banners on normal delta
    updates; answer status, percentage completion, and remaining-time/ETA

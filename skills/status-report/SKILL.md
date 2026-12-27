@@ -18,7 +18,6 @@ invokes `status-report` explicitly.
 
 Do **not** emit a recurring status header or banner on normal coordinator delta
 updates (those stay delta-only under
-[portfolio-coordinator](../portfolio-coordinator/SKILL.md) and
 [project-coordinator](../project-coordinator/SKILL.md)). Keep narrow
 single-item checks (such as "did PR #63 merge?" or "is check-90c1 done?")
 concise and direct unless the owner asks for session status, progress
@@ -40,7 +39,7 @@ Inspect live state once, synthesize the report, and return directly.
 Anchor the session's goal once and keep it sticky across every status report:
 
 1. **Initial anchor:** capture the goal from the owner's opening request,
-   including the linked portfolio projects, project, parent epic, epic, or
+   including the linked projects, repositories, parent epic, epic, or
    tickets and what **100% done** means for the session.
 2. **Handoff inheritance:** when continuing handed-off work, inherit the sticky
    session goal (including any recorded owner pivots) and completion
@@ -64,11 +63,11 @@ Compute completion from an explicit, visible denominator tied to the sticky
 goal and verified against live ground truth—never from chat memory alone:
 
 1. **Visible denominator:**
-   - For portfolio, project, parent-epic, or multi-ticket epic sessions, count
+   - For project, multi-repo, parent-epic, or multi-ticket epic sessions, count
      project, epic, ticket, or deliverable units tied to the sticky goal (weight
      units explicitly when effort is clearly uneven, and show the weights). In a
-     portfolio-level rollup across multiple projects, group units by project and
-     surface any cross-project dependency edges alongside intra-project progress.
+     multi-repo rollup, group units by repository and surface any cross-repo
+     dependency edges alongside intra-repo progress.
    - For single-ticket work under
      [ticket-delivery](../ticket-delivery/SKILL.md), break the ticket into
      explicit lifecycle phases (for example: `scope`, `implement`, `verify`,
@@ -141,5 +140,5 @@ prompt so the successor continues without drifting or resetting `%`.
 See [worked status reports](references/worked-status-report.md) for concrete
 examples covering an active multi-ticket report with critical-path ETA and
 owner wait, an explicit owner pivot with denominator shift and unbounded
-investigation, a handed-off continuation, and a portfolio-level cross-project
-rollup.
+investigation, a handed-off continuation, and a multi-epic / multi-repo
+`project-coordinator` rollup.
