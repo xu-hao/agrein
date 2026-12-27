@@ -5,7 +5,7 @@ agrein 0.8.0 is the last release that shipped the `agrein` CLI, and the last one
 lifecycle hooks. Ticket ownership still comes from the tracker's assignee. (0.11.0 later
 expanded the plugin to eight shared skills, replacing `workstream-coordinator` with
 `portfolio-coordinator` and `project-coordinator` and adding `status-report`;
-unreleased changes after 0.11.0 subsequently removed `portfolio-coordinator`
+0.12.0 subsequently removed `portfolio-coordinator`
 in favor of proportional three-layer intake, leaving portfolio coordination to
 the optional `portula` companion.)
 

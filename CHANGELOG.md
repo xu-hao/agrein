@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 (2026-12-27)
 
 - **Breaking:** remove `portfolio-coordinator` (`SKILL_COUNT = 7`) and scope
   `agrein` to proportional three-layer autonomy (`project-coordinator` ->
