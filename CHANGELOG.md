@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Define the work hierarchy by semantic scope instead of repository boundaries
+  (`#125`). A **Project** is a cohesive semantic work domain with one
+  `project-coordinator`; it is not a Git repository (many-to-many: one Project may
+  span repositories, and disjoint Projects may share one repository) and not a
+  GitHub Project board. An **epic** is a bounded, closable multi-ticket wave,
+  single-repository or cross-repository, and a **nested epic** groups child
+  sub-epics under `epic-queue`. A **ticket** is one atomic, landable change in one
+  target repository.
+  - An explicitly scoped `project-coordinator` stays strictly within its assigned
+    Project scope, including a disjoint slice of a shared repository, and returns
+    out-of-scope work upward without claiming its assignee or starting it.
+    Standalone top-level sessions keep coordinating across repositories.
+
 ## 0.12.0 (2026-12-27)
 
 - **Breaking:** remove `portfolio-coordinator` (`SKILL_COUNT = 7`) and scope

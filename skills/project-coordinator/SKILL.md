@@ -12,6 +12,42 @@ description: >-
 
 # Project coordinator
 
+## Work hierarchy and definitions
+
+The hierarchy is defined by semantic scope, never by Git repository boundaries:
+
+- **Project (semantic):** a cohesive work domain, initiative, or product scope
+  with one `project-coordinator` at a time. A Project is **not** a Git
+  repository. The Project <-> repository relationship is many-to-many:
+  - one Project may span several repositories when a feature, improvement, or
+    fix crosses them (for example, a `billing` Project whose change touches both
+    `billing-api` and `sdk`);
+  - several disjoint Projects may run concurrently inside one repository (for
+    example, two unrelated Projects that each change `billing-api`). Keep them
+    safe with disjoint charter scopes, isolated per-ticket worktrees, and
+    tracker-assignee ownership.
+- **Epic:** a bounded, closable multi-ticket feature, improvement, or bug-fix
+  wave inside one Project, single-repository or cross-repository. It has an
+  explicit completion condition and is wired to its children through native
+  tracker parent/child links where available (`sub_issues` on GitHub).
+- **Nested epic:** a multi-epic wave is a parent epic that groups related child
+  sub-epics (and/or standalone child tickets) through the same native links. It
+  runs recursively under [epic-queue](../epic-queue/SKILL.md).
+- **Ticket:** one atomic, independently verifiable, landable change in one target
+  repository. One `leaf-worker` executes it in an isolated worktree, with an
+  independent `reviewer` when required under
+  [ticket-delivery](../ticket-delivery/SKILL.md), gated under that repository's
+  `AGENTS.md` and checks.
+
+Two things are **not** Projects:
+
+- **Git repository:** the storage and gate boundary for tickets. Project scope
+  comes from the charter, not from the repository a ticket lives in.
+- **GitHub Project:** an optional planning and intake board (see the
+  [GitHub Projects reference](references/github-projects.md)). A board is a view
+  that may hold items for one or several semantic Projects. Its fields never
+  define the Project.
+
 In the proportional three-layer hierarchy (`project-coordinator` -> recursive
 `epic-queue` -> `ticket-delivery`), use:
 
@@ -24,21 +60,27 @@ In the proportional three-layer hierarchy (`project-coordinator` -> recursive
 
 A `project-coordinator` session operates in one of two scopes:
 
-- **Standalone / unscoped top-level session:** do not refuse requests in
-  another repository as "out-of-project". When the owner is working on one
-  epic or ticket and another bug or feature pops up in a second repository
-  ("create an epic there and work on that"), coordinate multiple concurrent
-  epics and standalone tickets across those repositories in the same
-  session—filing items in each repository's tracker and dispatching
-  `epic-coordinator`, `leaf-worker`, and `reviewer` roles.
+- **Standalone / unscoped top-level session:** the session has no assigned
+  Project boundary. Do not refuse requests in another repository as
+  "out-of-project". When the owner is working on one epic or ticket and another
+  bug or feature pops up in a second repository ("create an epic there and work
+  on that"), coordinate multiple concurrent epics and standalone tickets across
+  those repositories in the same session—filing items in each repository's
+  tracker and dispatching `epic-coordinator`, `leaf-worker`, and `reviewer`
+  roles.
 - **Explicitly scoped session:** when a parent coordinator brief—such as an
-  optional `portula` portfolio coordinator—assigns an explicit project scope,
-  stay strictly within that assigned project scope and return out-of-scope or
-  cross-project requests/bugs upward to the parent coordinator without starting
-  work in another project's repositories.
+  optional `portula` portfolio coordinator—assigns a semantic Project and its
+  scope, stay strictly within that scope. The scope may be a set of repositories
+  for a cross-repository Project, or a disjoint slice of a repository shared with
+  other Projects. Return out-of-scope work upward to the parent coordinator
+  (or tell the owner which Project owns it) without claiming the tracker
+  assignee of another Project's items and without starting execution. This
+  includes another Project's work in the same repository. Recording such an item
+  on its owning tracker for that Project is allowed when appropriate; it must not
+  be started here.
 
-Multi-epic initiatives inside a project are **nested epics**—a parent epic
-grouping related child sub-epics (and/or standalone child tickets) via native
+Multi-epic initiatives inside a semantic Project are **nested epics**—a parent
+epic grouping related child sub-epics (and/or standalone child tickets) via native
 tracker parent/child links (`sub_issues` on GitHub)—run recursively under
 [epic-queue](../epic-queue/SKILL.md), replacing the retired workstream layer.
 

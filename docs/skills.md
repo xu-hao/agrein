@@ -2,24 +2,43 @@
 
 All seven workflows use Agent Skills Markdown with YAML `name` and `description`
 frontmatter, keeping each skill scoped to one activation trigger while pushing
-operational detail into progressive references. The shared workflows use the
-project’s configured tracker and review conventions; GitHub is a supported
-adapter, not a prerequisite:
+operational detail into progressive references. The shared workflows use one
+semantic work hierarchy, independent of repository boundaries:
+
+- **Project** — a cohesive semantic work domain, initiative, or product scope,
+  with one `project-coordinator` at a time. It is not a Git repository: one
+  Project may span several repositories, and several disjoint Projects may run
+  concurrently inside one repository. A GitHub Project is only an optional
+  planning board for a Project, not the Project itself.
+- **Epic** — a bounded, closable multi-ticket feature, improvement, or bug-fix
+  wave inside a Project, single-repository or cross-repository, linked to its
+  children through native parent/child relationships. A **nested epic** is a
+  parent epic grouping related child sub-epics; multi-epic waves run this way
+  under `epic-queue`.
+- **Ticket** — one atomic, independently verifiable, landable change in one
+  target repository, executed by a `leaf-worker` (with an independent `reviewer`
+  when required) in an isolated worktree and gated under that repository's
+  `AGENTS.md` and checks.
+
+The shared workflows use the project’s configured tracker and review conventions;
+GitHub is a supported adapter, not a prerequisite:
 
 - [project-coordinator](https://github.com/xu-hao/agrein/blob/main/skills/project-coordinator/SKILL.md)
-  coordinates multiple concurrent epics or standalone tickets, backlog triage,
-  and milestone release readiness—either in a standalone top-level session
-  (including across repositories when the owner brings in another repo) or
-  strictly within an assigned project scope when delegated by a parent
-  coordinator brief (such as an optional `portula` portfolio coordinator). It
-  reconciles live tracker issues, assignees, milestones, and open change
-  reviews, organizes multi-epic initiatives as nested epics under `epic-queue`,
-  audits milestone release readiness, and dispatches `epic-coordinator`,
-  `leaf-worker`, and `reviewer` roles.
+  coordinates one semantic Project's multiple concurrent epics or standalone
+  tickets, backlog triage, and milestone release readiness—either in a standalone
+  top-level session (including across repositories when the owner brings in
+  another repo) or strictly within an assigned Project scope when delegated by a
+  parent coordinator brief (such as an optional `portula` portfolio coordinator).
+  A scoped session returns out-of-scope work upward without claiming its
+  assignee or starting it. It reconciles live tracker issues, assignees,
+  milestones, and open change reviews, organizes multi-epic initiatives as
+  nested epics under `epic-queue`, audits milestone release readiness, and
+  dispatches `epic-coordinator`, `leaf-worker`, and `reviewer` roles.
 - [GitHub Projects coordination](https://github.com/xu-hao/agrein/blob/main/skills/project-coordinator/references/github-projects.md)
-  covers GitHub Project intake, issue and nested sub-epic linkage, configured
-  field reuse, standalone vs. explicitly scoped out-of-project handling,
-  partial-failure recovery, and a worked example of intake during active work.
+  covers the distinction between a semantic Project and a GitHub Project board,
+  board intake, issue and nested sub-epic linkage, configured field reuse,
+  standalone vs. explicitly scoped out-of-project handling, partial-failure
+  recovery, and a worked example of intake during active work.
 - [ticket-delivery](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/SKILL.md)
   tracks tickets before editing and claims each through its tracker assignee (a
   worker does not start a ticket someone else holds, and handoff or parking
