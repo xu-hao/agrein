@@ -33,7 +33,9 @@ GitHub is a supported adapter, not a prerequisite:
   assignee or starting it. It reconciles live tracker issues, assignees,
   milestones, and open change reviews, organizes multi-epic initiatives as
   nested epics under `epic-queue`, audits milestone release readiness, and
-  dispatches `epic-coordinator`, `leaf-worker`, and `reviewer` roles.
+  dispatches `epic-coordinator`, `leaf-worker`, and `reviewer` roles. It keeps
+  only short, 1-turn coordination work inline and delegates all long or
+  multi-turn work (see [Capability and authorization boundaries](#capability-and-authorization-boundaries)).
 - [GitHub Projects coordination](https://github.com/xu-hao/agrein/blob/main/skills/project-coordinator/references/github-projects.md)
   covers the distinction between a semantic Project and a GitHub Project board,
   board intake, issue and nested sub-epic linkage, configured field reuse,
@@ -42,9 +44,10 @@ GitHub is a supported adapter, not a prerequisite:
 - [ticket-delivery](https://github.com/xu-hao/agrein/blob/main/skills/ticket-delivery/SKILL.md)
   tracks tickets before editing and claims each through its tracker assignee (a
   worker does not start a ticket someone else holds, and handoff or parking
-  updates the assignee), requires top-level coordinator sessions on
-  subagent-capable hosts to delegate non-trivial implementation, bug-fix, and
-  review work across the three-layer hierarchy (`project-coordinator`,
+  updates the assignee), requires coordinator sessions on subagent-capable
+  hosts to delegate all long or multi-turn work—research, design
+  specifications, technical reports, implementation, bug fixes, and
+  reviews—across the three-layer hierarchy (`project-coordinator`,
   `epic-coordinator`, `leaf-worker`, `reviewer`) while assigned `leaf-worker`s
   execute directly in an isolated `git worktree` and, like `reviewer`s, do their
   task themselves (in-process helper subagents are fine; separate CLI agents are
@@ -67,7 +70,8 @@ GitHub is a supported adapter, not a prerequisite:
   feasibility probes and contract derivations in parallel against `main` while
   serializing owner rulings, and dispatches every ready DAG frontier node to
   dedicated `leaf-worker`s or child `epic-coordinator`s, assigning each ticket
-  or epic in the tracker as it goes, with delta-only handbacks.
+  or epic in the tracker as it goes, with delta-only handbacks; each
+  `epic-coordinator` keeps only short, 1-turn coordination work inline.
 - [Native GitHub sub-issues adapter](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/references/github-sub-issues.md)
   preserves numeric `.id` attachment and exact native relationship verification.
 - [Coordination details](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/references/coordination.md)
@@ -162,14 +166,27 @@ dispatch; the workflows do not need one.
 
 Tracker and review operations need access to the configured service. Native epic
 relationships depend on its capabilities and project requirements. Dedicated workers need a host with
-subagent support. When the host supports subagent delegation, a top-level
-session delegates non-trivial implementation, bug-fix, and independent-review
-tickets—including single tickets and cross-repo tasks, not only multi-ticket
-epics—to dedicated workers instead of executing them inline. Inline top-level
-execution stays bounded to read-only questions, on-demand status, progress, or
-ETA checks (`status-report`), ticket filing and maintenance,
-foreground owner escalations and live-operation approvals, and explicit
-single-session requests or no-subagent fallback. If subagent delegation or
+subagent support.
+
+**Coordinators coordinate (no long work inline).** Coordinators
+(`project-coordinator` and each `epic-coordinator` under `epic-queue`) exist to
+keep coordination and communication fast and unblocked:
+
+- **Allowed inline:** only short, 1-turn coordination work—charter/scope intake,
+  quick read-only checks, tracker/DAG upkeep, routing, Q&A relay, on-demand
+  status/ETA checks (`status-report`), and foreground `owner-escalation` rulings
+  and live-operation approvals.
+- **Must delegate:** all long or multi-turn work—multi-file research,
+  architecture/design specifications, technical reports, implementation, bug
+  fixes, and independent reviews, including single tickets and cross-repo tasks,
+  not only multi-ticket epics. Where subagents exist, it goes to a background
+  child `epic-coordinator` or a dedicated `leaf-worker` or `reviewer` session
+  and never runs inline in a coordinator, so coordination and communication
+  never block.
+- **Disclosed fallback:** explicit single-session requests or hosts without
+  subagents, stated plainly rather than presented as delegation.
+
+If subagent delegation or
 native parenting is unavailable, report the gap. Use a project-approved
 alternative hierarchy only when permitted; mandatory native parenting blocks
 dispatch until satisfied or explicitly excepted. Settle an inline or sequential

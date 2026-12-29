@@ -99,10 +99,31 @@ ticket, epic, or review named in that brief—never treat them as general projec
 rules or contracts, carry them into edited repository instructions or tests, or
 apply them to other tickets or unrelated work.
 
-Keep read-only project inspection, on-demand
-[status-report](../status-report/SKILL.md) checks, ticket triage and milestone
-audits, foreground [owner-escalation](../owner-escalation/SKILL.md) rulings, and
-explicit single-session/no-subagent fallback inline. Resume from live tracker
+### Coordinators coordinate (no long work inline)
+
+A `project-coordinator` exists to keep coordination and communication fast and
+unblocked, so the owner and every worker can always reach it. The same boundary
+binds each `epic-coordinator` under [epic-queue](../epic-queue/SKILL.md).
+
+- **Allowed inline:** only short, 1-turn coordination work—charter/scope
+  intake, quick read-only checks, tracker/DAG upkeep (ticket triage and
+  milestone audits), routing, Q&A relay, on-demand status/ETA checks under
+  [status-report](../status-report/SKILL.md), and foreground
+  [owner-escalation](../owner-escalation/SKILL.md) rulings and approvals.
+- **Must delegate:** all long or multi-turn work—multi-file research,
+  architecture/design specifications, technical reports, implementation, bug
+  fixes, and independent reviews. Where subagents exist, hand it to a
+  background child `epic-coordinator` or a dedicated `leaf-worker` or `reviewer`
+  session; never run it inline in a coordinator, so coordination and
+  communication never block.
+- **Disclosed fallback:** when the host lacks subagents or the owner explicitly
+  requests single-session execution, say so plainly and settle an inline or
+  sequential plan instead of claiming delegation occurred.
+
+When a check that looked quick turns out to need several turns or files, stop
+and delegate it rather than finishing it inline.
+
+Resume from live tracker
 state and active owners first; never treat a prior session snapshot as source of
 truth over live state. Follow the project's configured tracker and delivery
 conventions and report any missing capability. When GitHub Projects is

@@ -71,15 +71,21 @@ search open tickets before filing duplicates.
 
    Name the explicit role and owning project, epic, or ticket in each delegation
    brief, and assign the ticket or epic in the tracker when you dispatch its
-   worker. When the host supports subagent delegation, delegate non-trivial
-   implementation, bug-fix, and independent-review work—including single tickets
-   and cross-repo tasks, not only multi-ticket epics—to a dedicated subagent
-   instead of executing it inline. Keep inline execution in a top-level
-   coordinator session strictly bounded to:
-   - read-only questions, repository inspection, and on-demand session status,
-     progress, or ETA checks under [status-report](../status-report/SKILL.md);
-   - filing, triaging, parenting, routing, or maintaining tickets and
-     milestones;
+   worker. **Coordinators coordinate (no long work inline):** a coordinator
+   session exists to keep coordination and communication fast and unblocked.
+   When the host supports subagent delegation, delegate all long or multi-turn
+   work—multi-file research, architecture/design specifications, technical
+   reports, non-trivial implementation, bug fixes, and independent
+   reviews—including single tickets and cross-repo tasks, not only multi-ticket
+   epics—to a background child `epic-coordinator` or a dedicated `leaf-worker`
+   or `reviewer` session instead of executing it inline. Keep inline execution
+   in a coordinator session (top-level or delegated `project-coordinator` or
+   `epic-coordinator`) strictly bounded to short, 1-turn coordination work:
+   - charter/scope intake, quick read-only questions and repository checks, Q&A
+     relay, and on-demand session status, progress, or ETA checks under
+     [status-report](../status-report/SKILL.md);
+   - filing, triaging, parenting, routing, or maintaining tickets, milestones,
+     and the dependency DAG;
    - foreground product/policy rulings and live-operation approvals under
      [owner-escalation](../owner-escalation/SKILL.md); and
    - explicit single-session requests from the owner, or hosts without subagent
