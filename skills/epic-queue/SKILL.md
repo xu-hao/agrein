@@ -144,7 +144,19 @@ the merge queue.
    The only exception is the disclosed single-session/no-subagent fallback in
    step 1. Upfront read-only probes that span several files or turns are
    delegated like any other frontier node.
-5. **Coordinator boundary and delta-only handbacks:** a `project-coordinator` or
+5. **Proportional `epic-coordinator` rule (no 1:1 pass-through wrapper):**
+   - **Skip `epic-coordinator`** when a semantic Project consists of a single
+     flat epic or <= 5 standalone/leaf tickets, with no nested sub-epics. A
+     single 1:1 middleman adds an extra routing and communication hop with zero
+     decomposition benefit, so the `project-coordinator` runs that flat DAG under
+     this skill and dispatches `leaf-worker` and `reviewer` directly.
+   - **Spawn `epic-coordinator`s** when a semantic Project spans >= 2 concurrent
+     epics or sub-epics, or has a large multi-wave epic with > 5 tickets or nested
+     sub-epics. Each `epic-coordinator` owns one epic's internal parent/child
+     links, dependency DAG, and worker/review loop, while the
+     `project-coordinator` coordinates across epics, cross-repo dependencies, and
+     milestone readiness.
+6. **Coordinator boundary and delta-only handbacks:** a `project-coordinator` or
    `epic-coordinator` owns its DAG, ready frontier, review dispatch, and
    escalations; it does not collect worker diffs into one worktree or become a
    change-landing bottleneck, and it pauses affected downstream nodes when a worker

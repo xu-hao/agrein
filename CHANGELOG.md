@@ -16,6 +16,17 @@
     subagents exist.
   - `AGENTS.snippet.md` (and its copies in `AGENTS.md` and `README.md`) now
     states the rule; re-copy the snippet into project instructions to adopt it.
+- Codify the **Proportional `epic-coordinator` Rule (No 1:1 Pass-Through
+  Wrapper)** (`#127`).
+  - Skip `epic-coordinator` when a semantic Project consists of a single flat epic
+    or <= 5 standalone/leaf tickets, with no nested sub-epics:
+    `project-coordinator` runs that flat DAG and dispatches `leaf-worker` and
+    `reviewer` directly.
+  - Spawn `epic-coordinator`s when a semantic Project spans >= 2 concurrent epics
+    or sub-epics, or has a large multi-wave epic with > 5 tickets or nested
+    sub-epics: each owns one epic's parent/child links, dependency DAG, and
+    worker/review loop while `project-coordinator` coordinates across epics,
+    cross-repo dependencies, and milestone readiness.
 - Define the work hierarchy by semantic scope instead of repository boundaries
   (`#125`). A **Project** is a cohesive semantic work domain with one
   `project-coordinator`; it is not a Git repository (many-to-many: one Project may

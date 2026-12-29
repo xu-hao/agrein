@@ -35,7 +35,8 @@ GitHub is a supported adapter, not a prerequisite:
   nested epics under `epic-queue`, audits milestone release readiness, and
   dispatches `epic-coordinator`, `leaf-worker`, and `reviewer` roles. It keeps
   only short, 1-turn coordination work inline and delegates all long or
-  multi-turn work (see [Capability and authorization boundaries](#capability-and-authorization-boundaries)).
+  multi-turn work, and it adds `epic-coordinator`s only when the Project's size
+  warrants them (see [Capability and authorization boundaries](#capability-and-authorization-boundaries)).
 - [GitHub Projects coordination](https://github.com/xu-hao/agrein/blob/main/skills/project-coordinator/references/github-projects.md)
   covers the distinction between a semantic Project and a GitHub Project board,
   board intake, issue and nested sub-epic linkage, configured field reuse,
@@ -185,6 +186,20 @@ keep coordination and communication fast and unblocked:
   never block.
 - **Disclosed fallback:** explicit single-session requests or hosts without
   subagents, stated plainly rather than presented as delegation.
+
+**Proportional `epic-coordinator` rule (no 1:1 pass-through wrapper).** The
+`epic-coordinator` layer is added only when it decomposes the work:
+
+- **Skip `epic-coordinator`** when a semantic Project consists of a single flat
+  epic or <= 5 standalone/leaf tickets, with no nested sub-epics. A single 1:1
+  middleman adds an extra routing and communication hop with zero decomposition
+  benefit, so `project-coordinator` runs that flat DAG and dispatches
+  `leaf-worker` and `reviewer` directly.
+- **Spawn `epic-coordinator`s** when a semantic Project spans >= 2 concurrent
+  epics or sub-epics, or has a large multi-wave epic with > 5 tickets or nested
+  sub-epics. Each `epic-coordinator` owns one epic's internal parent/child links,
+  dependency DAG, and worker/review loop, while `project-coordinator` coordinates
+  across epics, cross-repo dependencies, and milestone readiness.
 
 If subagent delegation or
 native parenting is unavailable, report the gap. Use a project-approved

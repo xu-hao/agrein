@@ -123,6 +123,27 @@ binds each `epic-coordinator` under [epic-queue](../epic-queue/SKILL.md).
 When a check that looked quick turns out to need several turns or files, stop
 and delegate it rather than finishing it inline.
 
+### Proportional `epic-coordinator` rule (no 1:1 pass-through wrapper)
+
+Add the `epic-coordinator` layer only when it decomposes the work:
+
+- **Skip `epic-coordinator`** when the semantic Project consists of a single flat
+  epic or <= 5 standalone/leaf tickets, with no nested sub-epics. A single 1:1
+  `epic-coordinator` middleman adds an extra routing and communication hop with
+  zero decomposition benefit, so this `project-coordinator` runs that flat DAG
+  itself under [epic-queue](../epic-queue/SKILL.md) and dispatches `leaf-worker`
+  and `reviewer` directly.
+- **Spawn `epic-coordinator`s** when the semantic Project spans >= 2 concurrent
+  epics or sub-epics, or has a large multi-wave epic with > 5 tickets or nested
+  sub-epics. Each `epic-coordinator` owns one epic's internal parent/child links,
+  dependency DAG, and worker/review loop, while this `project-coordinator`
+  coordinates across epics, cross-repo dependencies, and milestone readiness.
+
+For example, one flat epic with four tickets needs no `epic-coordinator`; two
+concurrent epics with four tickets each get one apiece. Skipping the layer never
+moves long work inline: tickets and reviews still go to dedicated workers.
+Re-check the rule when scope grows, such as when a second epic starts.
+
 Resume from live tracker
 state and active owners first; never treat a prior session snapshot as source of
 truth over live state. Follow the project's configured tracker and delivery
@@ -196,8 +217,11 @@ configured, use the [GitHub Projects reference](references/github-projects.md).
    - Dispatch required independent reviews of ready change reviews to a fresh
      `reviewer` session under [ticket-delivery](../ticket-delivery/SKILL.md).
    - For a new or existing epic—including a **parent epic** grouping multiple
-     related child sub-epics—establish or reuse its owning tracker issue and
-     dispatch a dedicated `epic-coordinator` to run
+     related child sub-epics—establish or reuse its owning tracker issue, then
+     apply the
+     [proportional `epic-coordinator` rule](#proportional-epic-coordinator-rule-no-11-pass-through-wrapper):
+     run a single flat epic's DAG directly, or dispatch a dedicated
+     `epic-coordinator` per epic to run
      [epic-queue](../epic-queue/SKILL.md) within that epic hierarchy. This
      `project-coordinator` owns project-wide intake, milestone readiness,
      capacity, and prioritization across top-level epics and standalone tickets.
