@@ -71,20 +71,35 @@ search open tickets before filing duplicates.
 
    Name the explicit role and owning project, epic, or ticket in each delegation
    brief, and assign the ticket or epic in the tracker when you dispatch its
-   worker. When the host supports subagent delegation, delegate non-trivial
-   implementation, bug-fix, and independent-review work—including single tickets
-   and cross-repo tasks, not only multi-ticket epics—to a dedicated subagent
-   instead of executing it inline. Keep inline execution in a top-level
-   coordinator session strictly bounded to:
-   - read-only questions, repository inspection, and on-demand session status,
-     progress, or ETA checks under [status-report](../status-report/SKILL.md);
-   - filing, triaging, parenting, routing, or maintaining tickets and
-     milestones;
+   worker. **Coordinators coordinate (no long work inline):** a coordinator
+   session exists to keep coordination and communication fast and unblocked.
+   When the host supports subagent delegation, delegate all long or multi-turn
+   work—multi-file research, architecture/design specifications, technical
+   reports, implementation, bug fixes, and independent
+   reviews—including single tickets and cross-repo tasks, not only multi-ticket
+   epics—to a background child `epic-coordinator` or a dedicated `leaf-worker`
+   or `reviewer` session instead of executing it inline. Keep inline execution
+   in a coordinator session (top-level or delegated `project-coordinator` or
+   `epic-coordinator`) strictly bounded to short, 1-turn coordination work:
+   - charter/scope intake, quick read-only questions and repository checks, Q&A
+     relay, and on-demand session status, progress, or ETA checks under
+     [status-report](../status-report/SKILL.md);
+   - filing, triaging, parenting, routing, or maintaining tickets, milestones,
+     and the dependency DAG;
    - foreground product/policy rulings and live-operation approvals under
      [owner-escalation](../owner-escalation/SKILL.md); and
    - explicit single-session requests from the owner, or hosts without subagent
      delegation (report the missing capability and settle an inline or sequential
      plan instead of claiming delegation occurred).
+
+   **Proportional `epic-coordinator` rule (no 1:1 pass-through wrapper):** skip
+   `epic-coordinator` when a semantic Project consists of a single flat epic or
+   <= 5 standalone/leaf tickets, with no nested sub-epics; the
+   `project-coordinator` runs that flat DAG and dispatches `leaf-worker` and
+   `reviewer` directly. Spawn one `epic-coordinator` per epic when the Project
+   spans >= 2 concurrent epics or sub-epics, or has a large multi-wave epic
+   with > 5 tickets or nested sub-epics. See
+   [project-coordinator](../project-coordinator/SKILL.md#proportional-epic-coordinator-rule-no-11-pass-through-wrapper).
 2. **Assigned `leaf-worker` or `reviewer`:** do the task yourself. A
    `leaf-worker` executes its ticket end-to-end directly—worktree setup,
    behavioral verification, tracker updates, change review, repository gates,
@@ -103,7 +118,7 @@ search open tickets before filing duplicates.
 3. **Assigned `project-coordinator` or `epic-coordinator`:** a
    `project-coordinator` reconciles its assigned project scope (or multiple
    repositories in a standalone top-level session) and dispatches
-   top-level epics, standalone `leaf-worker`s, and `reviewer`s under
+   top-level epics (or runs a single flat epic's DAG directly), standalone `leaf-worker`s, and `reviewer`s under
    [project-coordinator](../project-coordinator/SKILL.md); an `epic-coordinator`
    runs [epic-queue](../epic-queue/SKILL.md) for its assigned parent epic or
    child sub-epic—owning direct parent/child wiring, dependency DAG derivation,
