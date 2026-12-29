@@ -116,9 +116,21 @@ GitHub is a supported adapter, not a prerequisite:
   hands a session's unfinished work to another agent when the owner asks to hand
   off or wrap up; with the optional portula companion it also covers automatic
   low-credit coordinator handoff: it inventories in-flight
-  work, writes the full state (including the sticky session goal, any owner
-  pivots, and the completion denominator) on each owning ticket and updates its
-  assignee, and gives a short successor prompt. It has three modes: **detach**,
+  work, writes all handoff state exclusively to each owning tracker ticket
+  comment (including the sticky session goal, any owner pivots, and the
+  completion denominator), updates each ticket's assignee, and gives a short
+  successor prompt. Handoffs stay portable across providers and terminals:
+  manual and automatic cross-host handoffs never post handoff summaries,
+  wrap-up notes, or state updates to provider-internal message/swarm/team
+  boards or session-private subagent channels, never cite internal board
+  sequence IDs, subagent handles, or provider-private conversation scratch
+  directories as successor prerequisites, treat in-session workers on internal
+  boards as session-bound (leaving the internal board quiet in **detach** mode
+  and recording their branch/PR/worktree/external-job state on the owning
+  tickets, messaging or stopping them only in **stop** mode), and write every
+  URL and filesystem path in handoff outputs as a plain copy-pasteable string
+  (never `[label](target)` Markdown links or `file://`, `conversation://`,
+  `sidecar://`, or editor-only URIs). It has three modes: **detach**,
   the default when the owner names none, leaves external work running,
   stops tracking it, and ends the handoff at once; **finish** keeps tracking that
   work and reports each result until the session ends; **stop** cancels this
