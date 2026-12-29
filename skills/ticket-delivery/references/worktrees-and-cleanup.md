@@ -3,7 +3,10 @@
 ## Ticket-scoped isolation
 
 Keep all edits, build caches, environments, and logs isolated per issue so
-concurrent tasks cannot clobber shared files. The following GitHub example uses this repository’s conventions: `#42 — isolate ticket
+concurrent tasks cannot clobber shared files. Issue-named worktrees,
+environments, logs, and scratch directories live under `/var/tmp` on POSIX and
+under `%TEMP%` on Windows (`$env:TEMP` in PowerShell). The following GitHub
+example uses this repository’s conventions: `#42 — isolate ticket
 scratch directories by issue number` can use:
 
 ```sh
@@ -12,16 +15,23 @@ git worktree add /var/tmp/agrein-42-wt -b issue-42-isolate-scratch origin/main
 mkdir -p /var/tmp/agrein-42-scratch
 ```
 
+On Windows (PowerShell), use `$env:TEMP\agrein-42-wt` and
+`New-Item -ItemType Directory -Force $env:TEMP\agrein-42-scratch`.
+
 When the project uses an isolated language environment (for example, a Python
 virtualenv), place it outside the checkout under the same ticket prefix (such as
-`/var/tmp/agrein-42-venv`) and follow the repository's dependency setup. Keep
-check logs at `/var/tmp/agrein-42-check.log` and point `TMPDIR` at the ticket
-scratch directory when running heavy suites. Do not create a shared `.venv`,
-generated build tree, or temporary payload inside the primary checkout.
+`/var/tmp/agrein-42-venv` on POSIX or `%TEMP%\agrein-42-venv` on Windows) and
+follow the repository's dependency setup. Keep check logs at
+`/var/tmp/agrein-42-check.log` (or `%TEMP%\agrein-42-check.log` on Windows) and
+point `TMPDIR` (POSIX) or `TEMP`/`TMP` (Windows) at the ticket scratch directory
+when running heavy suites. Do not create a shared `.venv`, generated build tree,
+or temporary payload inside the primary checkout.
 
 ## Capturing full command evidence
 
-Redirect complete output to a ticket log or use `set -o pipefail` with `tee`:
+Redirect complete output to a ticket log or use `set -o pipefail` with `tee`
+(on Windows PowerShell, redirect `*>&1 | Tee-Object -FilePath $env:TEMP\agrein-42-check.log`
+and check `$LASTEXITCODE`):
 
 ```sh
 set -o pipefail
@@ -58,7 +68,9 @@ After verifying the change landed on `origin/main` and the issue closed:
    git branch -D issue-42-isolate-scratch
    rm -rf /var/tmp/agrein-42-venv /var/tmp/agrein-42-scratch /var/tmp/agrein-42-check.log
    ```
+   (On Windows PowerShell, remove the ticket's worktree, branch, and
+   `Remove-Item -Recurse -Force $env:TEMP\agrein-42-venv, $env:TEMP\agrein-42-scratch, $env:TEMP\agrein-42-check.log`.)
 
-Never use broad globs (such as `/var/tmp/agrein-*`) that could delete another
-active ticket's environment or logs. Fast-forward the primary checkout to
-`origin/main` only after landing.
+Never use broad globs (such as `/var/tmp/agrein-*` or `%TEMP%\agrein-*`) that
+could delete another active ticket's environment or logs. Fast-forward the
+primary checkout to `origin/main` only after landing.

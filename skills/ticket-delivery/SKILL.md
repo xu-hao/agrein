@@ -130,20 +130,22 @@ search open tickets before filing duplicates.
 ## Isolate in a ticket worktree
 
 Develop, test, and commit only in a dedicated per-ticket `git worktree` branched
-from `origin/main`; keep the primary checkout read-only during development. Name
-external environments, `TMPDIR`, logs, and scratch paths after the ticket so
-concurrent tasks never overwrite one another's state or test verdicts. See
-[worktrees and cleanup](references/worktrees-and-cleanup.md) for setup and safe
-removal.
+from `origin/main` (under `/var/tmp` on POSIX or `%TEMP%` on Windows); keep the
+primary checkout read-only during development. Name external environments,
+temp/scratch paths (`TMPDIR` on POSIX, `TEMP` on Windows), and logs after the
+ticket so concurrent tasks never overwrite one another's state or test verdicts.
+See [worktrees and cleanup](references/worktrees-and-cleanup.md) for setup and
+safe removal.
 
 ## Verify behavior and retain complete logs
 
 1. Test observable behavior and relevant failure paths. Do not grep source or
    documentation prose for required phrases to claim runtime correctness.
 2. Capture each test runner's **complete output once** in a ticket-scoped log and
-   preserve its direct exit status (`set -o pipefail` when piping). Never pipe
-   runners into truncating filters (`head`, `tail`) or rerun slow suites just to
-   recover discarded output.
+   preserve its direct exit status (`set -o pipefail` when piping on POSIX, or
+   check `$LASTEXITCODE` in PowerShell). Never pipe runners into truncating
+   filters (`head`, `tail`) or rerun slow suites just to recover discarded
+   output.
 3. On an external service or CI outage, retry a bounded number of times, keep logs
    and resumable state under the ticket namespace, and park the ticket honestly
    (say on it what resumes the work and update its assignee) instead of spinning

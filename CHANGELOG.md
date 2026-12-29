@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Document cross-platform native Windows (`/var/tmp` on POSIX, `%TEMP%` on
+  Windows, PowerShell activation/cleanup, and `tmux` on POSIX vs. `zellij` on
+  Windows for `portula`) across shared `skills/`, `README.md`,
+  `docs/contributing.md`, and `docs/switch-guide.md`, and update
+  `scripts/check-plugins.py` and `tests/test_plugin_package.py` to support
+  Windows `.cmd` shims, CRLF checkouts, and plain-file `CLAUDE.md -> AGENTS.md`
+  symlink materialization while keeping strict POSIX symlink checks (`#130`).
 - Codify the **Coordinators Coordinate (No Long Work Inline)** rule (`#127`).
   Coordinators (`project-coordinator` and each `epic-coordinator` under
   `epic-queue`) exist to keep coordination and communication fast and unblocked.

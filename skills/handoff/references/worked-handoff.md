@@ -2,6 +2,9 @@
 
 This GitHub example uses this repository’s issue and pull request conventions.
 For another tracker, use its stable ticket references and configured review gate.
+Worked paths and shell snippets below use POSIX `/var/tmp/...` and `sh` syntax;
+on native Windows, use `%TEMP%\...` (`$env:TEMP\...` in PowerShell, `Scripts`
+instead of `bin`, and `Remove-Item -Recurse -Force` instead of `rm -rf`).
 
 A session in this repository is working on `#41 — check skill links in the
 Antigravity payload` and `#57 — fix the intermittent documentation build

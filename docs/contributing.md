@@ -10,9 +10,9 @@ and the seven skills before changing tracked content.
 
 Create a GitHub issue before implementation. Multi-ticket work uses
 `epic-queue` to attach native GitHub sub-issues and batch product/policy
-questions upfront. Develop in a dedicated ticket worktree from `origin/main`;
-the primary checkout stays read-only during development. Replace `N` below with
-the ticket number:
+questions upfront. Develop in a dedicated ticket worktree from `origin/main` (under `/var/tmp` on
+POSIX or `%TEMP%` on Windows); the primary checkout stays read-only during
+development. Replace `N` below with the ticket number:
 
 ```sh
 git fetch origin
@@ -23,11 +23,16 @@ cd /var/tmp/agrein-N-wt
 python -m pip install -r requirements-check.txt
 ```
 
+On Windows (PowerShell), place the worktree and virtualenv under `$env:TEMP`
+(`$env:TEMP\agrein-N-wt`, `python -m venv $env:TEMP\agrein-N-venv`, and
+`$env:TEMP\agrein-N-venv\Scripts\Activate.ps1`).
+
 `requirements-check.txt` declares every dependency of the gate and of the Read the Docs build:
 pytest, PyYAML, markdown-it-py, Sphinx, MyST, and Furo. A fresh virtualenv built from it provides
 the gate's Python dependencies. `scripts/check` also needs `claude` and `agy` on `PATH`.
 
-Keep logs and scratch state in `/var/tmp/agrein-N-scratch/`. For bugs, follow
+Keep logs and scratch state in `/var/tmp/agrein-N-scratch/` (or
+`%TEMP%\agrein-N-scratch\` on Windows). For bugs, follow
 `bug-investigation` to reproduce with a failing behavioral test before changing
 production files. Test relevant failure paths as well as the working path.
 
@@ -39,6 +44,10 @@ they do not install the plugin or call a live agent. Run:
 ```sh
 ./scripts/check
 ```
+
+On Windows without `bash`, run the three check commands directly
+(`python -m pytest -q`, `python scripts/check-plugins.py`, and
+`python -m sphinx -W --keep-going -b html docs docs/_build/html`).
 
 Where `agc` is available, coordinate the same gate inside the repository's toolchain image
 (`.agcoord/Dockerfile`, no local virtualenv, `PATH=...`, or `--no-overflow` needed). `agc`

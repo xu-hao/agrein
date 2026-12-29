@@ -126,7 +126,7 @@ are landed on `origin/main` and closed.
   commit only, no fix PR yet.
 - **Verified vs. unverified:** verified `origin/main` commits, closed issues
   `#81`–`#83`, and `agc log check-90c1`. Local worktree `/var/tmp/agrein-88-wt`
-  exists and is clean.
+  (or `%TEMP%\agrein-88-wt` on Windows) exists and is clean.
 - **Drift / stalls noticed:** `#88` is currently unassigned following the prior
   session's detach handoff; no active worker is editing it yet (this session
   will claim `#88` when starting work, not during this read-only report).

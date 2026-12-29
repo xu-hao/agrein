@@ -89,7 +89,8 @@ decision sections:
 ```markdown
 ### 1. What I did
 `#42 — isolate ticket scratch directories by issue number` now writes check logs
-and temporary state under `/var/tmp/agrein-42-scratch/`. Merged in PR #44
+and temporary state under `/var/tmp/agrein-42-scratch/` (or
+`%TEMP%\agrein-42-scratch\` on Windows). Merged in PR #44
 (`a1b2c3d`) after `./scripts/check` passed.
 
 ### 2. What is open

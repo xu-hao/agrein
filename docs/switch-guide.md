@@ -30,8 +30,8 @@ a. Release the coordinator baton of each workstream you used:
    agrein handoff --release --workstream NAME    # a named workstream
    ```
 
-b. If you want a coordinator there, start it again with portula. Portula needs `tmux` on `PATH`,
-   and you should pass the host explicitly:
+b. If you want a coordinator there, start it again with portula. Portula needs `tmux` on `PATH`
+   on POSIX (or native `zellij` on Windows), and you should pass the host explicitly:
 
    ```sh
    portula coord --host claude     # or --host codex, or --host agy

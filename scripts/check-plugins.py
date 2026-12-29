@@ -16,8 +16,14 @@ MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/p
 
 def run(*command):
     print("$ " + " ".join(map(str, command)), flush=True)
+    executable = shutil.which(str(command[0])) or str(command[0])
     result = subprocess.run(
-        command, cwd=ROOT, text=True, capture_output=True, timeout=60
+        (executable, *command[1:]),
+        cwd=ROOT,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        timeout=60,
     )
     print(result.stdout, flush=True)
     if result.stderr:
