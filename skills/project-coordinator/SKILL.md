@@ -249,5 +249,9 @@ configured, use the [GitHub Projects reference](references/github-projects.md).
    questions on demand through [status-report](../status-report/SKILL.md).
 
 When asked to hand off or wrap up, follow [handoff](../handoff/SKILL.md),
-including the project snapshot, sticky goal, completion denominator, and
-tracker-assignee ownership state.
+recording the project snapshot, sticky goal, completion denominator,
+tracker-assignee ownership state, and any in-session worker
+branch/PR/worktree/external-job state on the owning tracker tickets plus the
+short successor prompt with plain copy-pasteable URLs and paths—never posting
+handoff summaries or state updates to provider-internal boards or
+session-private channels.

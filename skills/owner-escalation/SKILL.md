@@ -109,5 +109,10 @@ Restate each open problem so it stands alone without reading §1, list labelled
 options with explicit costs, and end with a one-sentence recommendation.
 
 Omit §§3–4 when no owner decision or live-operation approval is needed; finish
-read-only turns directly without handoff headers. Moving a session's unfinished
-work to another agent follows [handoff](../handoff/SKILL.md).
+read-only turns directly without handoff headers. In handoff outputs, write
+every URL and filesystem path as a literal, directly copy-pasteable string
+(never wrapped in `[label](target)` Markdown links or non-pasteable schemes such
+as `file://`, `conversation://`, `sidecar://`, or editor-only URIs). Moving a
+session's unfinished work to another agent follows
+[handoff](../handoff/SKILL.md), writing state on owning tracker tickets plus
+the short successor prompt without provider-internal board posts.

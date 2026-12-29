@@ -24,7 +24,12 @@ sections 5 and 6 show what changes in **finish** and **stop** mode.
 
 Both jobs were submitted with `--detach`, so they belong to the `agc` queue and
 survive the end of this session. The session also has two local `agc wait`
-clients watching them; ending those does not cancel the jobs.
+clients watching them; ending those does not cancel the jobs. If any in-session
+workers were active on a provider-internal board, **detach** mode leaves the
+internal board quiet (posting no handoff notices or wakeups) and records their
+branch, PR, worktree, and external-job state on the owning tickets above
+without citing internal board sequence IDs, subagent handles, or
+provider-private scratch paths.
 
 ## 2. Ticket comments (detach mode, the default)
 
@@ -147,31 +152,35 @@ claims each ticket after reading its comment.
 ## 3. Successor prompt
 
 ```text
-Take over #41 (PR #63) and #57. Read the latest handoff comment on each first.
+Take over xu-hao/agrein#41 (PR #63, handoff comment: https://github.com/xu-hao/agrein/issues/41#issuecomment-1000001) and xu-hao/agrein#57 (handoff comment: https://github.com/xu-hao/agrein/issues/57#issuecomment-1000002). Read the latest handoff comment on each first.
 Sticky goal: ship #41 and #57 through landing on origin/main (denominator: 2 equal ticket units; no pivots).
 Two jobs are still running and nobody is watching them.
 #41: check landing request land-7f3a (`agc wait land-7f3a`), then verify the
-merge and clean up, or fix and resubmit if its gate failed. #57: read the timing
-run (`agc log check-90c1`), name the cause, then fix it once the owner answers
-the question on #57.
+merge and clean up from /var/tmp/agrein-41-wt, or fix and resubmit if its gate failed.
+#57: read the timing run (`agc log check-90c1`), name the cause, then fix it in
+/var/tmp/agrein-57-wt once the owner answers the question on #57.
 Follow AGENTS.md; land only through `agc land`; ask the owner before any release.
 ```
 
 ## 4. Ending the session (detach mode)
 
-The session ends its two local `agc wait` clients, leaves `land-7f3a` and
-`check-90c1` alone, and closes the handoff at once. Because `#57`'s owner
-question is still open, the closing message uses all four sections from
-`ticket-delivery` and `owner-escalation` (omitting §§3–4 when no owner ruling or
-live-operation approval remains):
+The session ends its two local `agc wait` clients, leaves `land-7f3a`,
+`check-90c1`, and any provider-internal board quiet (posting no internal board
+summary or wrap-up note), and closes the handoff at once with plain
+copy-pasteable URLs and paths (no `[label](target)` Markdown links or
+non-pasteable URI schemes). Because `#57`'s owner question is still open, the
+closing message uses all four sections from `ticket-delivery` and
+`owner-escalation` (omitting §§3–4 when no owner ruling or live-operation
+approval remains):
 
 ```markdown
 ### 1. What I did
-Handed off `#41 — check skill links in the Antigravity payload` (PR #63 on
-`4e1b2c9`; [handoff comment on #41](<comment-url>)) and `#57 — fix the
-intermittent documentation build timeout` (branch `issue-57-docs-timeout` on
-`9c3d1e0`; [handoff comment on #57](<comment-url>)) in **detach** mode, with
-the successor prompt above. Left `land-7f3a` (expected about 15:12 UTC) and
+Handed off `xu-hao/agrein#41 — check skill links in the Antigravity payload` (PR #63 on
+`4e1b2c9`; handoff comment: https://github.com/xu-hao/agrein/issues/41#issuecomment-1000001)
+and `xu-hao/agrein#57 — fix the intermittent documentation build timeout` (branch
+`issue-57-docs-timeout` on `9c3d1e0`; handoff comment:
+https://github.com/xu-hao/agrein/issues/57#issuecomment-1000002) in **detach** mode,
+with the successor prompt above. Left `land-7f3a` (expected about 15:12 UTC) and
 `check-90c1` (queued) running and stopped tracking them, dropping only this
 session's local `agc wait` clients.
 

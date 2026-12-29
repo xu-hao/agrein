@@ -188,7 +188,14 @@ safe removal.
 
    Add `### 3. Decisions needed` and `### 4. Options and recommendation` through
    [owner-escalation](../owner-escalation/SKILL.md) only when unsettled
-   product/policy rulings or missing live-operation approvals remain. Finish
-   read-only exchanges directly without handoff headers. When the owner asks to
-   hand off, wrap up, or pass unfinished work to another agent, follow
-   [handoff](../handoff/SKILL.md).
+   product/policy rulings or missing live-operation approvals remain. In handoff
+   outputs (closing handoff summaries, ticket handoff pointers, and successor
+   prompts), write every URL and filesystem path as a literal, directly
+   copy-pasteable string (bare `https://...`, `owner/repo#N`, or `/var/tmp/...`
+   / `%TEMP%\...`)—never wrap them in `[label](target)` Markdown links or
+   non-pasteable URI schemes (`file://`, `conversation://`, `sidecar://`, or
+   editor-only URIs). Finish read-only exchanges directly without handoff
+   headers. When the owner asks to hand off, wrap up, or pass unfinished work
+   to another agent, follow [handoff](../handoff/SKILL.md), which records all
+   handoff state on owning tracker tickets plus the successor prompt and forbids
+   posting handoff state to provider-internal boards.

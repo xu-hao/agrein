@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Make `handoff` outputs portable across providers and terminal copy-paste
+  (`#132`):
+  - Forbid posting handoff summaries, wrap-up notes, or state updates to
+    provider-internal message boards, swarm boards, team inboxes, or
+    session-private subagent channels during manual or automatic cross-host
+    coordinator handoffs.
+  - Keep handoff state exclusively on shared provider-neutral surfaces (owning
+    tracker ticket comments plus the short successor prompt or
+    `portula handoff --prompt-file`), omit provider-internal board sequence IDs,
+    internal subagent handles, and provider-private scratch directories as
+    successor prerequisites, and treat in-session workers on internal boards as
+    session-bound (leaving the board quiet in **detach** mode while recording
+    their branch/PR/worktree/external-job state on the owning tickets; messaging
+    or stopping them only in **stop** mode).
+  - Require plain, directly copy-pasteable URLs and filesystem paths (bare
+    `https://...`, `owner/repo#N`, `/var/tmp/...` or `%TEMP%\...`) in successor
+    prompts, closing handoff messages, and ticket handoff pointers—never
+    `[label](target)` Markdown links or non-pasteable schemes (`file://`,
+    `conversation://`, `sidecar://`, or editor-only URIs)—and update
+    `skills/handoff/references/worked-handoff.md`, `skills/ticket-delivery/SKILL.md`,
+    `skills/owner-escalation/SKILL.md`, `skills/project-coordinator/SKILL.md`,
+    and `docs/skills.md` to match.
 - Document cross-platform native Windows (`/var/tmp` on POSIX, `%TEMP%` on
   Windows, PowerShell activation/cleanup, and `tmux` on POSIX vs. `zellij` on
   Windows for `portula`) across shared `skills/`, `README.md`,
