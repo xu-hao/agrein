@@ -15,10 +15,25 @@ Use within an epic—recursively across nested epics as well as single-level
 epics—to coordinate its multi-ticket or cross-repo work, when a repository
 requires every non-epic ticket to belong to a parent epic, or when a subagent is
 assigned an epic or interior multi-ticket node to run as an `epic-coordinator`.
-Multi-epic initiatives inside a project are modeled as **nested epics**: a
-**parent epic** groups multiple related **child sub-epics** (and/or standalone
-child tickets) using native tracker parent/child links (`sub_issues` on GitHub),
-replacing the retired workstream layer.
+
+Definitions, independent of repository boundaries:
+
+- **Epic:** a bounded, closable multi-ticket feature, improvement, or bug-fix
+  wave inside one semantic Project. It may be single-repository or cross-repository,
+  and it is wired to its child tickets through native tracker parent/child links
+  (`sub_issues` on GitHub).
+- **Nested epic:** a multi-epic wave inside a Project is modeled as a **parent
+  epic** that groups multiple related **child sub-epics** (and/or standalone
+  child tickets) using the same native links, replacing the retired workstream
+  layer. Each sub-epic is itself an epic and may nest further.
+- **Ticket:** one atomic, independently verifiable, landable change in one target
+  repository, executed by a `leaf-worker` in an isolated worktree and gated under
+  that repository's `AGENTS.md` and checks. Leaf tickets are the only nodes that
+  carry a single change; epics coordinate them.
+
+A Project is a semantic work scope, not a repository, and a GitHub Project is a
+planning board, not a Project; see the
+[project-coordinator work hierarchy](../project-coordinator/SKILL.md#work-hierarchy-and-definitions).
 
 The explicit assignment determines a delegated worker's role. Multiple
 concurrent epics or standalone tickets, backlog triage, and milestone

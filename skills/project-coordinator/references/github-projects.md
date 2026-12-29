@@ -1,22 +1,36 @@
 # GitHub Projects coordination
 
-Use this reference with [project-coordinator](../SKILL.md) when the project
-supplies an accessible GitHub Project for coordination. A GitHub Project is the
-durable intake and scheduling board for the project; epics (including parent
-epics grouping nested child sub-epics via native GitHub `sub_issues`) and
-delivery tickets remain native repository issues. Reuse the supplied Project and
-its configured fields and options. Do not require hardcoded Project or field
-IDs, or create a new schema. Suggested field meanings are `Status`, `Priority`,
-and (when an organization board spans multiple projects) `Project` or owning
-repository/epic context when the Project already provides them.
+Use this reference with [project-coordinator](../SKILL.md) when the semantic
+Project it coordinates has an accessible GitHub Project for coordination.
+
+Keep three things distinct:
+
+- The **semantic Project** is the work scope the `project-coordinator` owns. It
+  is not a repository, and it may span several repositories or share one
+  repository with other Projects.
+- The **GitHub Project** is the durable intake and scheduling *board* for that
+  scope. It is a planning view, not the definition of the Project. One board may
+  hold items for several semantic Projects, so identify your Project's items by
+  a configured `Project` field or by the linked epics and tickets in your
+  snapshot.
+- **Epics** (including parent epics grouping nested child sub-epics via native
+  GitHub `sub_issues`) and **tickets** remain native repository issues, in the
+  repository each ticket changes.
+
+Reuse the supplied board and its configured fields and options. Do not require
+hardcoded Project or field IDs, or create a new schema. Suggested field meanings
+are `Status`, `Priority`, and (when an organization board spans multiple
+semantic Projects) `Project` or owning repository/epic context when the board
+already provides them.
 
 ## Reconcile intake and issues for your project
 
 1. Inspect the supplied GitHub Project, its draft and issue items, configured
    fields, and the linked repository issues and milestones. When an organization
-   board holds items for more than one project, dispatch and reprioritize **only**
-   your assigned project's items (identified by repository, configured `Project`
-   field, or the linked epics and tickets in your project snapshot). Reconcile
+   board holds items for more than one semantic Project, dispatch and reprioritize
+   **only** your assigned Project's items (identified by the configured `Project`
+   field or by the linked epics and tickets in your project snapshot, never by
+   repository alone, since one repository can hold several Projects). Reconcile
    draft items and incoming requests against both the GitHub Project and the
    repository issue tracker before creating anything.
 2. Classify each item or request as a duplicate/update, continuation of an
