@@ -74,8 +74,9 @@ available. The [skill guide](docs/skills.md) describes these boundaries.
 
 ## Contribute
 
-Create a ticket, then work in its dedicated worktree. Keep development dependencies
-in an external ticket-named Python 3.11+ environment:
+Create a ticket, then work in its dedicated worktree (under `/var/tmp` on POSIX
+or `%TEMP%` on Windows). Keep development dependencies in an external
+ticket-named Python 3.11+ environment:
 
 ```sh
 python3 -m venv /var/tmp/agrein-N-venv
@@ -83,6 +84,12 @@ python3 -m venv /var/tmp/agrein-N-venv
 python -m pip install -r requirements-check.txt
 ./scripts/check
 ```
+
+On Windows (PowerShell), create `$env:TEMP\agrein-N-venv`, activate with
+`$env:TEMP\agrein-N-venv\Scripts\Activate.ps1`, and run the three checks
+(`python -m pytest -q`, `python scripts/check-plugins.py`, and
+`python -m sphinx -W --keep-going -b html docs docs/_build/html`) or
+`bash scripts/check` if `bash` is available.
 
 Replace `N` with the tracking issue number. Checks need `claude` and `agy` on `PATH`;
 they validate local payloads without installing the plugin. `scripts/check` runs the

@@ -301,7 +301,7 @@ def test_agents_snippet_is_concise_and_matches_readme_byte_for_byte():
     assert "portfolio-coordinator" not in text
     readme = fences(ROOT / "README.md", "text")
     assert len(readme) == 1
-    assert readme[0].content.encode("utf-8") == raw
+    assert readme[0].content == text
 
 
 def test_agents_managed_block_matches_canonical_snippet():
@@ -312,7 +312,7 @@ def test_agents_managed_block_matches_canonical_snippet():
         flags=re.DOTALL,
     )
     assert len(blocks) == 1
-    assert blocks[0].encode("utf-8") == SNIPPET.read_bytes()
+    assert blocks[0] == SNIPPET.read_text(encoding="utf-8")
 
 
 def test_quickstart_includes_canonical_agents_snippet():
@@ -340,12 +340,52 @@ def test_howhard_description_stays_within_limit_and_drops_removed_skill():
     assert "portfolio-coordinator" not in text
 
 
+def verify_contributor_instruction_link(root: Path, *, platform: str = sys.platform) -> None:
+    """Verify CLAUDE.md points to AGENTS.md as a symlink, or plain-file target on Windows."""
+    link = root / "CLAUDE.md"
+    agents = root / "AGENTS.md"
+    assert agents.is_file()
+    if link.is_symlink():
+        assert link.readlink() == Path("AGENTS.md")
+        assert link.resolve() == agents.resolve()
+        assert link.read_bytes() == agents.read_bytes()
+        return
+    if platform != "win32":
+        raise AssertionError(f"Expected {link} to be a symlink on {platform}")
+    assert link.is_file() and not link.is_symlink()
+    assert link.read_text(encoding="utf-8").strip() == "AGENTS.md"
+
+
 def test_contributor_symlink_resolves_to_canonical_instructions():
-    link = ROOT / "CLAUDE.md"
-    assert link.is_symlink()
-    assert link.readlink() == Path("AGENTS.md")
-    assert link.resolve() == ROOT / "AGENTS.md"
-    assert link.read_bytes() == (ROOT / "AGENTS.md").read_bytes()
+    verify_contributor_instruction_link(ROOT)
+
+
+@pytest.mark.parametrize("content", ["AGENTS.md", "AGENTS.md\n", "AGENTS.md\r\n"])
+def test_contributor_instruction_link_windows_plain_file_materialization(tmp_path, content):
+    (tmp_path / "AGENTS.md").write_text("# Instructions\n", encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_bytes(content.encode("utf-8"))
+    verify_contributor_instruction_link(tmp_path, platform="win32")
+    with pytest.raises(AssertionError, match="symlink"):
+        verify_contributor_instruction_link(tmp_path, platform="linux")
+
+
+@pytest.mark.parametrize("content", [None, "", "OTHER.md", "# Stale copy\n"])
+def test_contributor_instruction_link_windows_rejects_wrong_target_or_missing(tmp_path, content):
+    (tmp_path / "AGENTS.md").write_text("# Instructions\n", encoding="utf-8")
+    if content is not None:
+        (tmp_path / "CLAUDE.md").write_text(content, encoding="utf-8")
+    with pytest.raises(AssertionError):
+        verify_contributor_instruction_link(tmp_path, platform="win32")
+
+
+def test_contributor_instruction_link_windows_accepts_real_symlink(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("# Instructions\n", encoding="utf-8")
+    try:
+        (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
+    except OSError:
+        pytest.skip("Host does not allow creating symlinks")
+    verify_contributor_instruction_link(tmp_path, platform="win32")
+    verify_contributor_instruction_link(tmp_path, platform="linux")
 
 
 FAKE_CLIENT = '''#!/usr/bin/env python3
@@ -416,13 +456,23 @@ def native_check(tmp_path):
         shutil.copytree(ROOT / folder, package / folder)
     for file in ("plugin.json", "AGENTS.md", "AGENTS.snippet.md"):
         shutil.copy2(ROOT / file, package / file)
-    (package / "CLAUDE.md").symlink_to("AGENTS.md")
+    try:
+        (package / "CLAUDE.md").symlink_to("AGENTS.md")
+        was_symlink = True
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        (package / "CLAUDE.md").write_text("AGENTS.md", encoding="utf-8")
+        was_symlink = False
     binaries = tmp_path / "bin"
     binaries.mkdir()
     for host in ("claude", "agy"):
         binary = binaries / host
-        binary.write_text(FAKE_CLIENT)
+        binary.write_text(FAKE_CLIENT, encoding="utf-8")
         binary.chmod(0o755)
+        if sys.platform == "win32":
+            cmd = binaries / f"{host}.cmd"
+            cmd.write_text(f'@echo off\r\n"{sys.executable}" "{binary}" %*\r\n', encoding="utf-8")
     log = tmp_path / "native-calls.jsonl"
 
     def run(case, *, without=(), edit=None):
@@ -434,17 +484,19 @@ def native_check(tmp_path):
             **os.environ,
             "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
             "TMPDIR": str(tmp_path),
+            "TEMP": str(tmp_path),
+            "TMP": str(tmp_path),
             "AGREIN_TEST_LOG": str(log),
             "AGREIN_TEST_CASE": case,
         }
         result = subprocess.run(
             [sys.executable, str(package / "scripts" / "check-plugins.py")],
-            cwd=package, env=env, capture_output=True, text=True, timeout=30,
+            cwd=package, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30,
         )
-        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
         # Validation must never rewrite the checkout or leave a temporary payload.
-        assert (package / "CLAUDE.md").is_symlink()
-        assert (package / "CLAUDE.md").read_bytes() == (ROOT / "AGENTS.md").read_bytes()
+        assert (package / "CLAUDE.md").is_symlink() is was_symlink
+        verify_contributor_instruction_link(package)
         assert not list(tmp_path.glob("agrein-ticket-test-package-native-plugin-*"))
         return result, calls
 
@@ -493,6 +545,42 @@ def test_native_check_fails_without_strict_payload_file_before_strict_validation
     assert [call["host"] for call in calls] == ["claude", "agy"]
 
 
+def test_native_check_handles_plain_file_claude_md_without_modifying_it(tmp_path):
+    package = tmp_path / "agrein-ticket-test-plain-claude"
+    package.mkdir()
+    for folder in ("skills", ".agents", ".claude-plugin", ".antigravity-plugin", "scripts"):
+        shutil.copytree(ROOT / folder, package / folder)
+    for file in ("plugin.json", "AGENTS.md", "AGENTS.snippet.md"):
+        shutil.copy2(ROOT / file, package / file)
+    (package / "CLAUDE.md").write_text("AGENTS.md", encoding="utf-8")
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    for host in ("claude", "agy"):
+        binary = binaries / host
+        binary.write_text(FAKE_CLIENT, encoding="utf-8")
+        binary.chmod(0o755)
+        if sys.platform == "win32":
+            cmd = binaries / f"{host}.cmd"
+            cmd.write_text(f'@echo off\r\n"{sys.executable}" "{binary}" %*\r\n', encoding="utf-8")
+    log = tmp_path / "native-calls.jsonl"
+    env = {
+        **os.environ,
+        "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+        "TMPDIR": str(tmp_path),
+        "TEMP": str(tmp_path),
+        "TMP": str(tmp_path),
+        "AGREIN_TEST_LOG": str(log),
+        "AGREIN_TEST_CASE": "success",
+    }
+    result = subprocess.run(
+        [sys.executable, str(package / "scripts" / "check-plugins.py")],
+        cwd=package, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (package / "CLAUDE.md").is_symlink()
+    verify_contributor_instruction_link(package, platform="win32")
+
+
 def test_no_unused_host_specific_skill_copies():
     canonical = {path.read_bytes() for path in (ROOT / "skills").rglob("*.md")}
     for host_root in (".claude-plugin", ".antigravity-plugin", ".agents"):
@@ -504,6 +592,8 @@ def test_no_unused_host_specific_skill_copies():
 
 
 def test_check_executes_every_required_stage(tmp_path):
+    if sys.platform == "win32" and shutil.which("bash") is None:
+        pytest.skip("bash not available on Windows")
     python = tmp_path / "python"
     python.write_text(f"#!{sys.executable}\nimport json, os, sys\nwith open(os.environ['CHECK_CALLS'], 'a') as log:\n    log.write(json.dumps(sys.argv[1:]) + '\\n')\n")
     python.chmod(0o755)
