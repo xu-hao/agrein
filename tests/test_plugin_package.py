@@ -211,7 +211,7 @@ SKILL_LINK_GRAPH = {
     "project-coordinator": {
         "epic-queue", "ticket-delivery", "bug-investigation",
         "owner-escalation", "status-report", "handoff",
-        "references/github-projects.md", "../../docs/coordinator-work-tree.md",
+        "references/github-projects.md", "references/coordinator-work-tree.md",
     },
     "ticket-delivery": {
         "project-coordinator",
@@ -286,8 +286,8 @@ def fences(document, info):
 
 
 def test_shipped_mermaid_diagrams_pass_structural_check():
-    report = ROOT / "docs" / "coordinator-work-tree.md"
-    assert report.is_file(), "Missing shipped Mermaid report: docs/coordinator-work-tree.md"
+    report = ROOT / "skills" / "project-coordinator" / "references" / "coordinator-work-tree.md"
+    assert report.is_file(), f"Missing shipped Mermaid report: {report.relative_to(ROOT).as_posix()}"
     documents = [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md"), *SKILL_DOCS]
     diagrams = {
         path.relative_to(ROOT).as_posix(): sum(
@@ -589,6 +589,24 @@ def test_native_check_rejects_unshipped_skill_named_by_a_skill(native_check):
     assert result.returncode != 0, result.stdout + result.stderr
     assert "project-coordinator/SKILL.md" in result.stderr
     assert "unshipped-skill" in result.stderr
+    assert calls == []
+
+
+def test_native_check_rejects_link_to_checkout_only_file(native_check):
+    def link_to_checkout_only_file(package):
+        docs = package / "docs"
+        docs.mkdir()
+        (docs / "checkout only.md").write_text("# Checkout only\n", encoding="utf-8")
+        skill = package / "skills" / "project-coordinator" / "SKILL.md"
+        with skill.open("a", encoding="utf-8") as document:
+            document.write("\nSee [checkout guide](../../docs/checkout%20only.md#checkout-only).\n")
+
+    result, calls = native_check("success", edit=link_to_checkout_only_file)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert (
+        "skills/project-coordinator/SKILL.md links to an unshipped file: "
+        "../../docs/checkout%20only.md" in result.stderr
+    )
     assert calls == []
 
 

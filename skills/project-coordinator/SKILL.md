@@ -150,7 +150,7 @@ transfer the same registrations back. While quota blocks a move, keep it
 pending on the org row with the current owner still recorded. Keep exactly one
 owner per scope and avoid a second launch, dispatch, or restart.
 
-See the [work-tree report](../../docs/coordinator-work-tree.md) for the worked
+See the [work-tree report](references/coordinator-work-tree.md) for the worked
 examples. Follow the configured tracker and delivery conventions, including
 the [GitHub Projects reference](references/github-projects.md) when applicable.
 

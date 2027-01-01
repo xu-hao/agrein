@@ -49,13 +49,19 @@ def plugin_version():
     return versions[MANIFESTS[0]]
 
 
-def verify_skill_link(document, children, index, shipped):
-    url = urlsplit(children[index].attrGet("href"))
-    link = Path(unquote(url.path))
-    if url.scheme or url.netloc or link.name != "SKILL.md":
+def verify_payload_link(payload, document, children, index, shipped):
+    token = children[index]
+    attribute = "href" if token.type == "link_open" else "src"
+    url = urlsplit(token.attrGet(attribute))
+    if url.scheme or url.netloc or not url.path:
         return
+    link = Path(unquote(url.path))
     target = (document.parent / link).resolve()
-    source = document.relative_to(ROOT).as_posix()
+    source = document.relative_to(payload).as_posix()
+    if not target.is_relative_to(payload) or not target.is_file():
+        raise ValueError(f"{source} links to an unshipped file: {url.path}")
+    if token.type != "link_open" or link.name != "SKILL.md":
+        return
     if target not in shipped:
         raise ValueError(f"{source} links to an unshipped skill: {url.path}")
     # A plain skill ID as link text also names the workflow. Descriptive labels
@@ -70,23 +76,23 @@ def verify_skill_link(document, children, index, shipped):
         raise ValueError(f"{source} names skill {label.content!r} but links to {shipped[target]!r}")
 
 
-def verify_skill_references():
-    skill_root = ROOT / "skills"
+def verify_payload_references(payload):
+    skill_root = payload / "skills"
     shipped = {
         path.resolve(): path.parent.name for path in skill_root.glob("*/SKILL.md") if path.is_file()
     }
     names = set(shipped.values())
-    snippet = ROOT / "AGENTS.snippet.md"
+    snippet = payload / "AGENTS.snippet.md"
     markdown = MarkdownIt()
     # The paste-ready snippet marks its skill IDs with inline code. Skill docs
     # identify their workflow handoffs with package links or native invocations.
     for document in (snippet, *sorted(skill_root.rglob("*.md"))):
-        source = document.relative_to(ROOT).as_posix()
+        source = document.relative_to(payload).as_posix()
         for token in markdown.parse(document.read_text(encoding="utf-8")):
             children = token.children or ()
             for index, child in enumerate(children):
-                if child.type == "link_open":
-                    verify_skill_link(document, children, index, shipped)
+                if child.type in {"link_open", "image"}:
+                    verify_payload_link(payload, document, children, index, shipped)
                 if child.type != "code_inline":
                     continue
                 invocation = SKILL_INVOCATION.fullmatch(child.content)
@@ -119,19 +125,19 @@ def validate_agy(path, *, strict=False):
 def main():
     version = plugin_version()
     print(f"Verified {len(MANIFESTS)} plugin manifests at version {version}", flush=True)
-    verify_skill_references()
-    run("claude", "plugin", "validate", str(ROOT), "--strict")
-    validate_agy(ROOT)
-
     # The checkout includes portable metadata and contributor instructions that
     # Antigravity intentionally ignores. Check its exact host payload strictly.
     # Copy only these paths: CLAUDE.md -> AGENTS.md stays untouched in the
     # checkout and is never copied as a dangling symlink into the host payload.
     with tempfile.TemporaryDirectory(prefix=f"{ROOT.name}-native-plugin-") as directory:
-        payload = Path(directory)
+        payload = Path(directory).resolve()
         shutil.copytree(ROOT / ".antigravity-plugin", payload / ".antigravity-plugin")
         shutil.copytree(ROOT / "skills", payload / "skills")
         shutil.copy2(ROOT / "AGENTS.snippet.md", payload / "AGENTS.snippet.md")
+        verify_payload_references(payload)
+        print("Verified relative file links and skill references in the exact plugin payload", flush=True)
+        run("claude", "plugin", "validate", str(ROOT), "--strict")
+        validate_agy(ROOT)
         validate_agy(payload, strict=True)
     print("Verified Claude manifests and Antigravity checkout/exact payload; no installs")
 

@@ -3,12 +3,13 @@
 ## Unreleased
 
 - Preserve tracker ancestry while routing work through its live project
-  coordinator. A parent's coordinator carries a sole active epic, gives epics
-  with active siblings a dedicated coordinator, and dispatches all direct
-  tickets with independent review. Ownership changes move in-flight sessions
-  without restarting them. Document the rule in `docs/coordinator-work-tree.md`
-  and check shipped skill references and diagrams at the packaging boundary
-  (`#134`).
+  coordinator. Count active immediate children at each parent. The parent's
+  coordinator carries a sole active epic, gives each epic with active siblings
+  one dedicated coordinator, and dispatches direct tickets with independent
+  review. Ownership changes move in-flight sessions without restarting them.
+  Ship the work-tree report with the `project-coordinator` skill. Validate
+  relative file links and skill references in the exact plugin payload, and
+  check the report's diagram structure (`#134`).
 - Make `handoff` outputs portable across providers and terminal copy-paste
   (`#132`):
   - Forbid posting handoff summaries, wrap-up notes, or state updates to
@@ -52,17 +53,6 @@
     subagents exist.
   - `AGENTS.snippet.md` (and its copies in `AGENTS.md` and `README.md`) now
     states the rule; re-copy the snippet into project instructions to adopt it.
-- Codify the **Proportional `epic-coordinator` Rule (No 1:1 Pass-Through
-  Wrapper)** (`#127`).
-  - Skip `epic-coordinator` when a semantic Project consists of a single flat epic
-    or <= 5 standalone/leaf tickets, with no nested sub-epics:
-    `project-coordinator` runs that flat DAG and dispatches `leaf-worker` and
-    `reviewer` directly.
-  - Spawn `epic-coordinator`s when a semantic Project spans >= 2 concurrent epics
-    or sub-epics, or has a large multi-wave epic with > 5 tickets or nested
-    sub-epics: each owns one epic's parent/child links, dependency DAG, and
-    worker/review loop while `project-coordinator` coordinates across epics,
-    cross-repo dependencies, and milestone readiness.
 - Define the work hierarchy by semantic scope instead of repository boundaries
   (`#125`). A **Project** is a cohesive semantic work domain with one
   `project-coordinator`; it is not a Git repository (many-to-many: one Project may
