@@ -13,10 +13,15 @@ import sys
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$")
 HEADER = re.compile(r"^flowchart (TB|TD|LR|BT|RL)$")
+IDENTIFIER = r"[A-Za-z][A-Za-z0-9_]*"
 OPEN_CLOSE = {"([": "])", "[[": "]]", "((": "))", "[": "]", "{": "}", "(": ")"}
-NODE = re.compile(r'^([A-Za-z][A-Za-z0-9_]*)\s*(\(\[|\[\[|\(\(|\[|\{|\()\s*"([^"]*)"\s*(\]\)|\]\]|\)\)|\]|\}|\))$')
-BARE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+NODE = re.compile(r'^(' + IDENTIFIER + r')\s*(\(\[|\[\[|\(\(|\[|\{|\()\s*"([^"]*)"\s*(\]\)|\]\]|\)\)|\]|\}|\))$')
+BARE = re.compile(IDENTIFIER)
 EDGE = re.compile(r'^(.*?)\s*(-->|-\.->)(?:\|"([^"]*)"\|)?\s*(.*)$')
+SUBGRAPH = re.compile(
+    rf"subgraph[ \t]+({IDENTIFIER})"
+    r'(?:[ \t]*(?:"[^"]*"|\[(?:"[^"]*"|[^\[\]"]*)\]))?'
+)
 
 
 def parse_segment(seg, defs, errors, where):
@@ -29,7 +34,7 @@ def parse_segment(seg, defs, errors, where):
             errors.append(f"{where}: unmatched shape {opener} {closer} in {seg!r}")
         defs.setdefault(ident, set()).add(label)
         return ident
-    if BARE.match(seg):
+    if BARE.fullmatch(seg):
         return seg
     errors.append(f"{where}: cannot parse node segment {seg!r}")
     return None
@@ -68,19 +73,29 @@ def check_file(path):
         if not content or not HEADER.fullmatch(content[0][1]):
             errors.append(f"{where0}: block must start with 'flowchart TB' (or TD/LR/BT/RL)")
             continue
-        depth, solid, dashed = 0, 0, 0
+        solid, dashed = 0, 0
+        open_subgraphs, subgraph_ids = [], set()
         panel_defs, used = {}, {}
         for number, raw in content[1:]:
             where = f"{path}:{number}"
             if raw.count('"') % 2:
                 errors.append(f"{where}: unbalanced quotes in {raw!r}")
             if raw == "end":
-                depth -= 1
-                if depth < 0:
+                if open_subgraphs:
+                    open_subgraphs.pop()
+                else:
                     errors.append(f"{where}: 'end' without subgraph")
                 continue
-            if raw.startswith("subgraph "):
-                depth += 1
+            if raw.split(maxsplit=1)[0] == "subgraph":
+                declaration = SUBGRAPH.fullmatch(raw)
+                if declaration is None:
+                    errors.append(f"{where}: invalid subgraph declaration {raw!r}")
+                    continue
+                ident = declaration.group(1)
+                if ident in subgraph_ids:
+                    errors.append(f"{where}: duplicate subgraph identifier {ident!r}")
+                subgraph_ids.add(ident)
+                open_subgraphs.append((ident, where))
                 continue
             if raw.startswith(("classDef ", "class ", "style ")):
                 continue
@@ -108,8 +123,8 @@ def check_file(path):
             errors.append(f"{used[ident]}: node {ident} has no definition in this panel")
         for ident, labels in panel_defs.items():
             defs.setdefault(ident, set()).update(labels)
-        if depth != 0:
-            errors.append(f"{where0}: subgraph not closed")
+        for ident, where in open_subgraphs:
+            errors.append(f"{where}: subgraph not closed: {ident!r}")
         if solid and dashed:
             errors.append(f"{where0}: one panel mixes solid contains and dashed manages edges")
         if not solid and not dashed:

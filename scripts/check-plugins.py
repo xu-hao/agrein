@@ -18,8 +18,22 @@ HOOK_COUNT = 0
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SKILL_INVOCATION = re.compile(rf"/?agrein:({SKILL_NAME.pattern})")
-INLINE_SKILL_ID = re.compile(r"[a-z]+(?:-[a-z]+)+")
-SESSION_ROLE_IDS = {"epic-coordinator", "leaf-worker"}
+# These exact literals in the shipped prose are not workflow references.
+# Do not exempt a spelling pattern (digits, hashes, prefixes, etc.): it would
+# also exempt possible skill IDs. Qualified invocations never use this list.
+NON_SKILL_INLINE_IDS = {
+    # Session roles, example lifecycle phases, and prose placeholders.
+    "epic-coordinator", "leaf-worker", "reviewer",
+    "scope", "implement", "verify", "review", "land", "billing", "label",
+    # Commands, tools, paths, data literals, and diagram keywords.
+    "agc", "agroute", "agy", "claude", "codex", "gh", "grep", "head",
+    "sh", "tail", "tee", "test", "main", "bin", "null", "unknown", "end", "subgraph",
+    "0", "404", "12345", "67890",
+    # Exact commit, job, and branch IDs used in the worked examples.
+    "a1b2c3d", "e4f5a6b", "7c8d9e0", "9f0e1d2", "4e1b2c9", "9c3d1e0", "b81f0d2",
+    "check-310a", "check-90c1", "check-51d2", "check-4410", "check-4467", "land-7f3a",
+    "issue-83-skill-links", "issue-88-docs-hang", "issue-41-payload-links", "issue-57-docs-timeout",
+}
 
 
 def run(*command):
@@ -84,11 +98,13 @@ def verify_payload_references(payload):
         path.resolve(): path.parent.name for path in skill_root.glob("*/SKILL.md") if path.is_file()
     }
     names = set(shipped.values())
+    for name in sorted(names):
+        if not SKILL_NAME.fullmatch(name):
+            raise ValueError(f"Invalid shipped skill name: {name!r}")
     snippet = payload / "AGENTS.snippet.md"
     markdown = MarkdownIt()
     # The snippet uses inline code for all skill IDs. Skill docs use links,
-    # native invocations, and bare IDs written as hyphenated lowercase words.
-    # Session briefs also use inline code for role labels.
+    # native invocations, and bare IDs with the same grammar as skill names.
     for document in (snippet, *sorted(skill_root.rglob("*.md"))):
         source = document.relative_to(payload).as_posix()
         for token in markdown.parse(document.read_text(encoding="utf-8")):
@@ -103,7 +119,7 @@ def verify_payload_references(payload):
                 if invocation:
                     name = invocation.group(1)
                 elif document == snippet or (
-                    INLINE_SKILL_ID.fullmatch(content) and content not in SESSION_ROLE_IDS
+                    SKILL_NAME.fullmatch(content) and content not in NON_SKILL_INLINE_IDS
                 ):
                     name = content
                 else:

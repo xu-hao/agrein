@@ -17,6 +17,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SKILL_NAME = runpy.run_path(str(ROOT / "scripts" / "check-plugins.py"))["SKILL_NAME"]
 SKILLS = {
     "project-coordinator",
     "ticket-delivery",
@@ -181,7 +182,7 @@ def test_skill_frontmatter_is_native_yaml(skill):
     metadata = yaml.safe_load(frontmatter)
     assert isinstance(metadata, dict)
     assert metadata["name"] == skill
-    assert re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", metadata["name"])
+    assert SKILL_NAME.fullmatch(metadata["name"])
     assert isinstance(metadata["description"], str)
     assert 0 < len(metadata["description"].strip()) <= 1024
     assert body.strip()
@@ -321,6 +322,64 @@ def test_mermaid_check_rejects_changed_id_for_a_recurring_entity():
         )
     assert result.returncode == 1, result.stdout + result.stderr
     assert "entity 'Worker: A1' has multiple IDs: WA1, WA1new" in result.stdout
+
+
+def check_report_subgraphs(opening, closing):
+    """Wrap the shipped first panel in a disposable report, then run the CLI."""
+    original = WORK_TREE_REPORT.read_text(encoding="utf-8")
+    before, body = original.split("```mermaid\nflowchart TB\n", 1)
+    panel, after = body.split("```", 1)
+    with TemporaryDirectory() as directory:
+        report = Path(directory) / WORK_TREE_REPORT.name
+        report.write_text(
+            before + "```mermaid\nflowchart TB\n" + opening + panel + closing + "```" + after,
+            encoding="utf-8",
+        )
+        return subprocess.run(
+            [sys.executable, "scripts/check-mermaid-diagrams.py", str(report)],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+
+
+def record_checker_result(case, result, expected):
+    # pytest -s exposes the complete per-mutation evidence for review.
+    print(f"{case}: expected exit {expected}; actual exit {result.returncode}")
+    print(result.stdout, end="")
+    print(result.stderr, end="")
+
+
+@pytest.mark.parametrize("opening,closing,diagnostic", [
+    pytest.param('  subgraph Root ["unclosed"\n', "  end\n", "invalid subgraph declaration", id="reviewer-missing-bracket"),
+    pytest.param('  subgraph Root "unclosed\n', "  end\n", "unbalanced quotes", id="unclosed-quote"),
+    pytest.param("  subgraph Root\n", "  end\n  end\n", "'end' without subgraph", id="extra-end"),
+    pytest.param("  subgraph Root\n", "", "subgraph not closed", id="missing-end"),
+    pytest.param("  subgraph Root\n  subgraph Root\n", "  end\n  end\n", "duplicate subgraph identifier", id="duplicate-identifier"),
+    pytest.param("  subgraph Root\n  end\n  subgraph Root\n", "  end\n", "duplicate subgraph identifier", id="duplicate-sibling"),
+    pytest.param("  subgraph\n", "  end\n", "invalid subgraph declaration", id="missing-identifier"),
+    pytest.param('  subgraph 2Root ["Label"]\n', "  end\n", "invalid subgraph declaration", id="invalid-identifier"),
+    pytest.param('  subgraph Root ["Label"] trailing\n', "  end\n", "invalid subgraph declaration", id="trailing-text"),
+    pytest.param("  subgraph Root [Label\n", "  end\n", "invalid subgraph declaration", id="unclosed-unquoted-label"),
+    pytest.param('  subgraph Root ["Label]\n', "  end\n", "invalid subgraph declaration", id="unclosed-bracketed-quote"),
+])
+def test_mermaid_check_rejects_invalid_subgraphs(opening, closing, diagnostic, request):
+    result = check_report_subgraphs(opening, closing)
+    record_checker_result(request.node.callspec.id, result, 1)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert diagnostic in result.stdout
+
+
+@pytest.mark.parametrize("declaration", [
+    "Root", 'Root "Root label"', "Root [Root label]", 'Root ["Root label"]',
+    'Root["Root label"]', 'Root_2\t["Root label"]',
+])
+def test_mermaid_check_accepts_valid_nested_subgraphs(declaration):
+    result = check_report_subgraphs(
+        f"  subgraph {declaration}\n    subgraph Child [Child label]\n",
+        "    end\n  end\n",
+    )
+    record_checker_result(declaration, result, 0)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "blocks checked: 7; stable IDs: 25; errors: 0" in result.stdout
 
 
 def test_agents_snippet_names_the_shipped_skills():
@@ -621,6 +680,53 @@ def test_native_check_rejects_unshipped_inline_skill_reference(native_check):
     result, calls = native_check("success", edit=name_unshipped_skill)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "skills/ticket-delivery/SKILL.md names unshipped skill 'unshipped-skill'" in result.stderr
+    assert calls == []
+
+
+def test_native_check_rejects_digit_suffixed_inline_skill_in_description(native_check):
+    def name_unshipped_skill(package):
+        skill = package / "skills" / "status-report" / "SKILL.md"
+        original = skill.read_text(encoding="utf-8")
+        assert "`status-report`" in original.split("---", 2)[1]
+        skill.write_text(original.replace("`status-report`", "`status-report2`", 1), encoding="utf-8")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    record_checker_result("description-status-report2", result, 1)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "names unshipped skill 'status-report2'" in result.stderr
+    assert calls == []
+
+
+@pytest.mark.parametrize("name", sorted(SKILLS))
+def test_native_check_rejects_digit_suffixed_inline_skill_ids(native_check, name):
+    unknown = name + "2"
+
+    def name_unshipped_skill(package):
+        skill = package / "skills" / name / "SKILL.md"
+        with skill.open("a", encoding="utf-8") as document:
+            document.write(f"\nUse `{unknown}`.\n")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    record_checker_result(unknown, result, 1)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"names unshipped skill {unknown!r}" in result.stderr
+    assert calls == []
+
+
+@pytest.mark.parametrize("unknown", [
+    "2status-report", "status2-report", "status-report-2", "unshipped", "123",
+    "status-reports", "agrein:status-report2",
+])
+def test_native_check_rejects_unshipped_ids_across_name_grammar(native_check, unknown):
+    def name_unshipped_skill(package):
+        skill = package / "skills" / "status-report" / "SKILL.md"
+        with skill.open("a", encoding="utf-8") as document:
+            document.write(f"\nUse `{unknown}`.\n")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    record_checker_result(unknown, result, 1)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"names unshipped skill {unknown.removeprefix('agrein:')!r}" in result.stderr
     assert calls == []
 
 

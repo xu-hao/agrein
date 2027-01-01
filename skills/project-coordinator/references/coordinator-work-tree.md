@@ -242,9 +242,41 @@ transport relay only when the coordinator explicitly asks for one and the
 host forbids nested delegation. A relay carries the brief while the owning
 coordinator retains the scope.
 
+## Structural verification
+
 The counts are consequences of the workflow rule. This plugin ships
 instructions, and the optional coordinator runtime has its own behavioral
-checks. From the repository root, check the diagrams' structure and stable IDs
+checks. The diagram checker aims to reject malformed panels before publication,
+trading support for the whole Mermaid language for a small, deterministic subset.
+It assumes one declaration or edge per line and the arrow convention in the legend.
+From the repository root, check the diagrams' structure and stable IDs
 with `python3 scripts/check-mermaid-diagrams.py skills/project-coordinator/references/coordinator-work-tree.md`.
+
+A **subgraph** groups diagram elements without changing their IDs or edges. Its declaration
+starts with `subgraph`, an identifier beginning with an ASCII letter and continuing with
+letters, digits, or underscores, and an optional label. The label may be double-quoted,
+bracketed, or double-quoted inside brackets. Every delimiter must close, and no trailing
+text is accepted. Each identifier may be declared only once within a panel; separate panels
+may reuse it. A **stack** records the still-open subgraphs in nesting order: opening a
+parent then a child takes the stack size from zero to one to two, and two `end` lines
+return it to zero. An `end` with an empty stack fails immediately; an opening left on the
+stack at the panel boundary also fails. A final depth of zero alone cannot prove valid
+declarations or unique identifiers.
+
+The package tests wrap the first panel of this shipped report in disposable copies and
+run the checker. These examples each keep the original seven panels and 25 node IDs:
+
+| Added opening / closing lines | Expected checker exit | Reason |
+| --- | --- | --- |
+| `subgraph Root ["Root label"]`, `subgraph Child [Child label]` / two `end` lines | 0 | Valid nested groups must not trigger rejection. |
+| `subgraph Root ["unclosed"` / `end` | 1 | Balanced quotes cannot substitute for a missing bracket. |
+| `subgraph Root "unclosed` / `end` | 1 | The label's quote never closes. |
+| `subgraph Root` / two `end` lines | 1 | The extra close has no opening. |
+| `subgraph Root` / no close | 1 | One opening remains at the panel boundary. |
+| Two `subgraph Root` declarations / two `end` lines | 1 | Balanced nesting cannot substitute for distinct identifiers. |
+
+Run `python -m pytest -q -s tests/test_plugin_package.py -k subgraphs` to recompute
+these exits. Empty input, missing panels, and unsupported diagram statements are errors.
+This structural subset does not validate layout, all styling syntax, or runtime ownership.
 The Sphinx build displays Mermaid source as code.
 Browser rendering of the diagrams was outside verification.
