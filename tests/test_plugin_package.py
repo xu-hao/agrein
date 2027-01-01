@@ -8,6 +8,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
@@ -16,6 +17,8 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Independent grammar oracle: tests-only overlays must collect on older checkers.
+SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SKILLS = {
     "project-coordinator",
     "ticket-delivery",
@@ -180,7 +183,7 @@ def test_skill_frontmatter_is_native_yaml(skill):
     metadata = yaml.safe_load(frontmatter)
     assert isinstance(metadata, dict)
     assert metadata["name"] == skill
-    assert re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", metadata["name"])
+    assert SKILL_NAME.fullmatch(metadata["name"])
     assert isinstance(metadata["description"], str)
     assert 0 < len(metadata["description"].strip()) <= 1024
     assert body.strip()
@@ -209,9 +212,9 @@ def test_skill_and_reference_relative_links_resolve(document):
 # Workflow hand-offs between skills and progressive references, as parsed links.
 SKILL_LINK_GRAPH = {
     "project-coordinator": {
-        "epic-queue", "ticket-delivery",
+        "epic-queue", "ticket-delivery", "bug-investigation",
         "owner-escalation", "status-report", "handoff",
-        "references/github-projects.md",
+        "references/github-projects.md", "references/coordinator-work-tree.md",
     },
     "ticket-delivery": {
         "project-coordinator",
@@ -251,7 +254,7 @@ def skill_link_edges(skill):
         if target.name == "SKILL.md" and target.parent.parent == ROOT / "skills":
             edges.add(target.parent.name)
         else:
-            edges.add(target.relative_to(folder).as_posix())
+            edges.add(Path(os.path.relpath(target, folder)).as_posix())
     return edges
 
 
@@ -278,11 +281,117 @@ def test_markdown_link_check_observes_missing_files_and_ignores_code(tmp_path):
 
 
 SNIPPET = ROOT / "AGENTS.snippet.md"
+WORK_TREE_REPORT = ROOT / "skills" / "project-coordinator" / "references" / "coordinator-work-tree.md"
 
 
 def fences(document, info):
     tokens = MarkdownIt().parse(document.read_text(encoding="utf-8"))
     return [token for token in tokens if token.type == "fence" and token.info == info]
+
+
+def test_shipped_mermaid_diagrams_pass_structural_check():
+    report = WORK_TREE_REPORT
+    assert report.is_file(), f"Missing shipped Mermaid report: {report.relative_to(ROOT).as_posix()}"
+    documents = [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md"), *SKILL_DOCS]
+    diagrams = {
+        path.relative_to(ROOT).as_posix(): sum(
+            token.type == "fence" and token.info.split()[:1] == ["mermaid"]
+            for token in MarkdownIt().parse(path.read_text(encoding="utf-8"))
+        )
+        for path in documents
+    }
+    paths = sorted(path for path, count in diagrams.items() if count)
+    assert report.relative_to(ROOT).as_posix() in paths
+    result = subprocess.run(
+        [sys.executable, "scripts/check-mermaid-diagrams.py", *paths],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"blocks checked: {sum(diagrams.values())};" in result.stdout
+
+
+def test_mermaid_check_rejects_changed_id_for_a_recurring_entity():
+    original = WORK_TREE_REPORT.read_text(encoding="utf-8")
+    worker = 'WA1["Worker: A1"]'
+    assert original.count(worker) > 1
+    with TemporaryDirectory() as directory:
+        report = Path(directory) / WORK_TREE_REPORT.name
+        report.write_text(original.replace(worker, 'WA1new["Worker: A1"]', 1), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "scripts/check-mermaid-diagrams.py", str(report)],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "entity 'Worker: A1' has multiple IDs: WA1, WA1new" in result.stdout
+
+
+def check_report_subgraphs(opening, closing):
+    """Wrap the shipped first panel in a disposable report, then run the CLI."""
+    original = WORK_TREE_REPORT.read_text(encoding="utf-8")
+    before, body = original.split("```mermaid\nflowchart TB\n", 1)
+    panel, after = body.split("```", 1)
+    with TemporaryDirectory() as directory:
+        report = Path(directory) / WORK_TREE_REPORT.name
+        report.write_text(
+            before + "```mermaid\nflowchart TB\n" + opening + panel + closing + "```" + after,
+            encoding="utf-8",
+        )
+        return subprocess.run(
+            [sys.executable, "scripts/check-mermaid-diagrams.py", str(report)],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+
+
+def record_checker_result(case, result, expected):
+    # pytest -s exposes the complete per-mutation evidence for review.
+    print(f"{case}: expected exit {expected}; actual exit {result.returncode}")
+    print(result.stdout, end="")
+    print(result.stderr, end="")
+
+
+@pytest.mark.parametrize("opening,closing,diagnostic", [
+    pytest.param('  subgraph Root ["unclosed"\n', "  end\n", "invalid subgraph declaration", id="reviewer-missing-bracket"),
+    pytest.param('  subgraph Root "unclosed\n', "  end\n", "unbalanced quotes", id="unclosed-quote"),
+    pytest.param("  subgraph Root\n", "  end\n  end\n", "'end' without subgraph", id="extra-end"),
+    pytest.param("  subgraph Root\n", "", "subgraph not closed", id="missing-end"),
+    pytest.param("  subgraph Root\n  subgraph Root\n", "  end\n  end\n", "duplicate subgraph identifier", id="duplicate-identifier"),
+    pytest.param("  subgraph Root\n  end\n  subgraph Root\n", "  end\n", "duplicate subgraph identifier", id="duplicate-sibling"),
+    pytest.param("  subgraph\n", "  end\n", "invalid subgraph declaration", id="missing-identifier"),
+    pytest.param('  subgraph 2Root ["Label"]\n', "  end\n", "invalid subgraph declaration", id="invalid-identifier"),
+    pytest.param('  subgraph Root ["Label"] trailing\n', "  end\n", "invalid subgraph declaration", id="trailing-text"),
+    pytest.param("  subgraph Root [Label\n", "  end\n", "invalid subgraph declaration", id="unclosed-unquoted-label"),
+    pytest.param('  subgraph Root ["Label]\n', "  end\n", "invalid subgraph declaration", id="unclosed-bracketed-quote"),
+])
+def test_mermaid_check_rejects_invalid_subgraphs(opening, closing, diagnostic, request):
+    result = check_report_subgraphs(opening, closing)
+    record_checker_result(request.node.callspec.id, result, 1)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert diagnostic in result.stdout
+
+
+@pytest.mark.parametrize("declaration", [
+    "Root", 'Root "Root label"', "Root [Root label]", 'Root ["Root label"]',
+    'Root["Root label"]', 'Root_2\t["Root label"]',
+])
+def test_mermaid_check_accepts_valid_nested_subgraphs(declaration):
+    result = check_report_subgraphs(
+        f"  subgraph {declaration}\n    subgraph Child [Child label]\n",
+        "    end\n  end\n",
+    )
+    record_checker_result(declaration, result, 0)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "blocks checked: 7; stable IDs: 25; errors: 0" in result.stdout
+
+
+def test_agents_snippet_names_the_shipped_skills():
+    references = {
+        child.content
+        for token in MarkdownIt().parse(SNIPPET.read_text(encoding="utf-8"))
+        for child in token.children or ()
+        if child.type == "code_inline"
+    }
+    shipped = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
+    assert references == shipped
 
 
 def test_agents_snippet_is_concise_and_matches_readme_byte_for_byte():
@@ -295,10 +404,6 @@ def test_agents_snippet_is_concise_and_matches_readme_byte_for_byte():
     assert len(text.splitlines()) <= 10 and len(raw) <= 800
     # Paste-ready: no HTML comment (managed block) delimiters.
     assert "<!--" not in text and "-->" not in text
-    for skill in SKILLS:
-        assert re.search(rf"\b{re.escape(skill)}\b", text), f"AGENTS.snippet.md missing {skill}"
-    assert "workstream-coordinator" not in text
-    assert "portfolio-coordinator" not in text
     readme = fences(ROOT / "README.md", "text")
     assert len(readme) == 1
     assert readme[0].content == text
@@ -448,9 +553,12 @@ print(json.dumps({"components": {"skills": count, "hooks": hooks_count}, "findin
 
 
 @pytest.fixture
-def native_check(tmp_path):
+def native_check(tmp_path, request):
     # Use a disposable package with the real instruction symlink and script.
-    package = tmp_path / "agrein-ticket-test-package"
+    directory = TemporaryDirectory(dir=tmp_path)
+    request.addfinalizer(directory.cleanup)
+    scratch = Path(directory.name)
+    package = scratch / "agrein-ticket-test-package"
     package.mkdir()
     for folder in ("skills", ".agents", ".claude-plugin", ".antigravity-plugin", "scripts"):
         shutil.copytree(ROOT / folder, package / folder)
@@ -464,7 +572,7 @@ def native_check(tmp_path):
             raise
         (package / "CLAUDE.md").write_text("AGENTS.md", encoding="utf-8")
         was_symlink = False
-    binaries = tmp_path / "bin"
+    binaries = scratch / "bin"
     binaries.mkdir()
     for host in ("claude", "agy"):
         binary = binaries / host
@@ -473,7 +581,7 @@ def native_check(tmp_path):
         if sys.platform == "win32":
             cmd = binaries / f"{host}.cmd"
             cmd.write_text(f'@echo off\r\n"{sys.executable}" "{binary}" %*\r\n', encoding="utf-8")
-    log = tmp_path / "native-calls.jsonl"
+    log = scratch / "native-calls.jsonl"
 
     def run(case, *, without=(), edit=None):
         for name in without:
@@ -483,9 +591,9 @@ def native_check(tmp_path):
         env = {
             **os.environ,
             "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
-            "TMPDIR": str(tmp_path),
-            "TEMP": str(tmp_path),
-            "TMP": str(tmp_path),
+            "TMPDIR": str(scratch),
+            "TEMP": str(scratch),
+            "TMP": str(scratch),
             "AGREIN_TEST_LOG": str(log),
             "AGREIN_TEST_CASE": case,
         }
@@ -497,7 +605,7 @@ def native_check(tmp_path):
         # Validation must never rewrite the checkout or leave a temporary payload.
         assert (package / "CLAUDE.md").is_symlink() is was_symlink
         verify_contributor_instruction_link(package)
-        assert not list(tmp_path.glob("agrein-ticket-test-package-native-plugin-*"))
+        assert not list(scratch.glob("agrein-ticket-test-package-native-plugin-*"))
         return result, calls
 
     return run
@@ -538,11 +646,114 @@ def test_native_check_rejects_disagreeing_manifest_versions(native_check):
     assert calls == []
 
 
-def test_native_check_fails_without_strict_payload_file_before_strict_validation(native_check):
+def test_native_check_rejects_unshipped_skill_in_intake(native_check):
+    def name_unshipped_skill(package):
+        snippet = package / "AGENTS.snippet.md"
+        text = snippet.read_text(encoding="utf-8")
+        snippet.write_text(text.replace("ticket-delivery", "unshipped-skill"), encoding="utf-8")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "AGENTS.snippet.md" in result.stderr
+    assert "unshipped-skill" in result.stderr
+    assert calls == []
+
+
+def test_native_check_rejects_unshipped_skill_named_by_a_skill(native_check):
+    def name_unshipped_skill(package):
+        skill = package / "skills" / "project-coordinator" / "SKILL.md"
+        with skill.open("a", encoding="utf-8") as document:
+            document.write("\nUse [unshipped-skill](../ticket-delivery/SKILL.md).\n")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "project-coordinator/SKILL.md" in result.stderr
+    assert "unshipped-skill" in result.stderr
+    assert calls == []
+
+
+def test_native_check_rejects_unshipped_inline_skill_reference(native_check):
+    def name_unshipped_skill(package):
+        skill = package / "skills" / "ticket-delivery" / "SKILL.md"
+        with skill.open("a", encoding="utf-8") as document:
+            document.write("\nFor a defect, use `unshipped-skill`.\n")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "skills/ticket-delivery/SKILL.md names unshipped skill 'unshipped-skill'" in result.stderr
+    assert calls == []
+
+
+def test_native_check_rejects_digit_suffixed_inline_skill_in_description(native_check):
+    def name_unshipped_skill(package):
+        skill = package / "skills" / "status-report" / "SKILL.md"
+        original = skill.read_text(encoding="utf-8")
+        assert "`status-report`" in original.split("---", 2)[1]
+        skill.write_text(original.replace("`status-report`", "`status-report2`", 1), encoding="utf-8")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    record_checker_result("description-status-report2", result, 1)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "names unshipped skill 'status-report2'" in result.stderr
+    assert calls == []
+
+
+@pytest.mark.parametrize("name", sorted(SKILLS))
+def test_native_check_rejects_digit_suffixed_inline_skill_ids(native_check, name):
+    unknown = name + "2"
+
+    def name_unshipped_skill(package):
+        skill = package / "skills" / name / "SKILL.md"
+        with skill.open("a", encoding="utf-8") as document:
+            document.write(f"\nUse `{unknown}`.\n")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    record_checker_result(unknown, result, 1)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"names unshipped skill {unknown!r}" in result.stderr
+    assert calls == []
+
+
+@pytest.mark.parametrize("unknown", [
+    "2status-report", "status2-report", "status-report-2", "unshipped", "123",
+    "status-reports", "agrein:status-report2",
+])
+def test_native_check_rejects_unshipped_ids_across_name_grammar(native_check, unknown):
+    def name_unshipped_skill(package):
+        skill = package / "skills" / "status-report" / "SKILL.md"
+        with skill.open("a", encoding="utf-8") as document:
+            document.write(f"\nUse `{unknown}`.\n")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    record_checker_result(unknown, result, 1)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"names unshipped skill {unknown.removeprefix('agrein:')!r}" in result.stderr
+    assert calls == []
+
+
+def test_native_check_rejects_link_to_checkout_only_file(native_check):
+    def link_to_checkout_only_file(package):
+        docs = package / "docs"
+        docs.mkdir()
+        (docs / "checkout only.md").write_text("# Checkout only\n", encoding="utf-8")
+        skill = package / "skills" / "project-coordinator" / "SKILL.md"
+        with skill.open("a", encoding="utf-8") as document:
+            document.write("\nSee [checkout guide](../../docs/checkout%20only.md#checkout-only).\n")
+
+    result, calls = native_check("success", edit=link_to_checkout_only_file)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert (
+        "skills/project-coordinator/SKILL.md links to an unshipped file: "
+        "../../docs/checkout%20only.md" in result.stderr
+    )
+    assert calls == []
+
+
+def test_native_check_rejects_missing_intake_before_host_validation(native_check):
     result, calls = native_check("success", without=("AGENTS.snippet.md",))
     assert result.returncode != 0
     assert "AGENTS.snippet.md" in result.stderr
-    assert [call["host"] for call in calls] == ["claude", "agy"]
+    assert calls == []
 
 
 def test_native_check_handles_plain_file_claude_md_without_modifying_it(tmp_path):

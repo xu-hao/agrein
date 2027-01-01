@@ -44,12 +44,15 @@ search open tickets before filing duplicates.
 
 ## Delegate or execute by session role
 
-1. **Top-level session:** size intake proportionally across the three-layer
-   hierarchy (`project-coordinator` -> recursive `epic-queue` ->
-   `ticket-delivery`), unless explicitly instructed otherwise:
-   - a single ticket or defect -> `ticket-delivery` (with `bug-investigation`
-     for defects), delegating non-trivial implementation and independent review
-     where subagents exist;
+1. **Top-level session:** forward work for a live project to its
+   [project-coordinator](../project-coordinator/SKILL.md#route-intake-to-the-live-owner),
+   including standalone tickets. Under an active portfolio, route distinct
+   projects through the portfolio. With neither a portfolio nor a live owner
+   for the goal, size intake proportionally unless explicitly instructed
+   otherwise:
+   - a single ticket or defect -> `ticket-delivery` (with
+     [bug-investigation](../bug-investigation/SKILL.md) for defects), delegating
+     non-trivial implementation and independent review where subagents exist;
    - a single multi-ticket feature or nested sub-epic hierarchy ->
      [epic-queue](../epic-queue/SKILL.md);
    - multiple concurrent epics/tickets, backlog triage, or milestone
@@ -92,14 +95,6 @@ search open tickets before filing duplicates.
      delegation (report the missing capability and settle an inline or sequential
      plan instead of claiming delegation occurred).
 
-   **Proportional `epic-coordinator` rule (no 1:1 pass-through wrapper):** skip
-   `epic-coordinator` when a semantic Project consists of a single flat epic or
-   <= 5 standalone/leaf tickets, with no nested sub-epics; the
-   `project-coordinator` runs that flat DAG and dispatches `leaf-worker` and
-   `reviewer` directly. Spawn one `epic-coordinator` per epic when the Project
-   spans >= 2 concurrent epics or sub-epics, or has a large multi-wave epic
-   with > 5 tickets or nested sub-epics. See
-   [project-coordinator](../project-coordinator/SKILL.md#proportional-epic-coordinator-rule-no-11-pass-through-wrapper).
 2. **Assigned `leaf-worker` or `reviewer`:** do the task yourself. A
    `leaf-worker` executes its ticket end-to-end directly—worktree setup,
    behavioral verification, tracker updates, change review, repository gates,
@@ -117,15 +112,13 @@ search open tickets before filing duplicates.
    landing.
 3. **Assigned `project-coordinator` or `epic-coordinator`:** a
    `project-coordinator` reconciles its assigned project scope (or multiple
-   repositories in a standalone top-level session) and dispatches
-   top-level epics (or runs a single flat epic's DAG directly), standalone `leaf-worker`s, and `reviewer`s under
-   [project-coordinator](../project-coordinator/SKILL.md); an `epic-coordinator`
-   runs [epic-queue](../epic-queue/SKILL.md) for its assigned parent epic or
-   child sub-epic—owning direct parent/child wiring, dependency DAG derivation,
-   and delegation of ready frontier children (or returning prepared child briefs
-   to its parent coordinator when the host restricts nested subagent spawning),
-   while escalating unsettled product/policy rulings and live-operation approvals
-   upward.
+   repositories in a standalone top-level session) and uses
+   [work-unit ownership](../project-coordinator/SKILL.md#work-unit-ownership)
+   for dispatch. An `epic-coordinator` runs
+   [epic-queue](../epic-queue/SKILL.md) for its assigned epic, owning the direct
+   parent and child links, the dependency DAG, and ready frontier dispatch.
+   Coordinators escalate unsettled product or policy rulings and live-operation
+   approvals upward.
 
 ## Isolate in a ticket worktree
 

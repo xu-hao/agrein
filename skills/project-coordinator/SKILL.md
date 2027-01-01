@@ -1,13 +1,11 @@
 ---
 name: project-coordinator
 description: >-
-  Use to coordinate multiple concurrent epics or standalone tickets, backlog
-  triage, or milestone release readiness—either in a standalone top-level
-  session (including across repositories when the owner brings in another repo)
-  or scoped to one project by an explicit parent coordinator brief. Reconcile
-  live trackers, run multi-epic initiatives as nested epics under epic-queue,
-  audit milestone release readiness, and dispatch epic-coordinator, leaf-worker,
-  and reviewer roles.
+  Use to route work to its live project owner or coordinate an assigned project,
+  including projects with one epic or ticket under an active portfolio. Reconcile
+  live tracker and session ownership, coordinate nested epics under `epic-queue`,
+  triage backlogs, audit milestone release readiness, and dispatch coordinators,
+  workers, and independent reviewers.
 ---
 
 # Project coordinator
@@ -17,13 +15,13 @@ description: >-
 The hierarchy is defined by semantic scope, never by Git repository boundaries:
 
 - **Project (semantic):** a cohesive work domain, initiative, or product scope
-  with one `project-coordinator` at a time. A Project is **not** a Git
+  with at most one live `project-coordinator`. A Project is **not** a Git
   repository. The Project <-> repository relationship is many-to-many:
   - one Project may span several repositories when a feature, improvement, or
     fix crosses them (for example, a `billing` Project whose change touches both
-    `billing-api` and `sdk`);
+    `example/billing-api` and `example/sdk`);
   - several disjoint Projects may run concurrently inside one repository (for
-    example, two unrelated Projects that each change `billing-api`). Keep them
+    example, two unrelated Projects that each change `example/billing-api`). Keep them
     safe with disjoint charter scopes, isolated per-ticket worktrees, and
     tracker-assignee ownership.
 - **Epic:** a bounded, closable multi-ticket feature, improvement, or bug-fix
@@ -31,11 +29,11 @@ The hierarchy is defined by semantic scope, never by Git repository boundaries:
   explicit completion condition and is wired to its children through native
   tracker parent/child links where available (`sub_issues` on GitHub).
 - **Nested epic:** a multi-epic wave is a parent epic that groups related child
-  sub-epics (and/or standalone child tickets) through the same native links. It
+  sub-epics or child tickets through the same native links. It
   runs recursively under [epic-queue](../epic-queue/SKILL.md).
 - **Ticket:** one atomic, independently verifiable, landable change in one target
   repository. One `leaf-worker` executes it in an isolated worktree, with an
-  independent `reviewer` when required under
+  independent `reviewer` under
   [ticket-delivery](../ticket-delivery/SKILL.md), gated under that repository's
   `AGENTS.md` and checks.
 
@@ -48,41 +46,32 @@ Two things are **not** Projects:
   that may hold items for one or several semantic Projects. Its fields never
   define the Project.
 
-In the proportional three-layer hierarchy (`project-coordinator` -> recursive
-`epic-queue` -> `ticket-delivery`), use:
+## Route intake to the live owner
 
-- [ticket-delivery](../ticket-delivery/SKILL.md) (with `bug-investigation` for
-  defects) for a single ticket or defect;
-- [epic-queue](../epic-queue/SKILL.md) for one multi-ticket feature or nested
-  sub-epic hierarchy;
-- `project-coordinator` for multiple concurrent epics/tickets, backlog triage,
-  or milestone release-readiness work (or when explicitly assigned).
+Match the request's goal to tracker scope and live org rows, the runtime
+records of coordinator and session ownership. A completed row cannot supply a
+live owner, even when the goal has a similar name. Check ownership before
+applying a proportional intake default.
 
-A `project-coordinator` session operates in one of two scopes:
-
-- **Standalone / unscoped top-level session:** the session has no assigned
-  Project boundary. Do not refuse requests in another repository as
-  "out-of-project". When the owner is working on one epic or ticket and another
-  bug or feature pops up in a second repository ("create an epic there and work
-  on that"), coordinate multiple concurrent epics and standalone tickets across
-  those repositories in the same session—filing items in each repository's
-  tracker and dispatching `epic-coordinator`, `leaf-worker`, and `reviewer`
-  roles.
-- **Explicitly scoped session:** when a parent coordinator brief—such as an
-  optional `portula` portfolio coordinator—assigns a semantic Project and its
-  scope, stay strictly within that scope. The scope may be a set of repositories
-  for a cross-repository Project, or a disjoint slice of a repository shared with
-  other Projects. Return out-of-scope work upward to the parent coordinator
-  (or tell the owner which Project owns it) without claiming the tracker
-  assignee of another Project's items and without starting execution. This
-  includes another Project's work in the same repository. Recording such an item
-  on its owning tracker for that Project is allowed when appropriate; it must not
-  be started here.
-
-Multi-epic initiatives inside a semantic Project are **nested epics**—a parent
-epic grouping related child sub-epics (and/or standalone child tickets) via native
-tracker parent/child links (`sub_issues` on GitHub)—run recursively under
-[epic-queue](../epic-queue/SKILL.md), replacing the retired workstream layer.
+1. **Work within a live Project:** send implementation requests to its existing
+   `project-coordinator`, including new standalone tickets and requests from an
+   unscoped top-level session. That coordinator applies the work-unit rule below.
+   Zoom, clarification, and scope amendments within an existing epic go to its
+   current owner. They add no work unit.
+2. **Active portfolio:** each Project always has exactly one
+   `project-coordinator`. The portfolio hands work only to that coordinator,
+   including when the project has one ticket or epic. Forward a distinct goal
+   through the portfolio to its own project coordinator, even when both goals
+   use the same repository. A coordinator with an explicit brief stays within
+   its assigned goal and returns other work to the parent without claiming it
+   or starting execution.
+3. **Standalone session with no portfolio and no live owner for the goal:**
+   retain direct leaf routing under [ticket-delivery](../ticket-delivery/SKILL.md)
+   for a ticket, with [bug-investigation](../bug-investigation/SKILL.md) for
+   defects. Use [epic-queue](../epic-queue/SKILL.md) for one epic, including nested
+   sub-epics, and `project-coordinator` for wider coordination, triage, or release
+   readiness. A standalone coordinator may coordinate across repositories
+   within its scope. Honor explicit role assignments.
 
 Delegated workers within the project take their role from the explicit
 assignment in their brief:
@@ -123,32 +112,47 @@ binds each `epic-coordinator` under [epic-queue](../epic-queue/SKILL.md).
 When a check that looked quick turns out to need several turns or files, stop
 and delegate it rather than finishing it inline.
 
-### Proportional `epic-coordinator` rule (no 1:1 pass-through wrapper)
+## Work-unit ownership
 
-Add the `epic-coordinator` layer only when it decomposes the work:
+A work unit is a ticket or an epic. Preserve tracker ancestry, including
+parent and child links, scope, dependencies, ownership records, and review
+history. Runtime parentage records which coordinator registered workers and
+reviewers. The short circuit removes a redundant runtime hop and preserves the
+work tree.
 
-- **Skip `epic-coordinator`** when the semantic Project consists of a single flat
-  epic or <= 5 standalone/leaf tickets, with no nested sub-epics. A single 1:1
-  `epic-coordinator` middleman adds an extra routing and communication hop with
-  zero decomposition benefit, so this `project-coordinator` runs that flat DAG
-  itself under [epic-queue](../epic-queue/SKILL.md) and dispatches `leaf-worker`
-  and `reviewer` directly.
-- **Spawn `epic-coordinator`s** when the semantic Project spans >= 2 concurrent
-  epics or sub-epics, or has a large multi-wave epic with > 5 tickets or nested
-  sub-epics. Each `epic-coordinator` owns one epic's internal parent/child links,
-  dependency DAG, and worker/review loop, while this `project-coordinator`
-  coordinates across epics, cross-repo dependencies, and milestone readiness.
+At each parent, starting at the project root, count its **active immediate children**.
+Apply the same rule inside each active epic under
+[epic-queue](../epic-queue/SKILL.md):
 
-For example, one flat epic with four tickets needs no `epic-coordinator`; two
-concurrent epics with four tickets each get one apiece. Skipping the layer never
-moves long work inline: tickets and reviews still go to dedicated workers.
-Re-check the rule when scope grows, such as when a second epic starts.
+- **One active child, an epic.** The parent's coordinator carries that epic
+  directly. Start zero epic-coordinators for that child.
+- **At least two active children.** Each epic child gets exactly one dedicated
+  `epic-coordinator` registered under the nearest coordinator above it. Ticket
+  children go directly to the parent's coordinator. A ticket inside an epic
+  counts at its immediate parent.
+- **Ticket children.** The parent's coordinator dispatches each to a
+  `leaf-worker` with an independent `reviewer` under
+  [ticket-delivery](../ticket-delivery/SKILL.md). A standalone ticket is a
+  direct child of the project and always goes through its project coordinator
+  when one is live. Ticket-only scopes add zero epic-coordinators at any size.
 
-Resume from live tracker
-state and active owners first; never treat a prior session snapshot as source of
-truth over live state. Follow the project's configured tracker and delivery
-conventions and report any missing capability. When GitHub Projects is
-configured, use the [GitHub Projects reference](references/github-projects.md).
+Reevaluate at the affected parent whenever its active children change. For
+example, a sole epic is carried by the project coordinator. If a standalone
+ticket opens beside it, the epic gets one coordinator and the ticket goes
+directly to the project coordinator. If the ticket grows into a second epic,
+each epic has one dedicated coordinator.
+
+Recompute owners from tracker ancestry and live org rows on events, waits,
+replays, and resumes. Apply only changes to the live state. Move existing
+worker and reviewer registrations to the new owner, keeping their session
+identities and review history. When the sole remaining epic is short-circuited,
+transfer the same registrations back. While quota blocks a move, keep it
+pending on the org row with the current owner still recorded. Keep exactly one
+owner per scope and avoid a second launch, dispatch, or restart.
+
+See the [work-tree report](references/coordinator-work-tree.md) for the worked
+examples. Follow the configured tracker and delivery conventions, including
+the [GitHub Projects reference](references/github-projects.md) when applicable.
 
 ## Reconcile and triage live work
 
@@ -156,9 +160,9 @@ configured, use the [GitHub Projects reference](references/github-projects.md).
    nested sub-epics, tracker assignees, milestones, queued items, blockers, open
    change reviews (PRs/MRs), and recent updates across the active
    repositories (within the assigned project scope when delegated) and optional
-   GitHub Project board. Confirm with each assignee
-   before redispatching work whose status or ownership is unclear. Preserve
-   settled ownership; a wakeup or new request does not release an assignment.
+   GitHub Project board. Confirm unclear status with each assignee and check
+   for its live worker and reviewer registrations. A wakeup or new request
+   reuses live assignments.
 2. **Classify incoming work:** compare each incoming or routed request against
    existing tracker and board items. Classify it as a duplicate or update,
    continuation of an existing epic, child sub-epic or subticket under a parent
@@ -166,19 +170,11 @@ configured, use the [GitHub Projects reference](references/github-projects.md).
    session—**out-of-project**. Reuse matching tracker items and preserve native
    parent/child links; a ticket another assignee holds stays theirs until they
    release or hand it off.
-3. **Handle cross-repository requests by session scope:**
-   - **Standalone / unscoped top-level session:** file or reuse the epic or
-     ticket in the target repository's tracker and coordinate it alongside
-     existing work in the same session, dispatching `epic-coordinator`,
-     `leaf-worker`, or `reviewer` roles as appropriate.
-   - **Explicitly scoped session:** never start work that belongs to another
-     project. Return an out-of-project request upward to the parent coordinator
-     (or tell the owner which project owns it) without claiming its assignee or
-     starting execution. If the other project's tracker or shared board is
-     accessible and recording the item is appropriate, file or tag it for that
-     project without starting work. Only when a request plausibly belongs to the
-     assigned project and the boundary is uncertain, state that assumption to
-     the parent coordinator or owner before starting so they can redirect it.
+3. **Route by goal:** use [live ownership](#route-intake-to-the-live-owner) before
+   filing or dispatching. If a request plausibly belongs to the assigned project
+   and its scope is uncertain, state the assumption to the parent coordinator
+   or owner before starting so they can redirect it. Recording a forwarded
+   item on its owning tracker is allowed when appropriate.
 4. **Maintain a resumable snapshot:** record accepted and deferred work,
    priority, status, assignee/owner, milestones, dependencies (including
    cross-repo or cross-project prerequisites), and next action on each tracker
@@ -211,34 +207,24 @@ configured, use the [GitHub Projects reference](references/github-projects.md).
    blocking issues to the owner instead—require explicit per-operation owner
    approval for release `V`, and close milestone `V` once release `V` publishes.
 3. **Role-scoped dispatch and tracker-assignee ownership:**
-   - Dispatch standalone non-trivial implementation and bug-fix tickets to a
-     dedicated `leaf-worker` under
-     [ticket-delivery](../ticket-delivery/SKILL.md).
-   - Dispatch required independent reviews of ready change reviews to a fresh
-     `reviewer` session under [ticket-delivery](../ticket-delivery/SKILL.md).
-   - For a new or existing epic—including a **parent epic** grouping multiple
-     related child sub-epics—establish or reuse its owning tracker issue, then
-     apply the
-     [proportional `epic-coordinator` rule](#proportional-epic-coordinator-rule-no-11-pass-through-wrapper):
-     run a single flat epic's DAG directly, or dispatch a dedicated
-     `epic-coordinator` per epic to run
-     [epic-queue](../epic-queue/SKILL.md) within that epic hierarchy. This
-     `project-coordinator` owns project-wide intake, milestone readiness,
-     capacity, and prioritization across top-level epics and standalone tickets.
+   - Establish or reuse the owning tracker issue, then apply
+     [work-unit ownership](#work-unit-ownership) at its parent. Schedule the
+     ticket worker and a separate reviewer as each becomes ready. The project
+     coordinator owns project-wide intake, milestone readiness, capacity, and
+     prioritization across top-level epics and standalone tickets.
    - Confirm the ticket or epic, its current assignee, dependencies, acceptance
      criteria, and settled decisions before dispatch. Assign the ticket or epic
      in the tracker as you dispatch its worker, and update the assignee when
      work is handed off or parked. Every brief names the explicit role and
      owning ticket or epic using the worker brief checklist reached through
-     [epic-queue](../epic-queue/SKILL.md). An optional router such as `agroute`
-     may select the host and model; nothing here requires one.
-4. **Host nesting limits:** if nested subagent spawning is restricted (for
-   example, when running as a subagent under a parent coordinator on a
-   single-level host), prepare complete `epic-coordinator`, `leaf-worker`, or
-   `reviewer` briefs and return them to the parent coordinator session for relay
-   dispatch. State this capability boundary accurately and never claim a worker
-   was started. If the host has no delegation capability at all, leave work
-   queued or settle an explicit sequential plan with the owner.
+     [epic-queue](../epic-queue/SKILL.md).
+4. **Routing and host limits:** follow the configured routing plan and quota
+   when using a router such as `agroute`. If routing is unavailable or quota is
+   exhausted, stop the affected dispatch and show the owner the error. Never
+   bypass the plan, override quota, or run `agr config trust`. Use a transport
+   relay only when the owning coordinator explicitly requests it and its host
+   forbids nested delegation. Return a complete brief through the relay and
+   report the actual dispatch status. The owning coordinator retains the scope.
 5. **Delta-only handbacks and on-demand status reports:** on updates, verify
    changes in the live tracker or change review before marking items complete or
    releasing newly unblocked work. Recompute capacity and dependencies, then

@@ -31,7 +31,7 @@ same rule.
   session dispatches a fresh reviewer session.
 - If no independent session is available, report the gap instead of landing the
   change as reviewed, and ask the owner whether to land without a review through
-  owner-escalation.
+  [owner-escalation](../../owner-escalation/SKILL.md).
 
 ## Reviewer brief
 

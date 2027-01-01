@@ -30,13 +30,15 @@ user/project scope with the host's supported options. Reopen the agent if needed
 ## Request a workflow
 
 After adopting the project trigger below, make ordinary implementation requests
-such as “Add a packaging check.” Intake is sized proportionally to the work:
-`ticket-delivery` (with `bug-investigation` for defects) for a single ticket,
-`epic-queue` for one multi-ticket feature or nested sub-epic hierarchy, and
-`project-coordinator` for multiple concurrent epics/tickets, backlog triage, or
-milestone release readiness; you do not need to name a role or skill. Explicit
-workflow instructions still take precedence, and these native commands remain
-available:
+such as “Add a packaging check.” Work for a live project goes through its
+project coordinator, including standalone tickets. An active portfolio routes
+each project to its own project coordinator. Without a portfolio or live
+project owner, use `ticket-delivery` (with `bug-investigation` for defects) for a
+ticket, `epic-queue` for one epic, and `project-coordinator` for wider
+coordination, triage, or release readiness. See the
+[work-tree guide](coordinator-work-tree.md) for how epic coordination is
+assigned. Explicit workflows still take precedence. The skills can also be
+invoked with these native commands.
 
 | Host | Project coordinator | Epic queue | Ticket delivery | Bug investigation | Owner escalation | Status report | Handoff |
 | --- | --- | --- | --- | --- | --- | --- | --- |

@@ -71,6 +71,24 @@ multi-host checkout can produce warnings for intentionally ignored files. Codex 
 consistency is checked structurally; no successful native installation is claimed. See the
 script for the read-only symlink handling.
 
+In shipped skill Markdown, link workflow references to the target `SKILL.md` or use a
+plugin-qualified inline ID such as `agrein:ticket-delivery`. The checker also validates bare
+inline IDs with the same grammar as skill names: one or more lowercase ASCII letters or
+digits, optionally followed by hyphen-separated groups of those characters. A hyphen is
+not required; a digit may occur anywhere in a group. Thus `handoff2`, `2status-report`,
+and `status-report2` all name unshipped skills and fail before native validation.
+The checker explicitly lists the existing non-skill inline literals (session roles,
+commands, data values, and worked-example artifact IDs) by exact spelling. It does not
+exclude a character class or prefix. These exceptions apply only to bare inline code in
+skill documents, never to the intake snippet, skill-link labels, or qualified invocations.
+Use a qualified invocation or a skill link whenever a name could be confused with a literal.
+
+The [work-tree report](coordinator-work-tree.md) describes the
+Mermaid subset checked by the stdlib-only diagram checker. Regression tests mutate disposable
+copies of the shipped report and package, exercise checker exit codes, and ensure rejected
+references never reach native validators. To see each mutation's expected and actual exit,
+run the package tests with `python -m pytest -q -s tests/test_plugin_package.py`.
+
 ## Land and clean up
 
 Review the diff, keep generated output untracked, and open a PR containing `Closes #N`.
