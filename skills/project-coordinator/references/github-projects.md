@@ -36,14 +36,11 @@ already provides them.
 2. Classify each item or request as a duplicate/update, continuation of an
    existing epic, child sub-epic or subticket under a parent epic, standalone
    ticket, new top-level epic, or—in an explicitly scoped session—**out-of-project**.
-   In a standalone top-level session, you may coordinate items in another
-   repository alongside your current work by filing them in that repository's
-   tracker and dispatching workers. In an explicitly scoped session (for
-   example, under a parent coordinator brief), do not start an out-of-project
-   item: if the shared board has a `Project` field, tag the target project
-   (without claiming the issue's assignee), and return the item upward to the
-   parent coordinator (or tell the owner which project owns it). For in-scope
-   items, update or reuse the matching Project item and issue.
+   Use the [live ownership rule](../SKILL.md#route-intake-to-the-live-owner) to
+   route requests. In an explicitly scoped session, you can tag an out-of-project
+   item using the board's `Project` field before returning it upward. Leave the
+   assignee and execution with the owning project. For in-scope items, update
+   or reuse the matching Project item and issue.
    Convert an accepted draft to an issue-backed item or create the repository
    issue and link it to the draft item so the relationship stays visible; for
    multi-epic initiatives inside the project, wire parent epic -> child sub-epic
@@ -86,19 +83,22 @@ The `API documentation audit` belongs to the `Public API` project, separate from
 the `API v2 rollout` parent epic (or attachable as a child sub-epic if the owner
 scoped `API v2 rollout` to cover documentation too). Check for matching issues
 and Project items first. If none exists, convert or link the draft to a new
-epic issue in `Public API`, set its priority and milestone if triaged, and
-dispatch its own `epic-coordinator` under
-[epic-queue](../../epic-queue/SKILL.md) if worker capacity permits—leaving the
-`API v2 rollout` epic's active owner undisturbed. If capacity is full, keep the
-new epic visible as queued on the board with its next action and dependencies.
+epic issue in `Public API` and set its priority and milestone if triaged.
+Apply [work-unit ownership](../SKILL.md#work-unit-ownership) at the affected
+parent. A new top-level audit gives the project two active epic children and
+each gets a dedicated coordinator. Re-parent the rollout's in-flight
+sessions to their new owners. If the audit is a sub-epic of the rollout,
+recompute at the rollout and keep the project-level ownership decision.
+When quota blocks a move, keep it pending on the org row and keep queued work
+visible on the board with its next action and dependencies.
 
 The `Invoice tax rounding fix` belongs to the separate `Billing` project. In an
 explicitly scoped session, if the board is shared across the organization and
 provides a `Project` field, set it to `Billing` without assigning yourself,
 return the request to the parent coordinator (or tell the owner it belongs to
-`Billing`), and do not start it. In a standalone / unscoped top-level session,
-file the issue in `Billing`'s repository tracker and coordinate it alongside
-`Public API` in the same session.
+`Billing`). Under a portfolio, the portfolio forwards it to Billing's
+project coordinator. Without a portfolio, forward it to Billing's live project
+coordinator if present or use standalone intake.
 
 Record the `Public API` epics and their owners in your project snapshot, then
 reconcile against live GitHub Project and issue state on the next wakeup.

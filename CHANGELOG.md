@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Preserve tracker ancestry while routing work through its live project
+  coordinator. A parent's coordinator carries a sole active epic, gives epics
+  with active siblings a dedicated coordinator, and dispatches all direct
+  tickets with independent review. Ownership changes move in-flight sessions
+  without restarting them. Document the rule in `docs/coordinator-work-tree.md`
+  and check shipped skill references and diagrams at the packaging boundary
+  (`#134`).
 - Make `handoff` outputs portable across providers and terminal copy-paste
   (`#132`):
   - Forbid posting handoff summaries, wrap-up notes, or state updates to

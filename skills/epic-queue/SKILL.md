@@ -35,11 +35,11 @@ A Project is a semantic work scope, not a repository, and a GitHub Project is a
 planning board, not a Project; see the
 [project-coordinator work hierarchy](../project-coordinator/SKILL.md#work-hierarchy-and-definitions).
 
-The explicit assignment determines a delegated worker's role. Multiple
-concurrent epics or standalone tickets, backlog triage, and milestone
-release-readiness work belong to
-[project-coordinator](../project-coordinator/SKILL.md). Single non-trivial
-standalone tickets delegate to a dedicated `leaf-worker` under
+The explicit assignment determines a delegated worker's role. Route intake
+for a project with a live owner through
+[project-coordinator](../project-coordinator/SKILL.md), including standalone
+tickets. A standalone session with no portfolio and no live project coordinator
+for the goal routes a single ticket directly under
 [ticket-delivery](../ticket-delivery/SKILL.md).
 
 ## Establish and verify the owning hierarchy
@@ -95,17 +95,23 @@ the merge queue.
 2. Serialize **only** owner escalations (unsettled product or policy rulings, run
    sequentially in the foreground) and dependent code builds whose upstream
    contract or code prerequisites have not landed on `main`.
-3. Dispatch **every ready frontier node** in parallel—interior branch root or
-   leaf—whose upstream contract and code prerequisites are on `main`, whose
-   decisions are settled, and whose worktree and scratch paths are isolated.
+3. Advance **every ready frontier branch** in parallel when upstream contracts
+   and code prerequisites are on `main`, decisions are settled, and worktrees
+   and scratch paths are isolated. Apply
+   [work-unit ownership](../project-coordinator/SKILL.md#work-unit-ownership)
+   before dispatch.
 4. Recompute the frontier on every `main` advance: release newly unblocked
    downstream nodes, and close and clean up any open ticket whose commits are
    already ancestors of `main` (`git merge-base --is-ancestor`).
 
 ## Delegate leaf workers and epic sub-coordinators
 
-1. Spawn one dedicated subagent per ready frontier node or upfront read-only
-   probe. Assign its ticket in the tracker as you dispatch it, so the assignee
+1. Apply [work-unit ownership](../project-coordinator/SKILL.md#work-unit-ownership)
+   at the parent before dispatch. A coordinator carrying a sole child epic runs
+   this queue within that epic. Dispatch a worker for each ready ticket,
+   an independent reviewer for each ready review, and one coordinator for each
+   ready epic that needs a dedicated owner. Delegate long upfront probes.
+   Assign the work in the tracker as you dispatch it, so the assignee
    shows the ticket is taken (never dispatch a ticket someone else holds), and
    name its role and owning ticket or epic in the brief using the
    [worker brief checklist](references/coordination.md). If the host lacks
@@ -125,9 +131,9 @@ the merge queue.
    like any worker before starting, then acts as an `epic-coordinator`
    (sub-coordinator) under `epic-queue`: owning its direct parent/child wiring,
    dependency DAG derivation across child sub-epics and child tickets, and
-   delegation of ready frontier children to dedicated `epic-coordinator`s or
-   `leaf-worker`s (or returning prepared child briefs to its parent
-   `project-coordinator` if the host restricts nested subagent spawning). It escalates unsettled product/policy rulings and
+   dispatch at its ready frontier under the ownership rule. Use a transport
+   relay only when the owning coordinator explicitly requests it and its host forbids
+   nested delegation. Escalate unsettled product/policy rulings and
    live-operation approvals up to its parent coordinator/owner through
    [owner-escalation](../owner-escalation/SKILL.md).
 4. **Coordinators coordinate (no long work inline):** a `project-coordinator`
@@ -144,19 +150,7 @@ the merge queue.
    The only exception is the disclosed single-session/no-subagent fallback in
    step 1. Upfront read-only probes that span several files or turns are
    delegated like any other frontier node.
-5. **Proportional `epic-coordinator` rule (no 1:1 pass-through wrapper):**
-   - **Skip `epic-coordinator`** when a semantic Project consists of a single
-     flat epic or <= 5 standalone/leaf tickets, with no nested sub-epics. A
-     single 1:1 middleman adds an extra routing and communication hop with zero
-     decomposition benefit, so the `project-coordinator` runs that flat DAG under
-     this skill and dispatches `leaf-worker` and `reviewer` directly.
-   - **Spawn `epic-coordinator`s** when a semantic Project spans >= 2 concurrent
-     epics or sub-epics, or has a large multi-wave epic with > 5 tickets or nested
-     sub-epics. Each `epic-coordinator` owns one epic's internal parent/child
-     links, dependency DAG, and worker/review loop, while the
-     `project-coordinator` coordinates across epics, cross-repo dependencies, and
-     milestone readiness.
-6. **Coordinator boundary and delta-only handbacks:** a `project-coordinator` or
+5. **Coordinator boundary and delta-only handbacks:** a `project-coordinator` or
    `epic-coordinator` owns its DAG, ready frontier, review dispatch, and
    escalations; it does not collect worker diffs into one worktree or become a
    change-landing bottleneck, and it pauses affected downstream nodes when a worker

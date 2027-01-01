@@ -2,9 +2,13 @@
 
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import unquote, urlsplit
+
+from markdown_it import MarkdownIt
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,6 +16,8 @@ SKILL_COUNT = 7
 # The plugin ships no runtime hooks, so Antigravity must report none.
 HOOK_COUNT = 0
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json")
+SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+SKILL_INVOCATION = re.compile(rf"/?agrein:({SKILL_NAME.pattern})")
 
 
 def run(*command):
@@ -43,6 +49,57 @@ def plugin_version():
     return versions[MANIFESTS[0]]
 
 
+def verify_skill_link(document, children, index, shipped):
+    url = urlsplit(children[index].attrGet("href"))
+    link = Path(unquote(url.path))
+    if url.scheme or url.netloc or link.name != "SKILL.md":
+        return
+    target = (document.parent / link).resolve()
+    source = document.relative_to(ROOT).as_posix()
+    if target not in shipped:
+        raise ValueError(f"{source} links to an unshipped skill: {url.path}")
+    # A plain skill ID as link text also names the workflow. Descriptive labels
+    # such as "work-unit ownership" describe a passage in the linked skill.
+    label = children[index + 1]
+    if (
+        label.type in {"text", "code_inline"}
+        and children[index + 2].type == "link_close"
+        and SKILL_NAME.fullmatch(label.content)
+        and label.content != shipped[target]
+    ):
+        raise ValueError(f"{source} names skill {label.content!r} but links to {shipped[target]!r}")
+
+
+def verify_skill_references():
+    skill_root = ROOT / "skills"
+    shipped = {
+        path.resolve(): path.parent.name for path in skill_root.glob("*/SKILL.md") if path.is_file()
+    }
+    names = set(shipped.values())
+    snippet = ROOT / "AGENTS.snippet.md"
+    markdown = MarkdownIt()
+    # The paste-ready snippet marks its skill IDs with inline code. Skill docs
+    # identify their workflow handoffs with package links or native invocations.
+    for document in (snippet, *sorted(skill_root.rglob("*.md"))):
+        source = document.relative_to(ROOT).as_posix()
+        for token in markdown.parse(document.read_text(encoding="utf-8")):
+            children = token.children or ()
+            for index, child in enumerate(children):
+                if child.type == "link_open":
+                    verify_skill_link(document, children, index, shipped)
+                if child.type != "code_inline":
+                    continue
+                invocation = SKILL_INVOCATION.fullmatch(child.content)
+                if invocation:
+                    name = invocation.group(1)
+                elif document == snippet:
+                    name = child.content
+                else:
+                    continue
+                if name not in names:
+                    raise ValueError(f"{source} names unshipped skill {name!r}")
+
+
 def validate_agy(path, *, strict=False):
     flags = ("--strict", "--json") if strict else ("--json",)
     report = json.loads(run("agy", "plugin", "validate", str(path), *flags))
@@ -62,6 +119,7 @@ def validate_agy(path, *, strict=False):
 def main():
     version = plugin_version()
     print(f"Verified {len(MANIFESTS)} plugin manifests at version {version}", flush=True)
+    verify_skill_references()
     run("claude", "plugin", "validate", str(ROOT), "--strict")
     validate_agy(ROOT)
 

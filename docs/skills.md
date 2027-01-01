@@ -2,11 +2,13 @@
 
 All seven workflows use Agent Skills Markdown with YAML `name` and `description`
 frontmatter, keeping each skill scoped to one activation trigger while pushing
-operational detail into progressive references. The shared workflows use one
+operational detail into progressive references. Link cross-skill handoffs to
+the shipped `SKILL.md` and mark skill names in `AGENTS.snippet.md` with inline
+code so the package check can resolve them. The shared workflows use one
 semantic work hierarchy, independent of repository boundaries:
 
 - **Project** — a cohesive semantic work domain, initiative, or product scope,
-  with one `project-coordinator` at a time. It is not a Git repository: one
+  with at most one live `project-coordinator`. It is not a Git repository: one
   Project may span several repositories, and several disjoint Projects may run
   concurrently inside one repository. A GitHub Project is only an optional
   planning board for a Project, not the Project itself.
@@ -16,27 +18,26 @@ semantic work hierarchy, independent of repository boundaries:
   parent epic grouping related child sub-epics; multi-epic waves run this way
   under `epic-queue`.
 - **Ticket** — one atomic, independently verifiable, landable change in one
-  target repository, executed by a `leaf-worker` (with an independent `reviewer`
-  when required) in an isolated worktree and gated under that repository's
-  `AGENTS.md` and checks.
+  target repository, executed by a `leaf-worker` in an isolated worktree and
+  gated under that repository's `AGENTS.md` and checks. The owning coordinator
+  dispatches an independent `reviewer` for each ticket it dispatches.
 
 The shared workflows use the project’s configured tracker and review conventions;
 GitHub is a supported adapter, not a prerequisite:
 
 - [project-coordinator](https://github.com/xu-hao/agrein/blob/main/skills/project-coordinator/SKILL.md)
-  coordinates one semantic Project's multiple concurrent epics or standalone
-  tickets, backlog triage, and milestone release readiness—either in a standalone
-  top-level session (including across repositories when the owner brings in
-  another repo) or strictly within an assigned Project scope when delegated by a
-  parent coordinator brief (such as an optional `portula` portfolio coordinator).
+  routes incoming work to its live project owner and coordinates a project's
+  epics, tickets, backlog triage, and milestone release readiness. An active
+  portfolio uses one required project coordinator per project, while a
+  standalone coordinator may cover work across repositories within its scope.
   A scoped session returns out-of-scope work upward without claiming its
   assignee or starting it. It reconciles live tracker issues, assignees,
   milestones, and open change reviews, organizes multi-epic initiatives as
   nested epics under `epic-queue`, audits milestone release readiness, and
   dispatches `epic-coordinator`, `leaf-worker`, and `reviewer` roles. It keeps
   only short, 1-turn coordination work inline and delegates all long or
-  multi-turn work, and it adds `epic-coordinator`s only when the Project's size
-  warrants them (see [Capability and authorization boundaries](#capability-and-authorization-boundaries)).
+  multi-turn work. It assigns epic coordination using the
+  [work-unit rule](coordinator-work-tree.md).
 - [GitHub Projects coordination](https://github.com/xu-hao/agrein/blob/main/skills/project-coordinator/references/github-projects.md)
   covers the distinction between a semantic Project and a GitHub Project board,
   board intake, issue and nested sub-epic linkage, configured field reuse,
@@ -69,10 +70,10 @@ GitHub is a supported adapter, not a prerequisite:
   parent/child links), derives an explicit dependency DAG upfront to batch owner
   questions, clusters bug bursts by root cause before dispatch, runs read-only
   feasibility probes and contract derivations in parallel against `main` while
-  serializing owner rulings, and dispatches every ready DAG frontier node to
-  dedicated `leaf-worker`s or child `epic-coordinator`s, assigning each ticket
-  or epic in the tracker as it goes, with delta-only handbacks; each
-  `epic-coordinator` keeps only short, 1-turn coordination work inline.
+  serializing owner rulings, and advances ready branches according to the
+  [work-unit rule](coordinator-work-tree.md). Coordinators assign each
+  dispatched ticket or epic in the tracker, report material changes, and keep
+  only short coordination work inline.
 - [Native GitHub sub-issues adapter](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/references/github-sub-issues.md)
   preserves numeric `.id` attachment and exact native relationship verification.
 - [Coordination details](https://github.com/xu-hao/agrein/blob/main/skills/epic-queue/references/coordination.md)
@@ -199,19 +200,12 @@ keep coordination and communication fast and unblocked:
 - **Disclosed fallback:** explicit single-session requests or hosts without
   subagents, stated plainly rather than presented as delegation.
 
-**Proportional `epic-coordinator` rule (no 1:1 pass-through wrapper).** The
-`epic-coordinator` layer is added only when it decomposes the work:
-
-- **Skip `epic-coordinator`** when a semantic Project consists of a single flat
-  epic or <= 5 standalone/leaf tickets, with no nested sub-epics. A single 1:1
-  middleman adds an extra routing and communication hop with zero decomposition
-  benefit, so `project-coordinator` runs that flat DAG and dispatches
-  `leaf-worker` and `reviewer` directly.
-- **Spawn `epic-coordinator`s** when a semantic Project spans >= 2 concurrent
-  epics or sub-epics, or has a large multi-wave epic with > 5 tickets or nested
-  sub-epics. Each `epic-coordinator` owns one epic's internal parent/child links,
-  dependency DAG, and worker/review loop, while `project-coordinator` coordinates
-  across epics, cross-repo dependencies, and milestone readiness.
+Tracker ancestry stays intact across runtime ownership changes. At each
+parent, the coordinator carries a sole active epic directly, gives each
+epic with active siblings a dedicated coordinator, and handles ticket
+dispatch and independent review directly. When ownership changes, keep any
+in-flight worker and reviewer sessions and move their registrations. See the
+[work-tree examples](coordinator-work-tree.md).
 
 If subagent delegation or
 native parenting is unavailable, report the gap. Use a project-approved
@@ -234,12 +228,10 @@ top-level default. Operational limits set in a worker's or reviewer's brief
 apply only to the project, epic, ticket, or review named in that brief—never
 treat them as general project rules or contracts, carry them into edited
 repository instructions or tests, or apply them to other tickets or unrelated
-work. Across the proportional three-layer hierarchy (`project-coordinator` ->
-recursive `epic-queue` -> `ticket-delivery`), each coordinator dispatches its
-immediate next level when nested spawning is supported. When nested subagent
-spawning is restricted to one level, child coordinators return complete
-prepared briefs to the top-level coordinator to relay dispatch, stating the
-capability boundary plainly.
+work. Use a transport relay only when the owning coordinator explicitly
+requests it and its host forbids nested delegation. The coordinator supplies a
+complete brief and retains ownership of its scope. If routing fails or quota is
+exhausted, stop the affected dispatch and show the owner the error.
 
 Delegated execution splits cleanly by node type: an assigned **leaf-ticket
 worker** or **reviewer** does its task itself. It may use in-process helper

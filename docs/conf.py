@@ -14,3 +14,10 @@ extensions = ["myst_parser"]
 html_theme = "furo"
 exclude_patterns = ["_build"]
 nitpicky = True
+
+
+def setup(app):
+    from pygments.lexers.special import TextLexer
+
+    # Keep the Mermaid source visible in the HTML documentation.
+    app.add_lexer("mermaid", TextLexer)

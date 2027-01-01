@@ -37,7 +37,7 @@ and lifecycle commands.
 
 | Skill | Workflow |
 | --- | --- |
-| [project-coordinator](skills/project-coordinator/SKILL.md) | Coordinates multiple concurrent epics or standalone tickets, backlog triage, and milestone release readiness—either in a standalone top-level session (including across repositories when the owner brings in another repo) or strictly within an assigned project scope when delegated by a parent coordinator brief. Reconciles live tracker issues, assignees, milestones, and reviews, models multi-epic initiatives as nested epics under `epic-queue`, audits milestone release readiness, and dispatches `epic-coordinator`, `leaf-worker`, and `reviewer` roles |
+| [project-coordinator](skills/project-coordinator/SKILL.md) | Routes new work to its live project owner and coordinates epics, standalone tickets, backlog triage, and milestone release readiness. Preserves tracker ancestry and assigns runtime ownership at each project's or epic's immediate children |
 | [epic-queue](skills/epic-queue/SKILL.md) | Recursive epic and nested sub-epic coordination (parent epics grouping child sub-epics and child tickets via verified native tracker parent/child links), explicit dependency DAG derivation, pre-dispatch bug-burst root-cause clustering, parallel upfront read-only probes, foreground rulings, ready-frontier dispatch to `leaf-worker`s and child `epic-coordinator`s, and delta-only updates |
 | [ticket-delivery](skills/ticket-delivery/SKILL.md) | Issues before changes, tracker-assignee ownership, three-layer role delegation vs. direct `leaf-worker`/`reviewer` execution in isolated per-ticket worktrees (in-process helper subagents allowed, no CLI agents), complete-log behavioral verification, independent review before landing design or large changes, milestone-based release readiness and GitHub milestone workflow, configured change review gates and linked closure, squash-safe `git cherry` cleanup, and concise handoffs |
 | [bug-investigation](skills/bug-investigation/SKILL.md) | Bug-burst root-cause clustering before dispatch, evidence-first reproduction, general problem-class diagnosis, `origin/main` proof for pre-existing failures, producer fixes over consumer fallbacks, and failing behavioral tests first |
@@ -54,16 +54,16 @@ After installing, add this trigger to your project's `AGENTS.md` (or the host's
 native project instructions):
 
 ```text
-Size intake proportionally: ticket-delivery for a single ticket (with
-bug-investigation for defects), epic-queue for one epic or nested sub-epics,
-project-coordinator for multiple epics, triage, or releases; honor explicit
-workflows. Use owner-escalation for rulings/live approvals, status-report for
-status/ETA, and handoff to wrap up. Coordinators coordinate: inline only short,
-1-turn work (intake, quick read-only checks, tracker upkeep, routing, relay,
-status, escalations, disclosed single-session fallback); delegate long or
-multi-turn work (research, design specs, technical reports, implementation, bug
-fixes, reviews) where subagents exist. Briefs name role and scope. Respect
-assignees. Leaf workers and reviewers work directly (no CLI agents).
+Forward work for the same goal to its live `project-coordinator`. An active
+portfolio routes each project to its one project coordinator. Without either,
+use `ticket-delivery` for a ticket (`bug-investigation` for defects),
+`epic-queue` for one epic, and `project-coordinator` for wider work.
+Preserve tracker ancestry. Count active immediate children at each parent.
+Carry a sole active epic child directly. Give each epic with active siblings one coordinator.
+Dispatch tickets directly with independent review. Honor explicit workflows.
+Use `owner-escalation` for rulings/approvals, `status-report` for status, `handoff` to wrap up.
+Coordinators delegate long work. Briefs name role and scope. Respect assignees.
+Workers and reviewers work directly without CLI agents.
 ```
 
 The same text ships as [AGENTS.snippet.md](AGENTS.snippet.md) for copying or

@@ -43,10 +43,9 @@ brief covering the explicit assignment that determines the worker's role
   an **upfront read-only probe** (reports findings and candidate rulings without
   editing), a **`reviewer`** (performs an independent review without editing), or
   an **`epic-coordinator`** (wires and verifies direct child sub-epics and child
-  tickets, derives its dependency DAG, delegates ready frontier children to
-  dedicated `epic-coordinator`s or `leaf-worker`s—or returns prepared child
-  briefs to its parent `project-coordinator` when nested subagent spawning is
-  restricted—and escalates unsettled product/policy rulings upward).
+  tickets, derives its dependency DAG, dispatches ready frontier children
+  under the [work-unit ownership rule](../../project-coordinator/SKILL.md#work-unit-ownership),
+  and escalates unsettled product or policy rulings upward).
 - **Settled contract:** observable before/after behavior, allowed scope, and
   resolved upstream dependencies.
 - **Isolation namespace:** exact worktree, branch, environment, log, and scratch

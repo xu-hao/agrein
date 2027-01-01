@@ -209,9 +209,9 @@ def test_skill_and_reference_relative_links_resolve(document):
 # Workflow hand-offs between skills and progressive references, as parsed links.
 SKILL_LINK_GRAPH = {
     "project-coordinator": {
-        "epic-queue", "ticket-delivery",
+        "epic-queue", "ticket-delivery", "bug-investigation",
         "owner-escalation", "status-report", "handoff",
-        "references/github-projects.md",
+        "references/github-projects.md", "../../docs/coordinator-work-tree.md",
     },
     "ticket-delivery": {
         "project-coordinator",
@@ -251,7 +251,7 @@ def skill_link_edges(skill):
         if target.name == "SKILL.md" and target.parent.parent == ROOT / "skills":
             edges.add(target.parent.name)
         else:
-            edges.add(target.relative_to(folder).as_posix())
+            edges.add(Path(os.path.relpath(target, folder)).as_posix())
     return edges
 
 
@@ -285,6 +285,38 @@ def fences(document, info):
     return [token for token in tokens if token.type == "fence" and token.info == info]
 
 
+def test_shipped_mermaid_diagrams_pass_structural_check():
+    report = ROOT / "docs" / "coordinator-work-tree.md"
+    assert report.is_file(), "Missing shipped Mermaid report: docs/coordinator-work-tree.md"
+    documents = [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md"), *SKILL_DOCS]
+    diagrams = {
+        path.relative_to(ROOT).as_posix(): sum(
+            token.type == "fence" and token.info.split()[:1] == ["mermaid"]
+            for token in MarkdownIt().parse(path.read_text(encoding="utf-8"))
+        )
+        for path in documents
+    }
+    paths = sorted(path for path, count in diagrams.items() if count)
+    assert report.relative_to(ROOT).as_posix() in paths
+    result = subprocess.run(
+        [sys.executable, "scripts/check-mermaid-diagrams.py", *paths],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"blocks checked: {sum(diagrams.values())};" in result.stdout
+
+
+def test_agents_snippet_names_the_shipped_skills():
+    references = {
+        child.content
+        for token in MarkdownIt().parse(SNIPPET.read_text(encoding="utf-8"))
+        for child in token.children or ()
+        if child.type == "code_inline"
+    }
+    shipped = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
+    assert references == shipped
+
+
 def test_agents_snippet_is_concise_and_matches_readme_byte_for_byte():
     assert SNIPPET.is_file() and not SNIPPET.is_symlink()
     raw = SNIPPET.read_bytes()
@@ -295,10 +327,6 @@ def test_agents_snippet_is_concise_and_matches_readme_byte_for_byte():
     assert len(text.splitlines()) <= 10 and len(raw) <= 800
     # Paste-ready: no HTML comment (managed block) delimiters.
     assert "<!--" not in text and "-->" not in text
-    for skill in SKILLS:
-        assert re.search(rf"\b{re.escape(skill)}\b", text), f"AGENTS.snippet.md missing {skill}"
-    assert "workstream-coordinator" not in text
-    assert "portfolio-coordinator" not in text
     readme = fences(ROOT / "README.md", "text")
     assert len(readme) == 1
     assert readme[0].content == text
@@ -538,11 +566,37 @@ def test_native_check_rejects_disagreeing_manifest_versions(native_check):
     assert calls == []
 
 
-def test_native_check_fails_without_strict_payload_file_before_strict_validation(native_check):
+def test_native_check_rejects_unshipped_skill_in_intake(native_check):
+    def name_unshipped_skill(package):
+        snippet = package / "AGENTS.snippet.md"
+        text = snippet.read_text(encoding="utf-8")
+        snippet.write_text(text.replace("ticket-delivery", "unshipped-skill"), encoding="utf-8")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "AGENTS.snippet.md" in result.stderr
+    assert "unshipped-skill" in result.stderr
+    assert calls == []
+
+
+def test_native_check_rejects_unshipped_skill_named_by_a_skill(native_check):
+    def name_unshipped_skill(package):
+        skill = package / "skills" / "project-coordinator" / "SKILL.md"
+        with skill.open("a", encoding="utf-8") as document:
+            document.write("\nUse [unshipped-skill](../ticket-delivery/SKILL.md).\n")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "project-coordinator/SKILL.md" in result.stderr
+    assert "unshipped-skill" in result.stderr
+    assert calls == []
+
+
+def test_native_check_rejects_missing_intake_before_host_validation(native_check):
     result, calls = native_check("success", without=("AGENTS.snippet.md",))
     assert result.returncode != 0
     assert "AGENTS.snippet.md" in result.stderr
-    assert [call["host"] for call in calls] == ["claude", "agy"]
+    assert calls == []
 
 
 def test_native_check_handles_plain_file_claude_md_without_modifying_it(tmp_path):
