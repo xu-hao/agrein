@@ -83,7 +83,7 @@ exclude a character class or prefix. These exceptions apply only to bare inline 
 skill documents, never to the intake snippet, skill-link labels, or qualified invocations.
 Use a qualified invocation or a skill link whenever a name could be confused with a literal.
 
-The [work-tree report](coordinator-work-tree.md#structural-verification) describes the
+The [work-tree report](coordinator-work-tree.md) describes the
 Mermaid subset checked by the stdlib-only diagram checker. Regression tests mutate disposable
 copies of the shipped report and package, exercise checker exit codes, and ensure rejected
 references never reach native validators. To see each mutation's expected and actual exit,
