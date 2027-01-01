@@ -17,7 +17,8 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL_NAME = runpy.run_path(str(ROOT / "scripts" / "check-plugins.py"))["SKILL_NAME"]
+# Independent grammar oracle: tests-only overlays must collect on older checkers.
+SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SKILLS = {
     "project-coordinator",
     "ticket-delivery",
