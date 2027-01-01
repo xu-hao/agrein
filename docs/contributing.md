@@ -71,6 +71,11 @@ multi-host checkout can produce warnings for intentionally ignored files. Codex 
 consistency is checked structurally; no successful native installation is claimed. See the
 script for the read-only symlink handling.
 
+In shipped skill Markdown, link workflow references to the target `SKILL.md` or use a
+plugin-qualified inline ID such as `agrein:ticket-delivery`. The checker also validates bare
+inline IDs formed from lowercase words joined by hyphens. `epic-coordinator` and
+`leaf-worker` are inline session role labels.
+
 ## Land and clean up
 
 Review the diff, keep generated output untracked, and open a PR containing `Closes #N`.

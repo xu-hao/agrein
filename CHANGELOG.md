@@ -8,8 +8,8 @@
   one dedicated coordinator, and dispatches direct tickets with independent
   review. Ownership changes move in-flight sessions without restarting them.
   Ship the work-tree report with the `project-coordinator` skill. Validate
-  relative file links and skill references in the exact plugin payload, and
-  check the report's diagram structure (`#134`).
+  relative file links and skill references, including inline IDs, in the exact
+  plugin payload. Check diagram structure and stable entity IDs (`#134`).
 - Make `handoff` outputs portable across providers and terminal copy-paste
   (`#132`):
   - Forbid posting handoff summaries, wrap-up notes, or state updates to

@@ -18,6 +18,8 @@ HOOK_COUNT = 0
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SKILL_INVOCATION = re.compile(rf"/?agrein:({SKILL_NAME.pattern})")
+INLINE_SKILL_ID = re.compile(r"[a-z]+(?:-[a-z]+)+")
+SESSION_ROLE_IDS = {"epic-coordinator", "leaf-worker"}
 
 
 def run(*command):
@@ -84,8 +86,9 @@ def verify_payload_references(payload):
     names = set(shipped.values())
     snippet = payload / "AGENTS.snippet.md"
     markdown = MarkdownIt()
-    # The paste-ready snippet marks its skill IDs with inline code. Skill docs
-    # identify their workflow handoffs with package links or native invocations.
+    # The snippet uses inline code for all skill IDs. Skill docs use links,
+    # native invocations, and bare IDs written as hyphenated lowercase words.
+    # Session briefs also use inline code for role labels.
     for document in (snippet, *sorted(skill_root.rglob("*.md"))):
         source = document.relative_to(payload).as_posix()
         for token in markdown.parse(document.read_text(encoding="utf-8")):
@@ -95,11 +98,14 @@ def verify_payload_references(payload):
                     verify_payload_link(payload, document, children, index, shipped)
                 if child.type != "code_inline":
                     continue
-                invocation = SKILL_INVOCATION.fullmatch(child.content)
+                content = child.content
+                invocation = SKILL_INVOCATION.fullmatch(content)
                 if invocation:
                     name = invocation.group(1)
-                elif document == snippet:
-                    name = child.content
+                elif document == snippet or (
+                    INLINE_SKILL_ID.fullmatch(content) and content not in SESSION_ROLE_IDS
+                ):
+                    name = content
                 else:
                     continue
                 if name not in names:

@@ -1,8 +1,9 @@
 """Check the structural subset of Mermaid used in the coordination docs.
 
 Each fenced flowchart uses either unlabelled solid edges for ancestry or
-labelled dashed edges for ownership. Each node ID keeps the same label across
-panels. The script uses only the standard library and checks structure.
+labelled dashed edges for ownership. Across panels, each node ID keeps the same
+label and each entity label keeps the same ID. The script uses only the standard
+library and checks structure.
 
 Usage: python3 scripts/check-mermaid-diagrams.py FILE.md [FILE.md ...]
 """
@@ -134,10 +135,15 @@ def main(paths):
         all_errors += errors
         for ident, labels in defs.items():
             all_defs.setdefault(ident, set()).update(labels)
-    if len(paths) > 1:
-        for ident, labels in sorted(all_defs.items()):
-            if len(labels) > 1:
-                all_errors.append(f"stable ID {ident} conflicts across files: {sorted(labels)}")
+    ids_by_label = {}
+    for ident, labels in sorted(all_defs.items()):
+        if len(paths) > 1 and len(labels) > 1:
+            all_errors.append(f"stable ID {ident} conflicts across files: {sorted(labels)}")
+        for label in labels:
+            ids_by_label.setdefault(label, []).append(ident)
+    for label, ids in sorted(ids_by_label.items()):
+        if len(ids) > 1:
+            all_errors.append(f"entity {label!r} has multiple IDs: {', '.join(ids)}")
     print(f"blocks checked: {total_blocks}; stable IDs: {len(all_defs)}; errors: {len(all_errors)}")
     for e in all_errors:
         print("ERROR", e)

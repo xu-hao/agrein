@@ -21,12 +21,13 @@ remains required throughout under an active portfolio.
 
 - Solid arrows (`-->`) mean **contains**. These are unlabelled tracker links in
   work-tree panels.
-- Labelled dashed arrows (`-.->`) mean **manages** or **dispatches**. These
-  show runtime ownership and dispatch in ownership panels.
+- Labelled dashed arrows (`-.->`) show runtime ownership, including management,
+  dispatch, and transfers of existing registrations.
 - A square box is a project, ticket, worker, or reviewer. A double-square box
   is a coordinator. A stadium box is an epic.
-- An ID always names the same entity. For example, `A1` is the arrow-keys
-  ticket, `WA1` is its worker, and `RA1` is its independent reviewer.
+- An ID always names the same entity, and a recurring entity label keeps its ID.
+  For example, `A1` is the arrow-keys ticket, `WA1` is its worker, and `RA1` is
+  its independent reviewer.
 
 ## Work tree for Release 2.4
 
@@ -126,9 +127,9 @@ flowchart TB
 
 At N0, PC carries A and S. Both parents have just one active immediate
 child epic. S has four descendant tickets in the tree, and S counts once at
-A. At N1, B opens, PC registers EA, and EA carries S directly. The panel
-shows selected workers. Registered reviewers move with the workers as in
-the flat example.
+A. At N1, B opens, PC registers EA, and EA carries S directly. EA takes over
+the three S worker registrations shown. Registered reviewers move with the
+workers as in the flat example.
 
 ```mermaid
 flowchart TB
@@ -136,9 +137,9 @@ flowchart TB
   PC -.->|"registers one coordinator for A"| EA[["Epic coordinator: A"]]
   EA -.->|"covers S directly"| S(["Epic S: Zoom levels"])
   PC -.->|"dispatches B directly"| WB["Worker: B"]
-  EA -.->|"dispatches"| WS1["Worker: S1"]
-  EA -.->|"dispatches"| WS2["Worker: S2"]
-  EA -.->|"dispatches"| WS3["Worker: S3"]
+  EA -.->|"takes over"| WS1["Worker: S1"]
+  EA -.->|"takes over"| WS2["Worker: S2"]
+  EA -.->|"takes over"| WS3["Worker: S3"]
 ```
 
 **Worked example 4 — nested expansion.** When A3 opens, A has two children

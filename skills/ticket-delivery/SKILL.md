@@ -50,9 +50,9 @@ search open tickets before filing duplicates.
    projects through the portfolio. With neither a portfolio nor a live owner
    for the goal, size intake proportionally unless explicitly instructed
    otherwise:
-   - a single ticket or defect -> `ticket-delivery` (with `bug-investigation`
-     for defects), delegating non-trivial implementation and independent review
-     where subagents exist;
+   - a single ticket or defect -> `ticket-delivery` (with
+     [bug-investigation](../bug-investigation/SKILL.md) for defects), delegating
+     non-trivial implementation and independent review where subagents exist;
    - a single multi-ticket feature or nested sub-epic hierarchy ->
      [epic-queue](../epic-queue/SKILL.md);
    - multiple concurrent epics/tickets, backlog triage, or milestone

@@ -8,6 +8,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
@@ -278,6 +279,7 @@ def test_markdown_link_check_observes_missing_files_and_ignores_code(tmp_path):
 
 
 SNIPPET = ROOT / "AGENTS.snippet.md"
+WORK_TREE_REPORT = ROOT / "skills" / "project-coordinator" / "references" / "coordinator-work-tree.md"
 
 
 def fences(document, info):
@@ -286,7 +288,7 @@ def fences(document, info):
 
 
 def test_shipped_mermaid_diagrams_pass_structural_check():
-    report = ROOT / "skills" / "project-coordinator" / "references" / "coordinator-work-tree.md"
+    report = WORK_TREE_REPORT
     assert report.is_file(), f"Missing shipped Mermaid report: {report.relative_to(ROOT).as_posix()}"
     documents = [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md"), *SKILL_DOCS]
     diagrams = {
@@ -304,6 +306,21 @@ def test_shipped_mermaid_diagrams_pass_structural_check():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"blocks checked: {sum(diagrams.values())};" in result.stdout
+
+
+def test_mermaid_check_rejects_changed_id_for_a_recurring_entity():
+    original = WORK_TREE_REPORT.read_text(encoding="utf-8")
+    worker = 'WA1["Worker: A1"]'
+    assert original.count(worker) > 1
+    with TemporaryDirectory() as directory:
+        report = Path(directory) / WORK_TREE_REPORT.name
+        report.write_text(original.replace(worker, 'WA1new["Worker: A1"]', 1), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "scripts/check-mermaid-diagrams.py", str(report)],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "entity 'Worker: A1' has multiple IDs: WA1, WA1new" in result.stdout
 
 
 def test_agents_snippet_names_the_shipped_skills():
@@ -476,9 +493,12 @@ print(json.dumps({"components": {"skills": count, "hooks": hooks_count}, "findin
 
 
 @pytest.fixture
-def native_check(tmp_path):
+def native_check(tmp_path, request):
     # Use a disposable package with the real instruction symlink and script.
-    package = tmp_path / "agrein-ticket-test-package"
+    directory = TemporaryDirectory(dir=tmp_path)
+    request.addfinalizer(directory.cleanup)
+    scratch = Path(directory.name)
+    package = scratch / "agrein-ticket-test-package"
     package.mkdir()
     for folder in ("skills", ".agents", ".claude-plugin", ".antigravity-plugin", "scripts"):
         shutil.copytree(ROOT / folder, package / folder)
@@ -492,7 +512,7 @@ def native_check(tmp_path):
             raise
         (package / "CLAUDE.md").write_text("AGENTS.md", encoding="utf-8")
         was_symlink = False
-    binaries = tmp_path / "bin"
+    binaries = scratch / "bin"
     binaries.mkdir()
     for host in ("claude", "agy"):
         binary = binaries / host
@@ -501,7 +521,7 @@ def native_check(tmp_path):
         if sys.platform == "win32":
             cmd = binaries / f"{host}.cmd"
             cmd.write_text(f'@echo off\r\n"{sys.executable}" "{binary}" %*\r\n', encoding="utf-8")
-    log = tmp_path / "native-calls.jsonl"
+    log = scratch / "native-calls.jsonl"
 
     def run(case, *, without=(), edit=None):
         for name in without:
@@ -511,9 +531,9 @@ def native_check(tmp_path):
         env = {
             **os.environ,
             "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
-            "TMPDIR": str(tmp_path),
-            "TEMP": str(tmp_path),
-            "TMP": str(tmp_path),
+            "TMPDIR": str(scratch),
+            "TEMP": str(scratch),
+            "TMP": str(scratch),
             "AGREIN_TEST_LOG": str(log),
             "AGREIN_TEST_CASE": case,
         }
@@ -525,7 +545,7 @@ def native_check(tmp_path):
         # Validation must never rewrite the checkout or leave a temporary payload.
         assert (package / "CLAUDE.md").is_symlink() is was_symlink
         verify_contributor_instruction_link(package)
-        assert not list(tmp_path.glob("agrein-ticket-test-package-native-plugin-*"))
+        assert not list(scratch.glob("agrein-ticket-test-package-native-plugin-*"))
         return result, calls
 
     return run
@@ -589,6 +609,18 @@ def test_native_check_rejects_unshipped_skill_named_by_a_skill(native_check):
     assert result.returncode != 0, result.stdout + result.stderr
     assert "project-coordinator/SKILL.md" in result.stderr
     assert "unshipped-skill" in result.stderr
+    assert calls == []
+
+
+def test_native_check_rejects_unshipped_inline_skill_reference(native_check):
+    def name_unshipped_skill(package):
+        skill = package / "skills" / "ticket-delivery" / "SKILL.md"
+        with skill.open("a", encoding="utf-8") as document:
+            document.write("\nFor a defect, use `unshipped-skill`.\n")
+
+    result, calls = native_check("success", edit=name_unshipped_skill)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "skills/ticket-delivery/SKILL.md names unshipped skill 'unshipped-skill'" in result.stderr
     assert calls == []
 
 

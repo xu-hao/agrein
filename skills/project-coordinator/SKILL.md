@@ -3,7 +3,7 @@ name: project-coordinator
 description: >-
   Use to route work to its live project owner or coordinate an assigned project,
   including projects with one epic or ticket under an active portfolio. Reconcile
-  live tracker and session ownership, coordinate nested epics under epic-queue,
+  live tracker and session ownership, coordinate nested epics under `epic-queue`,
   triage backlogs, audit milestone release readiness, and dispatch coordinators,
   workers, and independent reviewers.
 ---
@@ -19,9 +19,9 @@ The hierarchy is defined by semantic scope, never by Git repository boundaries:
   repository. The Project <-> repository relationship is many-to-many:
   - one Project may span several repositories when a feature, improvement, or
     fix crosses them (for example, a `billing` Project whose change touches both
-    `billing-api` and `sdk`);
+    `example/billing-api` and `example/sdk`);
   - several disjoint Projects may run concurrently inside one repository (for
-    example, two unrelated Projects that each change `billing-api`). Keep them
+    example, two unrelated Projects that each change `example/billing-api`). Keep them
     safe with disjoint charter scopes, isolated per-ticket worktrees, and
     tracker-assignee ownership.
 - **Epic:** a bounded, closable multi-ticket feature, improvement, or bug-fix

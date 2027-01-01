@@ -3,7 +3,7 @@ name: status-report
 description: >-
   Use on demand when the owner asks for a status report, where the session
   stands, percentage completion, or remaining time/ETA, or invokes
-  status-report explicitly. Strictly read-only: anchors a sticky session goal,
+  `status-report` explicitly. Strictly read-only: anchors a sticky session goal,
   verifies live ground truth for a transparent completion percentage, and gives
   a calibrated critical-path ETA separating active execution from external or
   owner waits. Not for normal coordinator delta updates, narrow single-item
